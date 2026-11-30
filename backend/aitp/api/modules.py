@@ -257,9 +257,13 @@ def auto_create_from_requirements() -> Response:
         path = str(req["tags"] or "").strip()
         segments = [seg.strip() for seg in path.split("/") if seg.strip()][:MAX_MODULE_LEVELS]
         if not segments:
-            skipped += 1
-            continue
-        if len(segments) == 1 and str(req["source"] or "") != "ai":
+            # 没有「建议功能点」路径（tags 为空）：用需求标题兜底建一个测试点
+            title = str(req["title"] or "").strip()
+            if not title:
+                skipped += 1
+                continue
+            segments = [title[:200]]
+        elif len(segments) == 1 and str(req["source"] or "") != "ai":
             title = str(req["title"] or "").strip()
             if not title:
                 skipped += 1
