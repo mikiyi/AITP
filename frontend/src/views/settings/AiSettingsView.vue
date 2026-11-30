@@ -344,6 +344,10 @@
         </div>
         <EvalSettingsPanel />
       </el-tab-pane>
+
+      <el-tab-pane label="测试节点AI能力" name="node-capabilities">
+        <NodeCapabilitySettings />
+      </el-tab-pane>
     </el-tabs>
 
     <el-dialog v-model="dialogVisible" :title="editing ? '编辑 AI 档案' : '新增 AI 档案'" width="720px">
@@ -593,6 +597,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, InfoFilled, Plus, Refresh } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import EvalSettingsPanel from '@/views/eval/EvalSettingsPanel.vue'
+import NodeCapabilitySettings from '@/views/settings/NodeCapabilitySettings.vue'
 import { knowledgeApi, labApi, settingsApi } from '@/api'
 import type {
   AiBudgetStatus,
@@ -667,8 +672,8 @@ const routeAi = useRoute()
 const routerAi = useRouter()
 
 /** AI 设置页签：llm=模型档案与调用参数，mask=外发脱敏策略，eval-config=评测配置与判定器 */
-type AiSettingsTab = 'llm' | 'mask' | 'eval-config'
-const TAB_NAMES: AiSettingsTab[] = ['llm', 'mask', 'eval-config']
+type AiSettingsTab = 'llm' | 'mask' | 'eval-config' | 'node-capabilities'
+const TAB_NAMES: AiSettingsTab[] = ['llm', 'mask', 'eval-config', 'node-capabilities']
 
 function tabFromQuery(): AiSettingsTab {
   const tab = String(routeAi.query.tab || '')

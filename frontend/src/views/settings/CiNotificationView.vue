@@ -302,9 +302,11 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="needsWebhook" label="Webhook 地址">
+        <el-form-item v-if="needsWebhook" label="Webhook 地址" class="channel-line-item">
           <el-input
             v-model="channelForm.webhookUrl"
+            class="channel-url-input"
+            type="text"
             maxlength="1000"
             :placeholder="channelForm.channelType === 'webhook'
               ? 'https://example.com/webhook'
@@ -323,11 +325,47 @@
             <el-input v-model="channelForm.smtpUser" placeholder="登录 SMTP 的账号，可留空" />
           </el-form-item>
           <el-form-item label="发件人">
-            <el-input v-model="channelForm.fromAddr" placeholder="发件地址，默认与账号相同" />
+            <el-select
+              v-model="channelForm.fromAddr"
+              filterable
+              allow-create
+              default-first-option
+              clearable
+              style="width: 100%"
+              placeholder="搜索姓名 / 邮箱，或直接输入发件地址"
+            >
+              <el-option
+                v-for="option in stakeholderOptions"
+                :key="option.key"
+                :label="option.label"
+                :value="option.value"
+                :disabled="option.disabled"
+              />
+            </el-select>
           </el-form-item>
           <el-form-item label="收件人">
-            <el-input v-model="channelForm.toAddrs" placeholder="多个用逗号分隔，如 yichengrenhg@126.com" />
+            <el-select
+              v-model="toAddrList"
+              multiple
+              filterable
+              allow-create
+              default-first-option
+              style="width: 100%"
+              placeholder="搜索姓名 / 邮箱，或输入后回车；支持多选"
+              @change="syncToAddrs"
+            >
+              <el-option
+                v-for="option in stakeholderOptions"
+                :key="option.key"
+                :label="option.label"
+                :value="option.value"
+                :disabled="option.disabled"
+              />
+            </el-select>
           </el-form-item>
+          <p class="muted dialog-hint recipient-hint">
+            可选项目干系人；人员未填邮箱时会在下拉里提示，请到「项目与版本 → 项目干系人」补充完善。
+          </p>
           <el-form-item label="邮箱密码">
             <el-input
               v-model="channelForm.password"
@@ -414,7 +452,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back, CopyDocument, Key, Plus, Refresh } from '@element-plus/icons-vue'
 import BaseProTable, { type ColumnDef, type SearchField } from '@/components/BaseProTable.vue'
-import { settingsApi } from '@/api'
+import { projectStakeholderApi, settingsApi } from '@/api'
 import {
   getCiSettings,
   issueCiToken,
@@ -469,7 +507,49 @@ const editingChannelId = ref<number | null>(null)
 type ChannelType = NotificationChannel['channelType']
 const channelTypes = ref<NotificationChannelTypeOption[]>([])
 const templateVariables = ref<string[]>([])
-const emailHint = ref('测试邮箱可填 yichengrenhg@126.com；密码保存在本机密钥库，不回传。')
+const emailHint = ref('密码保存在本机密钥库，不回传。')
+const toAddrList = ref<string[]>([])
+interface StakeholderOption {
+  key: string
+  value: string
+  label: string
+  disabled: boolean
+}
+const stakeholderOptions = ref<StakeholderOption[]>([])
+
+/** 邮箱渠道快速选人：只把有邮箱的干系人做成可选地址，缺邮箱的做成禁用提示项。 */
+async function loadStakeholderOptions(): Promise<void> {
+  try {
+    const page = await projectStakeholderApi.list({ pageSize: 100 })
+    stakeholderOptions.value = (page.list ?? []).map((item) => {
+      const display = item.name || '未命名'
+      if (!item.email) {
+        return {
+          key: `stakeholder-${item.id}`,
+          value: `no-email-${item.id}`,
+          label: `${display}（未填邮箱）请到项目干系人中补充并完善人员的邮箱信息`,
+          disabled: true,
+        }
+      }
+      return {
+        key: `stakeholder-${item.id}`,
+        value: item.email,
+        label: `${display} <${item.email}>${item.projectName ? ` · ${item.projectName}` : ''}`,
+        disabled: false,
+      }
+    })
+  } catch {
+    stakeholderOptions.value = []
+  }
+}
+
+function syncToAddrs(value: string[]): void {
+  channelForm.toAddrs = value.join(', ')
+}
+
+function splitAddresses(value: string | undefined): string[] {
+  return String(value ?? '').split(/[,;，；\s]+/).filter(Boolean)
+}
 const channelForm = reactive<{
   name: string
   channelType: ChannelType
@@ -752,11 +832,13 @@ function openChannelDialog(row?: NotificationChannel): void {
   channelForm.smtpUser = row?.config?.smtpUser ?? ''
   channelForm.fromAddr = row?.config?.fromAddr ?? ''
   channelForm.toAddrs = row?.config?.toAddrs ?? ''
+  toAddrList.value = splitAddresses(row?.config?.toAddrs)
   channelForm.useSsl = row?.config?.useSsl ?? true
   channelForm.useTls = row?.config?.useTls ?? false
   channelForm.password = ''
   channelForm.hasPassword = Boolean(row?.config?.hasPassword)
   preview.value = null
+  void loadStakeholderOptions()
   channelDialogVisible.value = true
 }
 
@@ -829,6 +911,7 @@ async function saveChannel(): Promise<void> {
     enabled: channelForm.enabled,
   }
   if (channelForm.channelType === 'email') {
+    channelForm.toAddrs = toAddrList.value.join(', ')
     payload.config = {
       smtpHost: channelForm.smtpHost.trim(),
       smtpPort: channelForm.smtpPort,
@@ -1043,8 +1126,26 @@ onActivated(() => {
 
 .smtp-row {
   display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 8px;
   width: 100%;
+}
+
+.smtp-row .el-input {
+  min-width: 0;
+}
+
+.channel-line-item .el-form-item__content {
+  flex-wrap: nowrap;
+}
+
+.channel-url-input {
+  width: 100%;
+}
+
+.recipient-hint {
+  margin: 4px 0 0;
 }
 
 .template-vars {

@@ -316,3 +316,72 @@ test('定时调度目标从场景/脚本下拉选择', async ({ page }) => {
   await page.keyboard.press('Escape')
   assertHealthy(h)
 })
+
+test('项目干系人：tab顺序、邮箱校验与增删改', async ({ page }) => {
+  const ts = Date.now()
+  const project = data(await api('POST', '/projects', {
+    code: `E2E-SH-${ts}`,
+    name: `E2E 干系人项目 ${ts}`,
+  }))
+  const name = `张干系${ts}`
+  const updated = `${name}-改`
+  const h = attachHealth(page)
+  await page.goto(`/settings/stakeholders?projectId=${project.id}`)
+  await page.locator('.page').waitFor({ state: 'visible' })
+
+  const tabs = page.locator('.ia-page-tabs .el-tabs__item')
+  await expect(tabs).toHaveText(['项目', '项目干系人', '版本'])
+  await expect(tabs.filter({ hasText: '项目干系人' })).toHaveClass(/is-active/)
+  await expect(page.getByRole('button', { name: '新增干系人' })).toHaveCount(1)
+
+  await tabs.filter({ hasText: '版本' }).click()
+  await expect(page).toHaveURL(/\/settings\/versions/)
+  await expect(page.locator('.ia-page-tabs .el-tabs__item.is-active')).toHaveText('版本')
+  await page.locator('.ia-page-tabs .el-tabs__item', { hasText: '项目干系人' }).click()
+  await expect(page).toHaveURL(/\/settings\/stakeholders/)
+  await expect(page.locator('.ia-page-tabs .el-tabs__item.is-active')).toHaveText('项目干系人')
+
+  await page.getByRole('button', { name: '新增干系人' }).click()
+  const dlg = dialog(page)
+  const field = (label: string) =>
+    dlg.locator('.el-form-item', { hasText: label }).locator('input').first()
+  await field('干系人姓名').fill(name)
+  await field('角色岗位').fill('测试负责人')
+  await field('干系人电话').fill('13800000000')
+  await field('干系人邮箱').fill('not-an-email')
+  await dlg.locator('.el-form-item', { hasText: '内部 / 外部' }).locator('.el-select').click()
+  await option(page, '外部').click()
+  await dlg.locator('.el-form-item', { hasText: '在岗 / 离岗' }).locator('.el-select').click()
+  await option(page, '离岗').click()
+  await dlg.locator('.el-form-item', { hasText: '备注' }).locator('textarea').fill('关键干系人')
+
+  await btn(dlg, '保存').click()
+  await expect(dlg).toContainText('邮箱格式不正确')
+  await expect(dlg).toBeVisible()
+
+  await field('干系人邮箱').fill(`e2e-${ts}@example.com`)
+  await btn(dlg, '保存').click()
+  await expect(page.locator('.el-message', { hasText: '保存成功' })).toBeVisible()
+  const row = rows(page).filter({ hasText: name }).first()
+  await expect(row).toContainText(project.name)
+  await expect(row).toContainText('外部')
+  await expect(row).toContainText('离岗')
+  await expect(row).toContainText(`e2e-${ts}@example.com`)
+
+  await row.getByRole('button', { name: '编辑' }).click()
+  const editDlg = dialog(page)
+  await editDlg.locator('.el-form-item', { hasText: '干系人姓名' }).locator('input').fill(updated)
+  await btn(editDlg, '保存').click()
+  await expect(rows(page).filter({ hasText: updated })).toBeVisible()
+
+  await rows(page).filter({ hasText: updated }).first()
+    .getByRole('button', { name: '删除' }).click()
+  await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+  await expect(rows(page).filter({ hasText: updated })).toHaveCount(0)
+
+  const listed = data(await api(
+    'GET', `/project-stakeholders?projectId=${project.id}&keyword=${encodeURIComponent(updated)}`,
+  ))
+  expect(listed.total).toBe(0)
+  assertHealthy(h)
+})

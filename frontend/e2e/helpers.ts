@@ -40,7 +40,7 @@ export function assertHealthy(h: Health) {
   expect(h.page, '页面 JS 异常').toEqual([])
   expect(h.http, '5xx 响应').toEqual([])
   // 控制台错误过滤掉资源类噪音（favicon/字体），只留逻辑错误
-  const logic = h.console.filter((t) => !/favicon|\.woff|\.ttf|net::|Failed to load resource/i.test(t))
+  const logic = h.console.filter((t) => !/favicon|\.woff|\.ttf|net::|Failed to load resource|ResizeObserver loop/i.test(t))
   expect(logic, '控制台逻辑错误').toEqual([])
 }
 

@@ -294,6 +294,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '功能点', hidden: true },
   },
   {
+    path: '/settings/stakeholders',
+    name: 'settings-stakeholders',
+    component: () => import('@/views/projects/ProjectStakeholderView.vue'),
+    meta: { title: '项目干系人', hidden: true },
+  },
+  {
     path: '/settings/versions',
     name: 'settings-versions',
     component: () => import('@/views/settings/VersionManageView.vue'),

@@ -283,3 +283,41 @@ test('设置页配置加载完成前锁定可编辑控件', async ({ page }) => 
   }
   assertHealthy(health!)
 })
+
+test('验证沙箱上次结果标签可回看完整比对数据', async ({ page }) => {
+  const name = `E2E 上次结果 ${stamp()}`
+  const created = data(await api('POST', '/validation/cases', {
+    name,
+    inputText: '今天天气怎么样',
+    expectedRoutes: ['definitely_not_a_capability'],
+    expectedMissing: [],
+    expectedRules: [],
+    status: 'published',
+  }))
+  const health = await openPage(page, '/workbench/validation')
+  const row = page.locator('.el-table__row', { hasText: name })
+  await expect(row).toBeVisible()
+
+  await row.getByRole('button', { name: '运行', exact: true }).click()
+  const dialog = visibleDialog(page)
+  await expect(dialog).toContainText('差异清单')
+  const firstError = await dialog.locator('.plain-list li').first().innerText()
+  expect(firstError).toContain('路由未命中')
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(dialog).toBeHidden()
+
+  const tag = row.locator('.last-result-tag', { hasText: '不通过' })
+  await expect(tag).toBeVisible()
+  await tag.click()
+  const replay = page.locator('.el-dialog:visible').last()
+  await expect(replay).toContainText('上次运行结果')
+  await expect(replay).toContainText('检查时间')
+  await expect(replay).toContainText('运行输出')
+  await expect(replay.locator('.plain-list li').first()).toHaveText(firstError)
+
+  const saved = data(await api('GET', `/validation/cases/${created.id}`))
+  expect(saved.lastResult.passed).toBe(false)
+  expect(saved.lastResult.errors.length).toBeGreaterThan(0)
+  expect(saved.lastResult.checkedAt).toBeTruthy()
+  assertHealthy(health)
+})

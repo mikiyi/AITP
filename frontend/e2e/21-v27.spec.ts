@@ -133,8 +133,20 @@ test('通知模板：四渠道渲染预览、邮箱 SMTP 配置与模板编辑�
 
   const projectName = `E2E 通知模板 ${Date.now()}`
   const projectId = await newProject(projectName)
+  const ts = Date.now()
+  const stakeholderName = `E2E通知干系人${ts}`
+  const stakeholderEmail = `notify-${ts}@example.com`
+  const noEmailName = `E2E缺邮箱干系人${ts}`
+  await api('POST', '/project-stakeholders', {
+    projectId, name: stakeholderName, roleTitle: '测试负责人', email: stakeholderEmail,
+    entityType: 'internal', status: 'active',
+  })
+  await api('POST', '/project-stakeholders', {
+    projectId, name: noEmailName, roleTitle: '业务方', email: '',
+    entityType: 'external', status: 'active',
+  })
   const channel = data(await api('POST', '/settings/notifications', {
-    name: `邮箱通知 ${Date.now()}`,
+    name: `邮箱通知 ${ts}`,
     projectId,
     channelType: 'email',
     webhookUrl: '',
@@ -144,16 +156,16 @@ test('通知模板：四渠道渲染预览、邮箱 SMTP 配置与模板编辑�
     config: {
       smtpHost: 'smtp.126.com',
       smtpPort: 465,
-      smtpUser: 'yichengrenhg@126.com',
-      fromAddr: 'yichengrenhg@126.com',
-      toAddrs: 'yichengrenhg@126.com',
+      smtpUser: 'notify-e2e@example.com',
+      fromAddr: 'notify-e2e@example.com',
+      toAddrs: 'notify-e2e@example.com',
       useSsl: true,
       useTls: false,
       password: 'e2e-not-real',
     },
   }))
   expect(channel.channelType).toBe('email')
-  expect(channel.config.toAddrs).toBe('yichengrenhg@126.com')
+  expect(channel.config.toAddrs).toBe('notify-e2e@example.com')
   expect(channel.config.hasPassword).toBe(true)
   expect(channel.config.password, '密码不应回传').toBeUndefined()
   expect(channel.webhookUrl).toBe('')
@@ -164,18 +176,32 @@ test('通知模板：四渠道渲染预览、邮箱 SMTP 配置与模板编辑�
     expect.arrayContaining(['dingtalk', 'wecom', 'feishu', 'email']),
   )
   expect(list.templateVariables).toContain('eventLabel')
-  expect(list.emailHint).toContain('yichengrenhg@126.com')
+  expect(list.emailHint).toContain('密码保存在本机密钥库')
+  expect(list.emailHint).not.toContain('@')
 
   const health = await open(page, '/settings/ci')
   const row = page.locator('.el-table__row', { hasText: channel.name })
   await expect(row).toContainText('邮箱')
-  await expect(row).toContainText('yichengrenhg@126.com')
+  await expect(row).toContainText('notify-e2e@example.com')
   await page.getByRole('button', { name: '新建渠道' }).click()
   const dialog = page.locator('.channel-dialog')
   await expect(dialog).toBeVisible()
   await dialog.locator('.el-radio-button', { hasText: '邮箱' }).click()
   await expect(dialog).toContainText('SMTP 服务器')
-  await expect(dialog.locator('input[placeholder*="yichengrenhg@126.com"]')).toBeVisible()
+  const fromSelect = dialog.locator('.el-form-item', { hasText: '发件人' }).locator('.el-select')
+  await fromSelect.click()
+  await fromSelect.locator('input').fill(stakeholderName)
+  const dropdown = page.locator('.el-select-dropdown:visible').last()
+  await expect(dropdown, '发件人可按姓名搜索到干系人邮箱').toContainText(stakeholderEmail)
+  await dropdown.locator('.el-select-dropdown__item', { hasText: stakeholderEmail }).click()
+  await expect(fromSelect).toContainText(stakeholderEmail)
+
+  const toSelect = dialog.locator('.el-form-item', { hasText: '收件人' }).locator('.el-select')
+  await toSelect.click()
+  await toSelect.locator('input').fill(noEmailName)
+  await expect(page.locator('.el-select-dropdown:visible').last())
+    .toContainText('请到项目干系人中补充并完善人员的邮箱信息')
+  await page.keyboard.press('Escape')
   await dialog.getByRole('button', { name: '渲染预览' }).click()
   await expect(dialog.locator('.template-preview__body')).toBeVisible({ timeout: 15_000 })
   await expect(dialog.locator('.template-preview__subject')).toContainText('【AITP】')

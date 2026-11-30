@@ -1,7 +1,7 @@
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">测试点层级</h2>
+      <h2 class="page-title">测试节点层级</h2>
       <div class="toolbar" style="margin: 0">
         <el-select v-model="projectId" placeholder="选择项目" style="width: 180px" @change="onProjectChange">
           <el-option v-for="item in appStore.projects" :key="item.id" :label="item.name" :value="item.id" />
@@ -12,9 +12,22 @@
         <el-button :loading="autoCreating" :disabled="!projectId" @click="autoCreateFromRequirements">
           按需求自动创建
         </el-button>
+        <el-button @click="goCapabilitySettings">测试节点AI能力</el-button>
+        <el-button
+          type="danger"
+          plain
+          :disabled="!selectedIds.length"
+          :loading="batchRemoving"
+          @click="batchRemove"
+        >
+          批量删除{{ selectedIds.length ? `（${selectedIds.length}）` : '' }}
+        </el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">新增节点</el-button>
       </div>
     </div>
+    <p class="muted module-batch-hint">
+      勾选左侧节点可批量删除；父节点会连同下级一起处理，子树内仍有用例 / 缺陷 / 知识时整批拒绝。
+    </p>
 
     <div class="panel panel-pad module-types-panel">
       <div class="module-types-head">
@@ -22,9 +35,11 @@
         <el-button type="primary" size="small" :loading="savingTypes" @click="saveModuleTypes">保存</el-button>
       </div>
       <el-form label-width="140px" inline>
-        <el-form-item label="模块层级角色名">
-          <el-input v-model="moduleTypes" placeholder="module,submodule,feature" style="width: 280px" />
-          <div class="muted module-types-hint">逗号分隔，依次对应模块、子模块、功能</div>
+        <el-form-item label="层级角色名">
+          <el-input v-model="moduleTypes" placeholder="module,submodule,feature" style="width: 320px" />
+          <div class="muted module-types-hint">
+            逗号分隔，1–6 个，顺序即层级；增删名称会同步到「层级类型」下拉与全局能力配置。
+          </div>
         </el-form-item>
       </el-form>
     </div>
@@ -35,10 +50,13 @@
           ref="moduleTreeRef"
           :nodes="tree"
           :loading="loading"
+          selectable
           :active-query="current ? String(current.id) : undefined"
           :load-cases="loadNodeCases"
+          :type-labels="roleLabels"
           @select="onSelect"
           @open-case="openCaseDetail"
+          @selection-change="onSelectionChange"
         />
       </div>
 
@@ -57,9 +75,12 @@
             </el-form-item>
             <el-form-item label="层级类型">
               <el-select v-model="editForm.nodeType">
-                <el-option label="模块" value="module" />
-                <el-option label="子模块" value="submodule" />
-                <el-option label="功能" value="feature" />
+                <el-option
+                  v-for="option in editRoleOptions"
+                  :key="option.value"
+                  :label="option.label"
+                  :value="option.value"
+                />
               </el-select>
             </el-form-item>
             <el-form-item label="编码">
@@ -80,9 +101,10 @@
             </el-form-item>
           </el-form>
 
-          <el-divider>测试点 AI 能力</el-divider>
+          <el-divider>测试节点 AI 能力</el-divider>
           <p class="muted module-detail__hint">
             启用后该节点可用对应 AI 能力；填写专属提示词 code 可覆盖全局提示词。
+            节点未单独配置的能力按「测试节点AI能力」里的层级角色全局配置生效。
           </p>
           <div class="cap-list">
             <div v-for="item in capabilities" :key="item.code" class="cap-row">
@@ -103,16 +125,19 @@
       </div>
     </div>
 
-    <el-dialog v-model="dialogVisible" title="新增模块节点" width="520px">
+    <el-dialog v-model="dialogVisible" title="新增测试节点" width="520px">
       <el-form :model="createForm" label-width="110px">
         <el-form-item label="名称" required>
           <el-input v-model="createForm.name" />
         </el-form-item>
         <el-form-item label="层级类型">
           <el-select v-model="createForm.nodeType">
-            <el-option label="模块" value="module" />
-            <el-option label="子模块" value="submodule" />
-            <el-option label="功能" value="feature" />
+            <el-option
+              v-for="option in roleOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
           </el-select>
         </el-form-item>
         <el-form-item label="父节点">
@@ -169,10 +194,51 @@ const MODULE_TYPES_KEY = 'module.default_types'
 const moduleTypes = ref('module,submodule,feature')
 const savingTypes = ref(false)
 
+const LEGACY_ROLE_LABELS: Record<string, string> = {
+  module: '模块',
+  submodule: '子模块',
+  feature: '功能',
+}
+
+function normalizeRoleNames(raw: string): string[] {
+  const names: string[] = []
+  raw.split(',').forEach((segment) => {
+    const name = segment.trim()
+    if (name && !names.includes(name)) {
+      names.push(name)
+    }
+  })
+  return names.slice(0, 6)
+}
+
+const roleNames = computed(() => normalizeRoleNames(moduleTypes.value))
+const roleOptions = computed(() => roleNames.value.map((name) => ({
+  value: name,
+  label: LEGACY_ROLE_LABELS[name] ?? name,
+})))
+const roleLabels = computed(() => Object.fromEntries(
+  roleOptions.value.map((option) => [option.value, option.label]),
+))
+/** 老节点可能还保留旧角色 token；编辑下拉里补一项，避免保存时把角色清空。 */
+const editRoleOptions = computed(() => {
+  const options = [...roleOptions.value]
+  const currentType = current.value?.nodeType
+  if (currentType && !options.some((option) => option.value === currentType)) {
+    options.push({ value: currentType, label: LEGACY_ROLE_LABELS[currentType] ?? currentType })
+  }
+  return options
+})
+
+function goCapabilitySettings(): void {
+  void router.push('/settings/ai?tab=node-capabilities')
+}
+
 const saving = ref(false)
 const moving = ref(false)
 const removing = ref(false)
+const batchRemoving = ref(false)
 const savingCaps = ref(false)
+const selectedIds = ref<number[]>([])
 
 const editForm = reactive({ name: '', nodeType: 'module', code: '', description: '' })
 const parentId = ref<number | null>(null)
@@ -204,13 +270,7 @@ const flatNodes = computed(() => {
 })
 
 function typeLabel(nodeType: string): string {
-  if (nodeType === 'module') {
-    return '模块'
-  }
-  if (nodeType === 'submodule') {
-    return '子模块'
-  }
-  return '功能'
+  return roleLabels.value[nodeType] ?? LEGACY_ROLE_LABELS[nodeType] ?? nodeType
 }
 
 async function loadTree(): Promise<void> {
@@ -232,7 +292,7 @@ async function loadTree(): Promise<void> {
       await onSelect(requested)
     }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载测试点失败')
+    ElMessage.error(err instanceof Error ? err.message : '加载测试节点失败')
     tree.value = []
   } finally {
     loading.value = false
@@ -329,13 +389,18 @@ async function moveNode(): Promise<void> {
   }
 }
 
+function onSelectionChange(ids: number[]): void {
+  selectedIds.value = ids
+}
+
 async function removeNode(): Promise<void> {
   if (!current.value) {
     return
   }
   try {
     await ElMessageBox.confirm(
-      `确认删除节点「${current.value.name}」？存在子节点或被用例/缺陷引用时会被拒绝。`,
+      `确认删除测试节点「${current.value.name}」？会连同其下级节点一起删除；`
+      + '子树内仍有用例 / 缺陷 / 知识时会被拒绝。',
       '删除确认',
       { type: 'warning' },
     )
@@ -344,14 +409,45 @@ async function removeNode(): Promise<void> {
   }
   removing.value = true
   try {
-    await moduleApi.remove(current.value.id)
-    ElMessage.success('已删除')
+    const result = await moduleApi.remove(current.value.id)
+    ElMessage.success(result.nodes > 1 ? `已删除 ${result.nodes} 个节点` : '已删除')
+    selectedIds.value = []
+    moduleTreeRef.value?.clearSelection()
     current.value = null
     await loadTree()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '删除失败')
   } finally {
     removing.value = false
+  }
+}
+
+async function batchRemove(): Promise<void> {
+  if (!selectedIds.value.length || !projectId.value) {
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确认删除选中的 ${selectedIds.value.length} 个测试节点？父节点会连同下级一起删除；`
+      + '任一子树内仍有用例 / 缺陷 / 知识时，本次不会删除任何节点。',
+      '批量删除确认',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  batchRemoving.value = true
+  try {
+    const result = await moduleApi.batchRemove(selectedIds.value, projectId.value)
+    ElMessage.success(`已删除 ${result.deleted} 个节点（${result.roots} 棵子树）`)
+    selectedIds.value = []
+    moduleTreeRef.value?.clearSelection()
+    current.value = null
+    await loadTree()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '批量删除失败')
+  } finally {
+    batchRemoving.value = false
   }
 }
 
@@ -378,14 +474,11 @@ async function saveCapabilities(): Promise<void> {
 }
 
 function openCreate(): void {
-  const nextType: Record<string, string> = {
-    module: 'submodule',
-    submodule: 'feature',
-    feature: 'feature',
-  }
+  const roles = roleNames.value
+  const index = current.value ? roles.indexOf(current.value.nodeType) : -1
   Object.assign(createForm, {
     name: '',
-    nodeType: current.value ? nextType[current.value.nodeType] ?? 'module' : 'module',
+    nodeType: roles[Math.min(index + 1, roles.length - 1)] ?? roles[0],
     parentId: current.value?.id ?? null,
     description: '',
   })
@@ -420,12 +513,19 @@ async function createNode(): Promise<void> {
   }
 }
 
+/** 换项目后旧节点的勾选不再有效，清干净避免误删别的项目。 */
+function resetSelection(): void {
+  selectedIds.value = []
+  moduleTreeRef.value?.clearSelection()
+}
+
 /** 页面里的项目下拉与顶栏共用同一份选择，两处切换都要互相跟随。 */
 function onProjectChange(value: number | null): void {
   if (value) {
     appStore.selectProject(value)
   }
   versionId.value = null
+  resetSelection()
   void loadVersionOptions()
   void loadTree()
 }
@@ -440,7 +540,7 @@ async function autoCreateFromRequirements(): Promise<void> {
   try {
     const result = await moduleApi.autoCreateFromRequirements(projectId.value, versionId.value ?? undefined)
     ElMessage.success(
-      `已按需求补全测试点：新建 ${result.created} 个节点，关联 ${result.linked} 条需求`
+      `已按需求补全测试节点：新建 ${result.created} 个节点，关联 ${result.linked} 条需求`
       + (result.skipped ? `，跳过 ${result.skipped} 条` : ''),
     )
     await loadTree()
@@ -461,6 +561,7 @@ watch(
       if (requestedProjectId === value && requestedProjectId !== projectId.value) {
         current.value = null
         projectId.value = requestedProjectId
+        resetSelection()
         void loadTree()
       }
       return
@@ -468,6 +569,7 @@ watch(
     if (value && value !== projectId.value) {
       current.value = null
       projectId.value = value
+      resetSelection()
       void loadTree()
     }
   },
@@ -486,13 +588,30 @@ async function loadModuleTypes(): Promise<void> {
 }
 
 async function saveModuleTypes(): Promise<void> {
+  const seen: string[] = []
+  moduleTypes.value.split(',').forEach((segment) => {
+    const name = segment.trim()
+    if (name && !seen.includes(name)) {
+      seen.push(name)
+    }
+  })
+  if (!seen.length) {
+    ElMessage.warning('层级角色名不能为空')
+    return
+  }
+  if (seen.length > 6) {
+    ElMessage.warning('最多支持 6 个层级角色名，超出部分已忽略')
+  }
+  const names = seen.slice(0, 6)
+  moduleTypes.value = names.join(',')
   savingTypes.value = true
   try {
     await settingsApi.updateConfig([
-      { key: MODULE_TYPES_KEY, value: moduleTypes.value.trim(), valueType: 'string' },
+      { key: MODULE_TYPES_KEY, value: moduleTypes.value, valueType: 'string' },
     ])
     ElMessage.success('已保存')
     await loadModuleTypes()
+    await loadTree()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存失败')
   } finally {
@@ -520,6 +639,12 @@ onActivated(() => {
 <style scoped>
 .module-types-panel {
   margin-bottom: 14px;
+}
+
+.module-batch-hint {
+  margin: -4px 0 12px;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .module-types-head {

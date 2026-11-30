@@ -164,6 +164,11 @@ def main() -> int:
         check("通知渠道类型齐全", {item["value"] for item in data.get("channelTypes") or []}
               == {"webhook", "dingtalk", "wecom", "feishu", "email"})
         check("模板变量清单可见", "dataSummary" in (data.get("templateVariables") or []))
+        settings_src = (ROOT / "backend/aitp/api/settings.py").read_text(encoding="utf-8")
+        view_src = (ROOT / "frontend/src/views/settings/CiNotificationView.vue").read_text(
+            encoding="utf-8")
+        check("邮箱提示不含个人邮箱", "yicheng" + "renhg" not in settings_src + view_src
+              and "@" not in str(data.get("emailHint") or ""))
 
         rendered: dict[str, dict[str, Any]] = {}
         for channel_type in ("webhook", "dingtalk", "wecom", "feishu", "email"):
@@ -192,8 +197,8 @@ def main() -> int:
             "events": ["run.completed"], "enabled": False,
             "config": {
                 "smtpHost": "smtp.126.com", "smtpPort": 465,
-                "smtpUser": "yichengrenhg@126.com", "fromAddr": "yichengrenhg@126.com",
-                "toAddrs": "yichengrenhg@126.com", "useSsl": True,
+                "smtpUser": "notify-gate@example.com", "fromAddr": "notify-gate@example.com",
+                "toAddrs": "notify-gate@example.com", "useSsl": True,
             },
         })
         channel = payload.get("data") or {}

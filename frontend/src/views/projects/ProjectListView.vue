@@ -5,8 +5,9 @@
       <el-button type="primary" :icon="Plus" @click="openCreate">新建项目</el-button>
     </div>
 
-    <el-tabs :model-value="'projects'" class="ia-page-tabs" @tab-change="onTopTab">
+    <el-tabs v-model="activeTab" class="ia-page-tabs" @tab-change="onTopTab">
       <el-tab-pane label="项目" name="projects" />
+      <el-tab-pane label="项目干系人" name="stakeholders" />
       <el-tab-pane label="版本" name="versions" />
     </el-tabs>
 
@@ -83,8 +84,8 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { onActivated, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import BaseProTable, { type ColumnDef, type SearchField, type TableExpose } from '@/components/BaseProTable.vue'
@@ -106,11 +107,38 @@ interface ProjectImpact {
 
 const tableRef = ref<TableExpose | null>(null)
 const router = useRouter()
+const route = useRoute()
+const activeTab = ref('projects')
 
-/** 「项目与版本」页签：项目/版本共用入口，切 tab 走各自路由。 */
+/** 页签被 keep-alive 缓存时，回到本页要把高亮拉回当前真实页面。 */
+onActivated(() => {
+  activeTab.value = 'projects'
+  syncProjectFromRoute()
+})
+
+/** 从其它页签带过来的 projectId 同步为当前项目。 */
+function syncProjectFromRoute(): void {
+  const requested = Number(route.query.projectId ?? 0)
+  if (requested && requested !== appStore.currentProjectId) {
+    appStore.selectProject(requested)
+  }
+}
+
+function tabQuery(): Record<string, string> {
+  const requested = Number(route.query.projectId ?? 0) || appStore.currentProjectId || 0
+  return requested ? { projectId: String(requested) } : {}
+}
+
+onMounted(() => {
+  syncProjectFromRoute()
+})
+
+/** 「项目与版本」页签：项目/干系人/版本共用入口，切 tab 走各自路由。 */
 function onTopTab(name: string | number): void {
   if (String(name) === 'versions') {
-    void router.push('/settings/versions')
+    void router.push({ path: '/settings/versions', query: tabQuery() })
+  } else if (String(name) === 'stakeholders') {
+    void router.push({ path: '/settings/stakeholders', query: tabQuery() })
   }
 }
 const injectingDemo = ref(false)

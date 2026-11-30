@@ -101,6 +101,7 @@ import type {
   PipelineResult,
   PreflightResult,
   Project,
+  ProjectStakeholder,
   ProjectVersion,
   ProjectVersionListResult,
   PromptTemplate,
@@ -482,6 +483,17 @@ export const projectVersionApi = {
   remove: (id: number) => del(`/project-versions/${id}`),
 }
 
+/** 项目干系人：项目与版本页的「项目干系人」子页签。 */
+export const projectStakeholderApi = {
+  list: (query: Record<string, unknown> = {}) =>
+    get<PagePayload<ProjectStakeholder>>('/project-stakeholders', query as never),
+  create: (body: Partial<ProjectStakeholder>) =>
+    post<ProjectStakeholder>('/project-stakeholders', body),
+  update: (id: number, body: Partial<ProjectStakeholder>) =>
+    put<ProjectStakeholder>(`/project-stakeholders/${id}`, body),
+  remove: (id: number) => del(`/project-stakeholders/${id}`),
+}
+
 /** 需求。 */
 export const requirementApi = {
   list: (query: Record<string, unknown> = {}) =>
@@ -560,8 +572,18 @@ export const moduleApi = {
   create: (body: Record<string, unknown>) => post<ModuleNode>('/modules', body),
   update: (id: number, body: Record<string, unknown>) => put<ModuleNode>(`/modules/${id}`, body),
   move: (id: number, parentId: number | null) => post(`/modules/${id}/move`, { parentId }),
-  remove: (id: number) => del(`/modules/${id}`),
+  remove: (id: number) =>
+    del<{ id: number; deleted: boolean; nodes: number }>(`/modules/${id}`),
+  batchRemove: (ids: number[], projectId?: number | null) =>
+    post<{ roots: number; deleted: number }>('/modules/batch-delete', { ids, projectId }),
   capabilities: (id: number) => get(`/modules/${id}/capabilities`),
+  /** 层级角色级全局能力（节点单独配置优先）。 */
+  roleCapabilities: () =>
+    get<{ roles: Array<{ role: string; label: string }>; bindings: Record<string, string[]> }>(
+      '/modules/role-capabilities'),
+  setRoleCapabilities: (bindings: Record<string, string[]>) =>
+    put<{ roles: Array<{ role: string; label: string }>; bindings: Record<string, string[]> }>(
+      '/modules/role-capabilities', { bindings }),
   setCapabilities: (id: number, capabilities: unknown[]) =>
     put(`/modules/${id}/capabilities`, { capabilities }),
   /** 按项目(+版本)需求的建议功能点路径补全功能点树；只追加，不覆盖。 */

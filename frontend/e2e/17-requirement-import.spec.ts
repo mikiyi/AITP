@@ -4,7 +4,7 @@
  * 不烧云端额度、不碰正式库。
  */
 import { expect, test } from '@playwright/test'
-import { api, assertHealthy, data, getSeed, open } from './helpers'
+import { api, assertHealthy, attachHealth, data, getSeed, open } from './helpers'
 
 const DOC = '登录需求：手机号 + 验证码登录；同一手机号 60 秒内只能发送一次验证码；连续 5 次错误锁定 15 分钟。'
 
@@ -104,7 +104,7 @@ test('空文档直接提示，不发起拆分', async ({ page }) => {
   assertHealthy(health)
 })
 
-test('手工单标签已通过需求可按标签→标题自动建成测试点', async ({ page }) => {
+test('手工单标签已通过需求可按标签→标题自动建成测试节点', async ({ page }) => {
   const seed = await getSeed()
   const stamp = Date.now()
   const tag = `自动创建标签-${stamp}`
@@ -119,13 +119,135 @@ test('手工单标签已通过需求可按标签→标题自动建成测试点',
   expect(requirement.id).toBeTruthy()
 
   const health = await open(page, `/settings/modules?projectId=${seed.projectId}`)
-  await expect(page.getByRole('heading', { name: '测试点层级', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '测试节点层级', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '按需求自动创建' }).click()
-  await expect(page.locator('.el-message', { hasText: '已按需求补全测试点' })).toBeVisible({ timeout: 20_000 })
+  await expect(page.locator('.el-message', { hasText: '已按需求补全测试节点' })).toBeVisible({ timeout: 20_000 })
   await expect(page.locator('.module-tree')).toContainText(tag)
   await expect(page.locator('.module-tree')).toContainText(title)
 
   const linked = data(await api('GET', `/requirements/${requirement.id}?projectId=${seed.projectId}`))
   expect(linked.modulePath).toBe(`${tag}/${title}`)
+  assertHealthy(health)
+})
+
+test('测试节点层级：单个与批量删除级联空目录，子树有数据时拒绝', async ({ page }) => {
+  const stamp = Date.now()
+  const project = data(await api('POST', '/projects', {
+    name: `E2E 删除校验 ${stamp}`,
+    code: `E2E-DEL-${stamp}`,
+  }))
+  const add = async (name: string, parentId?: number) => data(await api('POST', '/modules', {
+    projectId: project.id,
+    name,
+    nodeType: parentId ? 'feature' : 'module',
+    parentId,
+  }))
+  const rootA = await add(`删除A-${stamp}`)
+  await add(`删除A子-${stamp}`, rootA.id)
+  const rootB = await add(`删除B-${stamp}`)
+  await add(`删除B子-${stamp}`, rootB.id)
+  const rootC = await add(`删除C-${stamp}`)
+  const leafC = await add(`删除C子-${stamp}`, rootC.id)
+  const rootD = await add(`删除D-${stamp}`)
+  await add(`删除D子-${stamp}`, rootD.id)
+  await api('POST', '/test-cases', {
+    projectId: project.id,
+    title: `删除保护用例-${stamp}`,
+    moduleId: leafC.id,
+    caseType: 'ui',
+    priority: 'P2',
+  })
+
+  const health = await open(page, `/settings/modules?projectId=${project.id}`)
+  await expect(page.getByRole('heading', { name: '测试节点层级', exact: true })).toBeVisible()
+
+  const rowA = page.locator('.module-tree__row', { hasText: `删除A-${stamp}` })
+  const rowB = page.locator('.module-tree__row', { hasText: `删除B-${stamp}` })
+  await rowA.locator('.module-tree__check').click()
+  await rowB.locator('.module-tree__check').click()
+  const batchButton = page.getByRole('button', { name: /批量删除（2）/ })
+  await expect(batchButton).toBeEnabled()
+  await batchButton.click()
+  await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+  await expect(page.locator('.el-message', { hasText: '已删除 4 个节点' })).toBeVisible({
+    timeout: 20_000,
+  })
+  await expect(page.locator('.module-tree')).not.toContainText(`删除A-${stamp}`)
+  await expect(page.locator('.module-tree')).not.toContainText(`删除B-${stamp}`)
+
+  await page.locator('.module-tree__name', { hasText: `删除C子-${stamp}` }).click()
+  await page.locator('.module-detail').getByRole('button', { name: '删除', exact: true }).click()
+  await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+  await expect(page.locator('.el-message', { hasText: '无法删除' })).toBeVisible({ timeout: 20_000 })
+  await expect(page.locator('.module-tree')).toContainText(`删除C子-${stamp}`)
+
+  await page.locator('.module-tree__name', { hasText: `删除D-${stamp}` }).click()
+  await page.locator('.module-detail').getByRole('button', { name: '删除', exact: true }).click()
+  await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+  await expect(page.locator('.el-message', { hasText: '已删除 2 个节点' })).toBeVisible({
+    timeout: 20_000,
+  })
+  await expect(page.locator('.module-tree')).not.toContainText(`删除D-${stamp}`)
+  assertHealthy(health)
+})
+
+test('层级角色名增减驱动层级类型与测试节点AI能力全局配置', async ({ page }) => {
+  const stamp = Date.now()
+  const configs = data(await api('GET', '/settings/config'))
+  const original = (configs as Array<{ key: string; value: string }>)
+    .find((item) => item.key === 'module.default_types')?.value || 'module,submodule,feature'
+  const project = data(await api('POST', '/projects', {
+    name: `E2E 动态层级 ${stamp}`,
+    code: `E2E-DYN-${stamp}`,
+  }))
+  const roles = ['模块', '子模块', '功能', '场景']
+  await api('PUT', '/settings/config', {
+    items: [{ key: 'module.default_types', value: roles.join(',') }],
+  })
+  const health = attachHealth(page)
+  try {
+    let parent: number | null = null
+    for (let index = 0; index < roles.length; index += 1) {
+      const body: Record<string, unknown> = {
+        projectId: project.id, name: `动态L${index + 1}`, nodeType: roles[index],
+      }
+      if (parent) body.parentId = parent
+      const created = data(await api('POST', '/modules', body))
+      expect(created.nodeType, `第 ${index + 1} 层角色应落库`).toBe(roles[index])
+      parent = created.id
+    }
+    const tooDeep = await api('POST', '/modules', {
+      projectId: project.id, name: '动态L5', parentId: parent,
+    })
+    expect(tooDeep.code, '超过配置层级应被拒绝').toBe(140105)
+
+    await page.goto(`/settings/modules?projectId=${project.id}`)
+    await expect(page.getByRole('heading', { name: '测试节点层级', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '新增节点' }).click()
+    const dialog = page.locator('.el-dialog:visible').last()
+    await dialog.locator('.el-form-item', { hasText: '层级类型' }).locator('.el-select').click()
+    await expect(page.locator('.el-select-dropdown:visible').last()).toContainText('场景')
+    await page.keyboard.press('Escape')
+    await dialog.getByRole('button', { name: '取消' }).click()
+
+    await page.getByRole('button', { name: '测试节点AI能力' }).click()
+    await expect(page.getByRole('tab', { name: '测试节点AI能力' })).toHaveClass(/is-active/)
+    await page.locator('.el-collapse-item__header', { hasText: '场景' }).click()
+    await page.locator('.el-collapse-item').nth(3)
+      .locator('.node-cap-row', { hasText: '用例生成' }).locator('.el-switch').click()
+    await page.getByRole('button', { name: '保存全局能力' }).click()
+    await expect(page.locator('.el-message', { hasText: '已保存' })).toBeVisible({ timeout: 20_000 })
+
+    const saved = data(await api('GET', '/modules/role-capabilities'))
+    expect(saved.bindings['场景']).toContain('case_generation')
+
+    await page.getByRole('button', { name: '前往测试节点层级' }).click()
+    await expect(page).toHaveURL(/\/settings\/modules/)
+  } finally {
+    await api('PUT', '/settings/config', {
+      items: [{ key: 'module.default_types', value: original }],
+    })
+    await api('PUT', '/modules/role-capabilities', { bindings: {} })
+  }
   assertHealthy(health)
 })

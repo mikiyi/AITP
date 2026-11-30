@@ -293,9 +293,16 @@ def check_module_tree(api: Api, project_id: int) -> tuple[int, int, int]:
     api.expect("改父成环（挂到自己下面）返回 140105",
                "POST", f"/api/v1/modules/{module_id}/move",
                ErrorCode.ILLEGAL_OPERATION, {"parentId": module_id})
-    api.expect("删除有子节点的模块返回 140104",
-               "DELETE", f"/api/v1/modules/{module_id}",
-               ErrorCode.RESOURCE_REFERENCED)
+    cascade_root = api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "冒烟级联根",
+    })
+    cascade_child = api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "冒烟级联子", "parentId": cascade_root["id"],
+    })
+    cascaded = api.data("DELETE", f"/api/v1/modules/{cascade_root['id']}")
+    check("空子树级联删除", cascaded.get("deleted") is True
+          and cascaded.get("nodes") == 2, str(cascaded))
+    _ = cascade_child
 
     caps = api.data("PUT", f"/api/v1/modules/{feature_id}/capabilities", {
         "capabilities": [

@@ -34,6 +34,7 @@ def register_blueprints(app: Flask) -> None:
     from .insights import bp as insights_bp
     from .projects import bp as projects_bp
     from .project_packages import bp as project_packages_bp
+    from .project_stakeholders import bp as project_stakeholders_bp
     from .project_versions import bp as project_versions_bp
     from .relations import bp as relations_bp
     from .regressions import bp as regressions_bp
@@ -69,6 +70,7 @@ def register_blueprints(app: Flask) -> None:
         (projects_bp, "/api/v1/projects"),
         (project_packages_bp, "/api/v1/project-packages"),
         (project_versions_bp, "/api/v1/project-versions"),
+        (project_stakeholders_bp, "/api/v1/project-stakeholders"),
         (requirements_bp, "/api/v1/requirements"),
         (modules_bp, "/api/v1/modules"),
         (cases_bp, "/api/v1/test-cases"),

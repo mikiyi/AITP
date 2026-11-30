@@ -10,8 +10,9 @@
       </div>
     </div>
 
-    <el-tabs :model-value="'versions'" class="ia-page-tabs" @tab-change="onTopTab">
+    <el-tabs v-model="activeTab" class="ia-page-tabs" @tab-change="onTopTab">
       <el-tab-pane label="项目" name="projects" />
+      <el-tab-pane label="项目干系人" name="stakeholders" />
       <el-tab-pane label="版本" name="versions" />
     </el-tabs>
 
@@ -61,8 +62,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import BaseProTable, { type ColumnDef, type TableExpose } from '@/components/BaseProTable.vue'
@@ -79,11 +80,31 @@ const STATUS_OPTIONS = [
 const appStore = useAppStore()
 const tableRef = ref<TableExpose | null>(null)
 const router = useRouter()
+const route = useRoute()
+const activeTab = ref('versions')
 
-/** 「项目与版本」页签：版本页切回「项目」tab。 */
+/** 从项目 / 干系人页带过来的 projectId 同步为当前项目。 */
+function syncProjectFromRoute(): void {
+  const requested = Number(route.query.projectId ?? 0)
+  if (requested && requested !== appStore.currentProjectId) {
+    appStore.selectProject(requested)
+  }
+}
+
+function tabQuery(): Record<string, string> {
+  return projectId.value ? { projectId: String(projectId.value) } : {}
+}
+
+onMounted(() => {
+  syncProjectFromRoute()
+})
+
+/** 「项目与版本」页签：版本页切到项目 / 干系人。 */
 function onTopTab(name: string | number): void {
   if (String(name) === 'projects') {
-    void router.push('/projects')
+    void router.push({ path: '/projects', query: tabQuery() })
+  } else if (String(name) === 'stakeholders') {
+    void router.push({ path: '/settings/stakeholders', query: tabQuery() })
   }
 }
 
@@ -242,6 +263,8 @@ watch(
 const activatedOnce = ref(false)
 
 onActivated(() => {
+  activeTab.value = 'versions'
+  syncProjectFromRoute()
   // keep-alive 首次激活与子表格自身的首次加载重合，跳过以免重复请求
   if (activatedOnce.value) {
     void loadVersions()

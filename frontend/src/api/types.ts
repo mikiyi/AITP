@@ -33,6 +33,22 @@ export interface ProjectVersionListResult {
   statusOptions: Array<{ value: string; label: string }>
 }
 
+/** 项目干系人：项目与版本页的「项目干系人」子页签。 */
+export interface ProjectStakeholder {
+  id: Id
+  projectId: Id
+  projectName?: string
+  name: string
+  roleTitle: string
+  entityType: 'internal' | 'external'
+  phone: string
+  email: string
+  status: 'active' | 'left'
+  remark: string
+  createdAt?: string
+  updatedAt?: string
+}
+
 export interface Requirement {
   id: Id
   projectId: Id
@@ -97,7 +113,8 @@ export interface RequirementImportBatch {
   updatedAt: string
 }
 
-export type ModuleNodeType = 'module' | 'submodule' | 'feature'
+/** 层级角色 token：默认 module/submodule/feature，可在设置里改称呼或增减层级。 */
+export type ModuleNodeType = string
 
 export interface ModuleNode {
   id: Id

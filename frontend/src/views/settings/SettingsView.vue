@@ -79,6 +79,7 @@ const AUDIT_RESOURCE_OPTIONS = [
   { label: '测试数据', value: 'test_data' },
   { label: '测试环境', value: 'test_env' },
   { label: '项目版本', value: 'project_version' },
+  { label: '项目干系人', value: 'project_stakeholder' },
   { label: '测试计划', value: 'test_plan' },
   { label: '测试轮次', value: 'test_run' },
   { label: '发布门禁', value: 'release_gate' },

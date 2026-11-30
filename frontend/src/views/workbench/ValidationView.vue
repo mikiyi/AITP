@@ -89,9 +89,20 @@
         </el-table-column>
         <el-table-column label="上次结果" width="110">
           <template #default="scope">
-            <el-tag v-if="scope.row.lastResult?.passed !== undefined" size="small" :type="scope.row.lastResult.passed ? 'success' : 'danger'">
-              {{ scope.row.lastResult.passed ? '通过' : '不通过' }}
-            </el-tag>
+            <el-tooltip
+              v-if="scope.row.lastResult?.passed !== undefined"
+              content="查看上次运行结果"
+              placement="top"
+            >
+              <el-tag
+                class="last-result-tag"
+                size="small"
+                :type="scope.row.lastResult.passed ? 'success' : 'danger'"
+                @click="showLastResult(scope.row)"
+              >
+                {{ scope.row.lastResult.passed ? '通过' : '不通过' }}
+              </el-tag>
+            </el-tooltip>
             <span v-else class="muted">未跑过</span>
           </template>
         </el-table-column>
@@ -211,7 +222,11 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="resultVisible" title="比对结果" width="820px">
+    <el-dialog
+      v-model="resultVisible"
+      :title="resultFromHistory ? '上次运行结果' : '比对结果'"
+      width="820px"
+    >
       <template v-if="result">
         <el-alert
           :type="result.passed ? 'success' : 'error'"
@@ -220,11 +235,17 @@
           :title="result.passed ? '与期望一致' : `与期望有 ${result.errors.length} 处差异`"
         />
         <el-descriptions :column="2" border class="result-desc">
+          <el-descriptions-item label="检查时间">{{ checkedAtText(result.checkedAt) }}</el-descriptions-item>
           <el-descriptions-item label="模型">{{ result.model || '-' }}</el-descriptions-item>
           <el-descriptions-item label="耗时">{{ result.latencyMs }} ms</el-descriptions-item>
           <el-descriptions-item label="路由来源">{{ routeSourceText(result.route.source) }}</el-descriptions-item>
           <el-descriptions-item label="实际路由">
             {{ result.route.actual.map((item) => capabilityText(item.capability)).join('、') || '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="人工复核">
+            <el-tag size="small" :type="result.reviewRequired ? 'warning' : 'info'">
+              {{ result.reviewRequired ? '需要' : '不需要' }}
+            </el-tag>
           </el-descriptions-item>
         </el-descriptions>
 
@@ -273,6 +294,10 @@
         <p v-if="result.rules.missed.length" class="missed">
           期望命中但实际没有：{{ result.rules.missed.map(ruleText).join('、') }}
         </p>
+
+        <h4 class="result-title">运行输出</h4>
+        <pre v-if="result.output" class="result-output">{{ result.output }}</pre>
+        <span v-else class="muted">本次没有执行能力产出</span>
 
         <h4 class="result-title">差异清单</h4>
         <ul class="plain-list">
@@ -369,6 +394,7 @@ const runProgress = ref(0)
 const editVisible = ref(false)
 const resultVisible = ref(false)
 const result = ref<ValidationResult | null>(null)
+const resultFromHistory = ref(false)
 const lastRun = ref<ValidationRunDetail | null>(null)
 const lastRunTaskId = ref<number | null>(null)
 
@@ -561,11 +587,31 @@ async function runCase(row: ValidationCase): Promise<void> {
     result.value = await validationApi.runCase(row.id, {
       projectId: appStore.currentProjectId ?? undefined,
     })
+    resultFromHistory.value = false
     resultVisible.value = true
     await load()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '运行失败')
   }
+}
+
+/** 上次结果随案例落库，点状态标签直接回看当时的完整比对结果。 */
+function showLastResult(row: ValidationCase): void {
+  if (row.lastResult?.passed === undefined) {
+    ElMessage.info('该案例还没有运行结果')
+    return
+  }
+  result.value = row.lastResult
+  resultFromHistory.value = true
+  resultVisible.value = true
+}
+
+function checkedAtText(value: string): string {
+  if (!value) {
+    return '-'
+  }
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
 /** 全量验证已改成后台任务：排队后轮询任务详情取汇总，超时则交给任务中心继续看。 */
@@ -636,6 +682,23 @@ onMounted(async () => {
 
 .failure-alert {
   margin-bottom: 10px;
+}
+
+.last-result-tag {
+  cursor: pointer;
+}
+
+.result-output {
+  max-height: 240px;
+  margin: 0 0 12px;
+  padding: 10px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.6;
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
 }
 
 .failure-error {

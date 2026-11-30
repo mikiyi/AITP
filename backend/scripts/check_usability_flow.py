@@ -308,6 +308,10 @@ def section_frontend() -> None:
           and "ElMessageBox.prompt" in knowledge_versions)
     validation = source("views/workbench/ValidationView.vue")
     check("全量验证能查看逐条失败证据", "failedRuns" in validation and "实际 / 差异" in validation)
+    check("上次结果标签可回看完整比对数据",
+          "last-result-tag" in validation and "showLastResult" in validation
+          and "上次运行结果" in validation and "运行输出" in validation,
+          "点通过/不通过要打开落库的上次结果，含输出与差异")
     exploratory = source("views/exploratory/ExploratoryDetailView.vue")
     check("探索证据图片可预览", "el-image" in exploratory and "preview-src-list" in exploratory)
 

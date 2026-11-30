@@ -155,15 +155,58 @@ def check_create_defaults(api: Api, project_id: int) -> None:
     check("功能点下挂子节点被拒绝", body.get("code") == ErrorCode.ILLEGAL_OPERATION,
           str(body)[:200])
 
-    # B6 回归锁：有子节点的中间节点不能删（否则整棵子树丢失），叶子才能删
-    _, guard = api.call("DELETE", f"/api/v1/modules/{mid['id']}")
-    check("有子节点的节点删除被拒绝", guard.get("code") == ErrorCode.RESOURCE_REFERENCED,
-          str(guard)[:200])
+    # B6 回归锁：子树级联删除；子树内仍有用例/缺陷/知识时整棵拒绝
+    case_row = api.data("POST", "/api/v1/test-cases", {
+        "projectId": project_id, "title": "子树保护用例", "moduleId": mid["id"],
+        "caseType": "ui", "priority": "P2",
+    })
+    _, blocked = api.call("DELETE", f"/api/v1/modules/{mid['id']}")
+    check("子树挂用例时整棵拒绝删除", blocked.get("code") == ErrorCode.RESOURCE_REFERENCED,
+          str(blocked)[:200])
+    _, batch_blocked = api.call("POST", "/api/v1/modules/batch-delete", {
+        "projectId": project_id, "ids": [top["id"]],
+    })
+    check("批量删除同样校验子树数据", batch_blocked.get("code") == ErrorCode.RESOURCE_REFERENCED,
+          str(batch_blocked)[:200])
+    api.data("DELETE", f"/api/v1/test-cases/{case_row['id']}?projectId={project_id}")
     removed = api.data("DELETE", f"/api/v1/modules/{leaf['id']}")
-    check("叶子节点可删除", removed.get("deleted") is True, str(removed)[:200])
+    check("清空数据后叶子节点可删除", removed.get("deleted") is True, str(removed)[:200])
     _, again = api.call("DELETE", f"/api/v1/modules/{leaf['id']}")
     check("删除不存在的节点返回 404", again.get("code") == ErrorCode.RESOURCE_NOT_FOUND,
           str(again)[:200])
+
+    cascade_root = api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "级联根", "nodeType": "module",
+    })
+    cascade_mid = api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "级联子", "parentId": cascade_root["id"],
+    })
+    api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "级联孙", "parentId": cascade_mid["id"],
+    })
+    cascaded = api.data("DELETE", f"/api/v1/modules/{cascade_root['id']}")
+    check("空子树级联删除", cascaded.get("deleted") is True and cascaded.get("nodes") == 3,
+          str(cascaded)[:200])
+
+    batch_one = api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "批量A", "nodeType": "module",
+    })
+    batch_one_leaf = api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "批量A子", "parentId": batch_one["id"],
+    })
+    batch_two = api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "批量B", "nodeType": "module",
+    })
+    batch_result = api.data("POST", "/api/v1/modules/batch-delete", {
+        "projectId": project_id,
+        "ids": [batch_one["id"], batch_one_leaf["id"], batch_two["id"]],
+    })
+    check("批量删除空子树并按祖先去重",
+          batch_result.get("roots") == 2 and batch_result.get("deleted") == 3,
+          str(batch_result)[:200])
+    api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "功能B", "parentId": mid["id"],
+    })
 
 
 def check_case_tree_contract(api: Api, project_id: int) -> None:

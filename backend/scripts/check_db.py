@@ -255,12 +255,12 @@ def check_v2_module_tree(conn: sqlite3.Connection) -> None:
     except AppError as exc:
         check("改父防成环（挂到自己下面）", exc.code == 140105, f"code={exc.code}")
 
-    # 有子节点不可删
-    try:
-        modules.delete_node(sub_id)
-        check("有子节点的节点不可删", False, "未抛异常")
-    except AppError as exc:
-        check("有子节点的节点不可删", exc.code == 140104, f"code={exc.code}")
+    # 空子树级联删除；子树内有数据时仍拒绝
+    cascade_root = modules.create_node(project_id, "级联根")
+    modules.create_node(project_id, "级联子", parent_id=cascade_root)
+    check("空子树可级联删除", modules.delete_node(cascade_root) == 2)
+    check("有子节点的节点仍挂在树上",
+          modules.get_node(sub_id) is not None and modules.get_node(module_id) is not None)
 
     # AI 能力绑定
     caps.set_binding(feature_id, "log_analysis", enabled=True, prompt_code="log-analysis",
@@ -302,9 +302,55 @@ def check_v2_module_tree(conn: sqlite3.Connection) -> None:
     # 清理：解除引用后可以删
     conn.execute("UPDATE biz_test_case SET module_id = NULL")
     conn.commit()
-    check("解除引用后节点可删", modules.delete_node(feature_id) is True)
-    check("删除后子节点可删", modules.delete_node(sub_id) is True)
-    check("删除后父节点可删", modules.delete_node(module_id) is True)
+    check("解除引用后节点可删", modules.delete_node(feature_id) == 1)
+    check("删除后子节点可删", modules.delete_node(sub_id) == 1)
+    check("删除后父节点可删", modules.delete_node(module_id) == 1)
+
+    # 动态层级 + 角色级 AI 能力回退
+    import json as _json
+
+    from aitp.repositories.module_repo import (
+        ROLE_CAPABILITIES_KEY,
+        ROLE_NAMES_KEY,
+        effective_capability,
+    )
+    from aitp.repositories.sys_config_repo import SysConfigRepository
+
+    configs = SysConfigRepository(conn)
+    old_names = configs.get_value(ROLE_NAMES_KEY, "")
+    old_caps = configs.get_value(ROLE_CAPABILITIES_KEY, "")
+    dynamic_root = 0
+    try:
+        configs.set_value(ROLE_NAMES_KEY, "module,submodule,feature,scenario")
+        chain = 0
+        parent: int | None = None
+        for index, role in enumerate(["module", "submodule", "feature", "scenario"]):
+            chain = modules.create_node(project_id, f"动态L{index + 1}", role, parent_id=parent)
+            if dynamic_root == 0:
+                dynamic_root = chain
+            parent = chain
+        conn.commit()
+        check("层级角色名增到四级可建第四层", modules.depth_of(chain) == 3)
+        try:
+            modules.create_node(project_id, "动态L5", "scenario", parent_id=chain)
+            check("超过配置层级被拒绝", False, "未抛异常")
+        except AppError as exc:
+            check("超过配置层级被拒绝", exc.code == 140105, f"code={exc.code}")
+        configs.set_value(
+            ROLE_CAPABILITIES_KEY,
+            _json.dumps({"scenario": ["bug_analysis"]}, ensure_ascii=False),
+        )
+        conn.commit()
+        enabled, source = effective_capability(
+            conn, {"id": chain, "node_type": "scenario"}, "bug_analysis")
+        check("角色级能力可在无节点绑定时生效", enabled and source == "role",
+              f"enabled={enabled} source={source}")
+    finally:
+        configs.set_value(ROLE_NAMES_KEY, str(old_names or "module,submodule,feature"))
+        configs.set_value(ROLE_CAPABILITIES_KEY, str(old_caps or "{}"))
+        if dynamic_root:
+            modules.delete_node(dynamic_root)
+        conn.commit()
 
 
 def check_v2_knowledge_governance(conn: sqlite3.Connection) -> None:

@@ -35,6 +35,7 @@ IMPACT_TABLES: tuple[tuple[str, str], ...] = (
     ("biz_exploration_session", "探索会话"),
     ("biz_todo", "任务"),
     ("biz_attachment", "附件"),
+    ("biz_project_stakeholder", "项目干系人"),
 )
 
 

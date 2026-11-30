@@ -18,7 +18,11 @@ from typing import Any
 from ..ai.capability_codes import CAPABILITIES, LAB_CAPABILITIES, label_of, spec_of
 from ..errors import AppError, ErrorCode
 from ..prompts.registry import get_registry
-from ..repositories.module_repo import ModuleCapabilityRepository, ModuleRepository
+from ..repositories.module_repo import (
+    ModuleCapabilityRepository,
+    ModuleRepository,
+    effective_capability,
+)
 from . import lab_service
 
 #: 主任务 / 辅助任务
@@ -101,20 +105,24 @@ def _module_blocker(
     module_repo = ModuleRepository(conn)
     node = module_repo.get_node(module_id)
     if not node:
-        return "blocker", "功能点不存在"
+        return "blocker", "测试节点不存在"
     binding = ModuleCapabilityRepository(conn).get_binding(module_id, capability)
+    enabled, source = effective_capability(conn, node, capability)
+    if not enabled:
+        if source == "node":
+            return (
+                "blocker",
+                f"测试节点「{module_repo.path_text(module_id, project_name='')}」已停用"
+                f"「{label_of(capability)}」能力",
+            )
+        return (
+            "blocker",
+            f"测试节点「{module_repo.path_text(module_id, project_name='')}」未启用"
+            f"「{label_of(capability)}」能力（节点与层级角色均未启用）",
+        )
     if binding is None:
-        return (
-            "blocker",
-            f"功能点「{module_repo.path_text(module_id, project_name='')}」未启用"
-            f"「{label_of(capability)}」能力",
-        )
-    if not binding.get("enabled"):
-        return (
-            "blocker",
-            f"功能点「{module_repo.path_text(module_id, project_name='')}」已停用"
-            f"「{label_of(capability)}」能力",
-        )
+        # 角色级默认能力：无节点级绑定也可执行
+        return "", "该能力来自层级角色全局配置"
     return "", ""
 
 

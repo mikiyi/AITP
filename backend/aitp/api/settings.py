@@ -115,8 +115,12 @@ CONFIG_HINTS: dict[str, str] = {
         "改路径不会自动搬动已有文件，需要迁移请到「知识库设置」执行迁移。"
     ),
     "module.default_types": (
-        "逗号分隔的层级角色名，默认 module,submodule,feature，依次对应模块、子模块、功能点。"
-        "新建模块树时按这个顺序生成层级，一般不需要修改。"
+        "逗号分隔的层级角色名，1–6 个，顺序即层级；默认 module,submodule,feature。"
+        "增删名称即增删层级，修改后会同步到新增测试节点窗口的「层级类型」选项。"
+    ),
+    "module.role_capabilities": (
+        "层级角色级全局 AI 能力，JSON 对象（角色名 → 能力数组）。节点单独配置优先；"
+        "节点没有单独配置时按所属层级角色的全局能力生效。"
     ),
     "automation.python.interpreter": (
         "Python 解释器的绝对路径，例如 Windows 的 C:\\Python312\\python.exe 或 macOS / Linux 的 /usr/bin/python3。"
@@ -861,7 +865,7 @@ def list_notifications() -> Response:
             for key in notification_service.CHANNEL_TYPES
         ],
         "templateVariables": list(notification_service.TEMPLATE_VARIABLES),
-        "emailHint": "测试邮箱可填 yichengrenhg@126.com；密码保存在本机密钥库，不回传。",
+        "emailHint": "密码保存在本机密钥库，不回传。",
     })
 
 

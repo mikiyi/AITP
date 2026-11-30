@@ -154,7 +154,7 @@ export const MENU_NODES: MenuNode[] = [
     children: [
       { path: '/projects', title: '项目与版本', icon: Folder },
       { path: '/requirements', title: '需求', icon: Document },
-      { path: '/settings/modules', title: '测试点', icon: Menu },
+      { path: '/settings/modules', title: '测试节点', icon: Menu },
       { path: '/test-cases', title: '测试用例', icon: Finished },
       { path: '/bugs', title: '缺陷', icon: Warning },
       { path: '/fix-suggestions', title: '修复建议', icon: MagicStick },
@@ -291,6 +291,8 @@ interface MenuAlias {
 const MENU_ALIASES: MenuAlias[] = [
   { prefix: '/test-runs', path: '/test-plans', title: '轮次明细' },
   { prefix: '/lab/sessions', path: '/lab/records', title: '会话明细' },
+  { prefix: '/settings/versions', path: '/projects', title: '版本' },
+  { prefix: '/settings/stakeholders', path: '/projects', title: '项目干系人' },
   { prefix: '/settings/automation', path: '/automation/web', title: '自动化设置' },
   { prefix: '/settings/performance', path: '/automation/performance', title: '性能设置' },
   { prefix: '/settings/exploratory', path: '/exploratory', title: '探索设置' },

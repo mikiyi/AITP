@@ -4,7 +4,7 @@ English | [简体中文](README.md)
 
 A personal AI testing workstation — **single-user, local-first, offline-capable** — a quality-control tool built around **prompt engineering and data masking for LLM calls**.
 
-Current version **v2.8.0**: the same value served by `aitp.__version__`, `db/migrator.py::APP_VERSION`,
+Current version **v2.8.1**: the same value served by `aitp.__version__`, `db/migrator.py::APP_VERSION`,
 the `appVersion` field of `GET /api/v1/health` and the `app_version` recorded by each migration.
 
 It folds the AI lab, test cases, defects, log analysis, SQL analysis, regression, reports, knowledge base, task list and workspace configuration into one closed loop of LLM-assisted testing:
@@ -55,9 +55,19 @@ python tools/eval_toolkit/build_config.py      # generate the Promptfoo config
 
 **Data boundary**: the engine is open source, the evaluation corpus is not. Only public-rule demo cases ship in this repository — no real business samples or customer data.
 
-- **Numbers**: 88 migrations (up to 091), 555 `/api/v1` routes across 50 blueprints, 89 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 89 items)
+- **Numbers**: 90 migrations (up to 093), 562 `/api/v1` routes across 51 blueprints, 89 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 89 items)
 
 Design notes: [EVAL.md](EVAL.md).
+
+## v2.8.1 changes (test nodes and project collaboration)
+
+- **Test nodes**: the second-level menu and page title become "Test node hierarchy"; role names are configurable (1–6), adding or removing names adds or removes levels, and the "level type" options in the node dialog follow the config. Single and bulk deletion cascade through empty descendants, while subtrees still holding cases / defects / knowledge reject the whole batch with counts
+- **Test-node AI capabilities**: a new "Test-node AI capabilities" tab under Settings → AI settings configures capabilities per hierarchy role; node-level settings win, role defaults apply otherwise, and the hierarchy page and this tab link to each other
+- **Project stakeholders**: a new "Project stakeholders" tab under Projects and versions (Projects / Project stakeholders / Versions) maintains name, role, internal/external, phone, email, on-board/left and notes; only email format is validated, with create / edit / delete
+- **Notification channels**: the personal-email hint is gone; sender and recipients can be fuzzy-searched from project stakeholders by name or email, or typed manually, with a prompt when a person has no email; webhook URL and SMTP server stay on one line
+- **Validation sandbox**: the "last result" pass/fail tag opens the full saved result (checked time, model, route hits, missing items, safety rules, output and diffs) without re-running
+- **Requirements and navigation**: requirements support document/image attachments on create/edit, bulk priority/status/version changes, version-aware split import and re-split; global search covers 12 entity types, breadcrumbs use `->`, and the todo badge counts top-level unfinished todos in the current project
+- **Quality engineering**: migrations 092 (stakeholders) and 093 (role capabilities), 562 endpoints across 51 blueprints, 65 frontend routes / 69 views, 89 deterministic gates and 88 E2E cases
 
 ## v2.8.0 changes (AI quality-evaluation subsystem)
 
@@ -69,7 +79,7 @@ Design notes: [EVAL.md](EVAL.md).
 - **Release gates**: configurable thresholds, only the five pre-registered primary metrics decide pass/fail while everything else warns; verdicts are insufficient / warn / pass / fail with a full failed-item list and a Markdown report export; `eval_gate_cli.py` gives CI a direct exit code
 - **Anti-contamination and security**: outbound masking with PII kept out of the database and logs; holdout export denied (160107), cases referenced by results frozen (160110), suites with runs undeletable (160101), and every route authenticated with cross-project access denied
 - **In-app update**: "Check for updates" on Help → Release notes probes the Gitee master version via git fetch; same version shows an up-to-date notice, a newer one asks for confirmation, then fast-forwards with git (incremental, resumable, and it refuses when local changes are uncommitted), rebuilds the frontend and takes effect after a restart (every step is logged); git must be installed, otherwise a manual-update hint is shown
-- **Frontend and quality engineering**: the "AI evaluations" workspace (suites/cases/runs/quality/gates; configs and judges live under "Settings → AI settings → AI evaluation config") and E2E spec 22 covering the golden path and non-happy paths; four `check_eval_*.py` gates with golden fixtures plus `eval_gate_cli.py`; migrations 089–090, endpoints grow to 555 / 50 blueprints and the version becomes v2.8.0
+- **Frontend and quality engineering**: the "AI evaluations" workspace (suites/cases/runs/quality/gates; configs and judges live under "Settings → AI settings → AI evaluation config") and E2E spec 22 covering the golden path and non-happy paths; four `check_eval_*.py` gates with golden fixtures plus `eval_gate_cli.py`; migrations 089–090, endpoints grow to 562 / 51 blueprints and the version becomes v2.8.0
 - **Usability hardening across the product**: test rounds now use one explicit local-draft → save flow and save before completion; asset editors cannot forge execution status and disabled scenarios cannot run; six edit forms guard unsaved changes, load errors are distinct from missing records, and SQL analyses / fix suggestions / evaluation runs support deep links, while validation task links open the exact queue task; dashboard and round summaries drill down directly, evaluation deltas respect metric direction, and pipeline reruns clear stale results; revoked knowledge is recoverable, validation failures expose per-case differences, exploratory screenshots are previewable, project deletion shows asset impact with restore support, parent-task deletion explains cascading children, and failed execution matrices no longer look green
 
 ## v2.7.0 changes (closing the last execution path + platform outreach)
@@ -193,7 +203,7 @@ The launcher checks the port first: if AITP is already running it just opens the
 
 ## Feature map
 
-Frontend: 64 routes / 67 page components. Backend: 50 blueprints / 555 endpoints, all under `/api/v1`.
+Frontend: 65 routes / 69 page components. Backend: 51 blueprints / 562 endpoints, all under `/api/v1`.
 
 ### First-launch tour and demo project
 
@@ -271,9 +281,9 @@ Page: **My todos** (`/todos`)
 
 | Module | Capabilities |
 |---|---|
-| Projects and versions | One page with two tabs: **Projects** (CRUD, current-project switching, status management) and **Versions** (project → version, referenced versions refuse deletion), tab switches go through routes and old paths still work |
+| Projects and versions | One page with three tabs: **Projects** (CRUD, current-project switching, status management), **Project stakeholders** (project, name, role/title, internal / external, phone, email, on-board / left, notes; only email format is validated, with create / edit / delete) and **Versions** (project → version, referenced versions refuse deletion), tab switches go through routes and old paths still work |
 | Requirements | Maintenance, direct feature-point linking (module / sub-module / feature), document and image attachments (multiple files) on create/edit, **bulk priority / status / version changes** (version name follows the version number), bulk delete, export; batch split import lets you choose the adoption version, turns into "re-split" after the first run and rebuilds from the latest page parameters with the old result cleared |
-| Test points | Module → sub-module → feature tree (the underlying field is still `module`); "auto-create from requirements" fills the tree from the current project's requirements (optionally filtered by version) using their suggested feature-point paths — append-only, existing nodes never overwritten, already-linked requirements skipped, and a requirement title used as fallback when no path exists; manual add, re-type / re-parent and delete are supported; nodes can bind AI capabilities and dedicated prompts (19 of 23 capabilities are bindable) |
+| Test nodes | Role names are configurable (1–6, default module / sub-module / feature); adding or removing names adds or removes levels, and the "level type" options follow the config. "Auto-create from requirements" fills the tree from the current project's requirements (optionally filtered by version) using their suggested feature-point paths — append-only, existing nodes never overwritten, already-linked requirements skipped, and a requirement title used as fallback when no path exists; manual add, re-type / re-parent and delete are supported; single and bulk deletion cascade through empty descendants, while any subtree still holding cases / defects / knowledge rejects the whole batch with counts. Role-level AI capabilities are configured globally under Settings → AI settings → Test-node AI capabilities (node overrides win), and the tree page and config page link to each other |
 | Test cases | Left test-point tree filter + right list; CRUD, status transitions, xlsx import/export, coverage matrix, bulk execution; toggle to a read-only mindmap with the test-point tree as skeleton and cases as leaves; selectable tables keep checkboxes fixed on the left while scrolling horizontally, and AI revision explains how to select one or more cases |
 | Defects | CRUD, state-machine transitions, linked test cases, log attachments, drill-down into original execution evidence; globally unique numbers with source prefixes (manual `BUG-`, AI `AI_BUG-`, automation `Auto_BUG-`, never reused after soft delete); upload / preview / download / delete screenshots on the detail page (`data/bug-screenshots/<bugNo>/`, `pic_<no>_001` incrementing, 10MB per file, 30 per defect); scenario and automation failures follow the off / review (default) / auto switch — review mode first writes a "defect draft" shown in a pending area on the defect list, and only human confirmation creates the real defect with linked cases, while ignore is terminal |
 | Assertion library | Reusable assertion rules shared per project/feature point, referenced from interface cases as `lib:<code>`, JSON Schema assertions with failure diffs |
@@ -308,7 +318,7 @@ Page: **My todos** (`/todos`)
 | Exploratory testing settings | Max steps / duration / per-step timeout / per-step screenshot count (anomalous steps force 3 more), record selectors, input masking toggle, log-slice window and sources, MCP server command and pinned-tool allowlist (GAP-45) |
 | Project asset package | Structure-package export / preview / rename-on-import: feature points, versions, requirements, cases, defects, knowledge, scripts, assertion rules; every id is reallocated and foreign keys remapped; keystores and execution history never leave the package |
 | External platform import | Read-only one-way import from Zentao / Jira / TestLink: after login-token exchange only GET requests are sent and nothing is ever written back; Zentao and Jira import requirements / cases / defects, TestLink imports requirements / cases; credentials go to the system keystore, with two-layer "platform account + server-level HTTP Basic" auth; mapping templates are editable, dedup is per project + platform + external id, and every batch is recorded |
-| CI and notifications | CI tokens, notification channels (Webhook / DingTalk / WeCom / Feishu / email), channel type + title/body templates with variable insertion and rendered preview, email SMTP (password in the system keystore, the API only returns `hasPassword`), event subscriptions, test send and send history |
+| CI and notifications | CI tokens, notification channels (Webhook / DingTalk / WeCom / Feishu / email), channel type + title/body templates with variable insertion and rendered preview, email SMTP (password in the system keystore, the API only returns `hasPassword`; sender and recipients can be fuzzy-searched from project stakeholders by name/email or typed manually, with a prompt when a person has no email), event subscriptions, test send and send history |
 | MCP server | `POST /api/v1/mcp` switch, allow-write switch, endpoint and token status (plaintext shown once on generate/rotate), token history (disable/re-enable/delete, created and last-used time, last client), tool inventory and recent call log |
 | Home card customization | Show/hide and reorder non-fixed home cards |
 
@@ -490,7 +500,7 @@ Gate inventory (the runner executes 89 items: 89 `check_*.py` scripts minus `che
 | `check_test_execution.py` | Execution loop: plan -> round -> batch results -> defect -> traceability -> release gate | locate the blueprint by failed step name |
 | `check_test_round_redesign.py` | Test plan/round multi-round redesign: round types, plan time windows, scope presets, 4/3-round template generation (migration 057) | `test_round_service.py` and plan/round endpoints |
 | `check_token_plan.py` | Token-plan billing: `billing_mode='token_plan'` deducts tokens against a purchased quota, shows the remainder and stores `cost_micros` as NULL (no money conversion); pay-as-you-go semantics unchanged (migration 060) | `sys_ai_profile.billing_mode/token_quota` and the write branches in `ai/cost.py` |
-| `check_module_tree.py` | Feature-point tree: three levels, re-parenting, role by depth, capability binding and per-node prompt | `api/modules.py` and the module-tree repository |
+| `check_module_tree.py` | Feature-point tree: three levels, re-parenting, role by depth, capability binding and per-node prompts, cascade deletion of empty subtrees, subtree data protection and bulk delete | `api/modules.py` and the module-tree repository |
 | `check_execution_matrix.py` | Execution matrix: multi-env x multi-endpoint per-cell real runs, cross-cell attribution, common-failure-to-defect, production confirmation (GAP-43) | `execution_matrix_service.py` and `biz_execution_matrix*` |
 | `check_exploratory_web.py` | Web exploratory testing: MCP stub driver, evidence-pack fields, dual-anchor ±5s log slices, findings to pending pool not defect store, no-model degradation, input masking (GAP-45) | `exploratory_service.py` and `biz_exploration_*` |
 | `check_knowledge_recall.py` | Knowledge semantic-recall evaluation (D1 conditional): hybrid vs pure-vector/keyword recall hit comparison | the recall evaluation script and `docs/AITP-三期-D1-召回评估.md` |
@@ -535,7 +545,7 @@ run as the source of truth. On CI `check_isolation_matrix` is excluded via `--sk
 ## End-to-end tests (E2E)
 
 Playwright-based full-flow E2E tests live in `frontend/e2e/`, configured by `frontend/playwright.config.ts`.
-Currently **27 specs / 84 cases**, run serially; spec code shares the strict type check with the frontend (`tsconfig.e2e.json`).
+Currently **27 specs / 88 cases**, run serially; spec code shares the strict type check with the frontend (`tsconfig.e2e.json`).
 The harness boots an **isolated environment** (separate backend on 8762 + temp DB, mock model on
 18790/18791, vite on 5399) and never touches the live 8760 service or `data/aitp.db`; teardown kills the
 process tree and removes the temp directory.
@@ -569,10 +579,10 @@ cd frontend && npx playwright test               # serial, workers=1
 ```
 backend/
   aitp/
-    api/          50 blueprints / 555 endpoints
+    api/          51 blueprints / 562 endpoints
     ai/           resolver, client, masking, adapters, cost, output_schema
     common/       constants, validation, pagination, keystore, security utilities
-    db/           connections and migrations (88 files)
+    db/           connections and migrations (90 files)
     repositories/ parameterized SQL repository layer
     services/     knowledge persistence, report export, backup/restore, execution matrix, retention/archival, exploratory testing, external import
     prompts/      prompt template library
@@ -583,7 +593,7 @@ frontend/
   src/
     api/          unified request layer
     components/   shared components
-    views/        67 page components
+    views/        69 page components
   e2e/            Playwright end-to-end tests (isolated harness)
 data/             runtime data (SQLite, logs, keystore, archives, defect screenshots in bug-screenshots/, exploratory screenshots and log slices, execution media in exec-media/, auth sessions in auth-sessions/)
 knowledge/        Markdown knowledge base storage

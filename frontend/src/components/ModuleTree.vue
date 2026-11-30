@@ -17,6 +17,13 @@
           :style="{ paddingLeft: `${4 + item.indent * INDENT}px` }"
         >
           <template v-if="item.kind === 'node'">
+            <el-checkbox
+              v-if="selectable"
+              class="module-tree__check"
+              :model-value="isSelected(item)"
+              @update:model-value="toggleSelect(item, $event)"
+              @click.stop
+            />
             <button
               v-if="hasChildren(item)"
               type="button"
@@ -110,6 +117,7 @@ export interface ModuleTreeExpose {
   resetDrilldown(): void
   invalidateCases(): void
   isBulk(nodeKey: string): boolean
+  clearSelection(): void
 }
 
 const props = withDefaults(
@@ -131,6 +139,10 @@ const props = withDefaults(
     keyword?: string
     /** 空态文案。 */
     emptyText?: string
+    /** 是否在节点行显示复选框，供批量删除等操作使用。 */
+    selectable?: boolean
+    /** 层级角色名映射（角色 token → 显示名）；不传时用内置三级中文名。 */
+    typeLabels?: Record<string, string>
   }>(),
   {
     loading: false,
@@ -142,12 +154,15 @@ const props = withDefaults(
     activeQuery: undefined,
     keyword: '',
     emptyText: '暂无数据',
+    selectable: false,
+    typeLabels: () => ({}),
   },
 )
 
 const emit = defineEmits<{
   (event: 'select', node: ModuleNode): void
   (event: 'open-case', item: TestCase): void
+  (event: 'selection-change', ids: number[]): void
 }>()
 
 const ROW_HEIGHT = 28
@@ -155,6 +170,8 @@ const INDENT = 14
 
 const drillable = computed(() => Boolean(props.loadCases))
 const activeKey = ref<string>('')
+/** 批量操作勾选的节点 id（字符串形态，与 nodeKey 同口径）。 */
+const selected = ref<Set<string>>(new Set())
 /** 收起的下级分支；autoExpand 时默认可见。 */
 const collapsed = ref<Set<string>>(new Set())
 const collapseSeeded = ref(false)
@@ -283,6 +300,31 @@ function isBulk(nodeKey: string): boolean {
   return drilldown.isBulk(nodeKey)
 }
 
+function toggleSelect(item: DrillRow, checked: unknown): void {
+  if (Boolean(checked)) {
+    selected.value.add(item.nodeKey)
+  } else {
+    selected.value.delete(item.nodeKey)
+  }
+  emitSelection()
+}
+
+function isSelected(item: DrillRow): boolean {
+  return selected.value.has(item.nodeKey)
+}
+
+function emitSelection(): void {
+  emit('selection-change', [...selected.value].map(Number))
+}
+
+function clearSelection(): void {
+  if (!selected.value.size) {
+    return
+  }
+  selected.value = new Set()
+  emitSelection()
+}
+
 function onSelectNode(item: DrillRow): void {
   activeKey.value = item.nodeKey
   emit('select', nodeOf(item))
@@ -293,20 +335,28 @@ function rowKey(item: DrillRow): string {
 }
 
 function typeLabel(nodeType: string): string {
+  if (props.typeLabels[nodeType]) {
+    return props.typeLabels[nodeType]
+  }
   if (nodeType === 'module') {
     return '模块'
   }
   if (nodeType === 'submodule') {
     return '子模块'
   }
-  return '功能'
+  if (nodeType === 'feature') {
+    return '功能'
+  }
+  return nodeType
 }
 
 function typeTag(nodeType: string): 'primary' | 'success' | 'warning' {
-  if (nodeType === 'module') {
+  const order = Object.keys(props.typeLabels)
+  const index = order.indexOf(nodeType)
+  if (index === 0 || (index < 0 && nodeType === 'module')) {
     return 'primary'
   }
-  if (nodeType === 'submodule') {
+  if (index === 1 || (index < 0 && nodeType === 'submodule')) {
     return 'success'
   }
   return 'warning'
@@ -318,6 +368,7 @@ function resetDrilldown(): void {
   collapsed.value = new Set()
   collapseSeeded.value = false
   activeKey.value = ''
+  clearSelection()
   seedCollapse()
 }
 
@@ -326,7 +377,7 @@ function invalidateCases(): void {
   drillNodes.value.forEach((node) => drilldown.invalidate(node.key))
 }
 
-defineExpose({ resetDrilldown, invalidateCases, isBulk })
+defineExpose({ resetDrilldown, invalidateCases, isBulk, clearSelection })
 </script>
 
 <style scoped>
@@ -357,6 +408,12 @@ defineExpose({ resetDrilldown, invalidateCases, isBulk })
   background: none;
   border: none;
   cursor: pointer;
+}
+
+.module-tree__check {
+  flex: none;
+  height: 20px;
+  margin-right: 2px;
 }
 
 .module-tree__caret--void {

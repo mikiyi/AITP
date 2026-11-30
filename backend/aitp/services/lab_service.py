@@ -42,7 +42,11 @@ from ..common.constants import DEGRADE_EMPTY_OUTPUT, EGRESS_NONE
 from ..errors import AppError, ErrorCode
 from ..db.connection import get_db
 from ..prompts.registry import get_registry
-from ..repositories.module_repo import ModuleCapabilityRepository, ModuleRepository
+from ..repositories.module_repo import (
+    ModuleCapabilityRepository,
+    ModuleRepository,
+    effective_capability,
+)
 from . import ai_input_service, context_assembler, dedup_service, prompt_usage
 
 #: 第三方模型的数据外发提示
@@ -147,21 +151,24 @@ def resolve_binding(
 
     binding.module_path = module_repo.path_text(module_id, project_name="")
     record = ModuleCapabilityRepository(conn).get_binding(module_id, capability)
-    if record is None:
+    enabled, source = effective_capability(conn, node, capability)
+    if not enabled:
+        if source == "node":
+            raise AppError(
+                ErrorCode.ILLEGAL_OPERATION,
+                f"测试节点「{binding.module_path}」已停用「{label_of(capability)}」能力。",
+            )
         raise AppError(
             ErrorCode.ILLEGAL_OPERATION,
-            f"功能点「{binding.module_path}」未启用「{label_of(capability)}」能力，请先在模块管理中启用。",
-        )
-    if not record.get("enabled"):
-        raise AppError(
-            ErrorCode.ILLEGAL_OPERATION,
-            f"功能点「{binding.module_path}」已停用「{label_of(capability)}」能力。",
+            f"测试节点「{binding.module_path}」未启用「{label_of(capability)}」能力，"
+            "请先在测试节点层级或「测试节点AI能力」中启用。",
         )
     binding.bound = True
     binding.enabled = True
-    if record.get("prompt_code"):
-        binding.prompt_code = str(record["prompt_code"])
-    binding.config = dict(record.get("config") or {})
+    if record is not None:
+        if record.get("prompt_code"):
+            binding.prompt_code = str(record["prompt_code"])
+        binding.config = dict(record.get("config") or {})
     return binding
 
 

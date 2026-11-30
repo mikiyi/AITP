@@ -368,10 +368,11 @@ def section_modules(api: Api, ctx: dict[str, int]) -> None:
           body.get("code") in (ErrorCode.SUCCESS, ErrorCode.RESOURCE_REFERENCED,
                                ErrorCode.ILLEGAL_OPERATION),
           f"code={body.get('code')} msg={body.get('message')}")
-    caps = api.data("GET", f"{V1}/modules/{second['id']}/capabilities")
+    fresh = api.create(path, {"projectId": ctx["p1"], "name": "能力绑定节点"})
+    caps = api.data("GET", f"{V1}/modules/{fresh['id']}/capabilities")
     check("模块能力绑定可读", isinstance(caps, (dict, list)), str(caps)[:120])
     api.expect("模块能力绑定非法 capability 被拒绝", "PUT",
-               f"{V1}/modules/{second['id']}/capabilities", ErrorCode.PARAM_ERROR,
+               f"{V1}/modules/{fresh['id']}/capabilities", ErrorCode.PARAM_ERROR,
                {"capabilities": [{"capability": "not_a_capability"}]})
     probe_bad_id(api, "模块", f"{V1}/modules/424242")
     api.expect("模块树缺 projectId 被拒绝", "GET", f"{V1}/modules/tree",

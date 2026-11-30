@@ -6,20 +6,80 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, cast
 
 from ..common.pagination import RowDict, RowList
+from ..common.time_utils import utcnow_iso
 from ..errors import AppError, ErrorCode
 from .base import BaseRepository, dumps, loads
+from .sys_config_repo import SysConfigRepository
 
 NODE_TYPE_MODULE = "module"
 NODE_TYPE_SUBMODULE = "submodule"
 NODE_TYPE_FEATURE = "feature"
 
+#: 历史内置角色；角色名配置可以改称呼或增减层级，这三个值始终允许旧数据使用
 NODE_TYPES = (NODE_TYPE_MODULE, NODE_TYPE_SUBMODULE, NODE_TYPE_FEATURE)
+DEFAULT_ROLE_NAMES = NODE_TYPES
+LEGACY_ROLE_LABELS = {
+    NODE_TYPE_MODULE: "模块",
+    NODE_TYPE_SUBMODULE: "子模块",
+    NODE_TYPE_FEATURE: "功能",
+}
 
-#: 模块树自身的层数上限；加上项目层就是产品文档里的「四级」
-MAX_MODULE_LEVELS = len(NODE_TYPES)
+#: 层级角色名配置键与能力全局配置键
+ROLE_NAMES_KEY = "module.default_types"
+ROLE_CAPABILITIES_KEY = "module.role_capabilities"
+
+#: 动态层级硬上限（项目层不算）
+MAX_MODULE_LEVELS = 6
+
+
+def module_role_names(conn: Any) -> tuple[str, ...]:
+    """当前层级角色名，顺序即层级；1–6 个，空配置回退三级默认值。"""
+    raw = str(SysConfigRepository(conn).get_value(ROLE_NAMES_KEY, "") or "")
+    names: list[str] = []
+    for segment in raw.split(","):
+        name = segment.strip()
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        return DEFAULT_ROLE_NAMES
+    return tuple(names[:MAX_MODULE_LEVELS])
+
+
+def module_role_label(role: str) -> str:
+    return LEGACY_ROLE_LABELS.get(role, role)
+
+
+def module_role_capabilities(conn: Any) -> dict[str, list[str]]:
+    """角色级全局能力：{角色名: [capability]}；坏配置按空处理。"""
+    raw = str(SysConfigRepository(conn).get_value(ROLE_CAPABILITIES_KEY, "") or "{}")
+    try:
+        parsed = json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    result: dict[str, list[str]] = {}
+    for role, values in parsed.items():
+        if isinstance(values, list):
+            result[str(role)] = [str(item) for item in values if str(item)]
+    return result
+
+
+def effective_capability(conn: Any, node: dict[str, Any], capability: str) -> tuple[bool, str]:
+    """节点能力是否生效及来源：节点单独配置优先，否则看角色级全局配置。"""
+    record = ModuleCapabilityRepository(conn).get_binding(int(node["id"]), capability)
+    if record is not None:
+        return bool(record.get("enabled")), "node"
+    roles = module_role_names(conn)
+    role = str(node.get("node_type") or "")
+    if role not in roles:
+        # 角色名改过称呼时，老节点按深度映射到当前角色，避免回退失效
+        role = roles[min(ModuleRepository(conn).depth_of(int(node["id"])), len(roles) - 1)]
+    return capability in module_role_capabilities(conn).get(role, []), "role"
 
 
 class ModuleRepository(BaseRepository):
@@ -131,8 +191,9 @@ class ModuleRepository(BaseRepository):
     def create_node(self, project_id: int, name: str, node_type: str = NODE_TYPE_MODULE,
                     parent_id: int | None = None, description: str = "",
                     code: str = "") -> int:
-        if node_type not in NODE_TYPES:
-            raise AppError(ErrorCode.PARAM_ERROR, f"节点类型非法：{node_type}")
+        roles = module_role_names(self.conn)
+        if node_type and node_type not in roles and node_type not in NODE_TYPES:
+            raise AppError(ErrorCode.PARAM_ERROR, f"节点角色非法：{node_type}")
         if parent_id is not None:
             parent = self.get_node(parent_id)
             if not parent:
@@ -171,13 +232,14 @@ class ModuleRepository(BaseRepository):
         return walk(pk)
 
     def _check_depth(self, parent_id: int, subtree_height: int) -> None:
-        """产品口径是四级树（项目 → 模块 → 子模块 → 功能），功能点即叶子。"""
+        """层级上限来自「层级角色名」配置：项目 → 角色1 → 角色2 → …"""
+        levels = len(module_role_names(self.conn))
         parent_level = len(self.path_of(parent_id))
-        if parent_level + subtree_height > MAX_MODULE_LEVELS:
+        if parent_level + subtree_height > levels:
+            labels = " → ".join(module_role_label(name) for name in module_role_names(self.conn))
             raise AppError(
                 ErrorCode.ILLEGAL_OPERATION,
-                f"模块树最多 {MAX_MODULE_LEVELS + 1} 级（项目 → 模块 → 子模块 → 功能），"
-                "功能点下面不能再挂子节点",
+                f"模块树最多 {levels} 级（项目 → {labels}），最末级下面不能再挂子节点",
             )
 
     def move_node(self, pk: int, new_parent_id: int | None) -> None:
@@ -195,17 +257,94 @@ class ModuleRepository(BaseRepository):
             self._check_depth(new_parent_id, self._subtree_height(pk))
         self.update(pk, {"parent_id": new_parent_id})
 
-    def delete_node(self, pk: int) -> bool:
-        if self.child_count(pk) > 0:
-            raise AppError(ErrorCode.RESOURCE_REFERENCED, "该节点下还有子节点，无法删除")
-        counts = self.reference_counts(pk)
-        if any(counts.values()):
+    def subtree_ids(self, pk: int) -> list[int]:
+        """该节点及全部下级（不含软删行，脏数据成环也不重复）。"""
+        result: list[int] = []
+        seen: set[int] = set()
+        stack = [pk]
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            row = self.conn.execute(
+                "SELECT is_deleted FROM biz_module WHERE id = ?", (current,)
+            ).fetchone()
+            if not row or int(row["is_deleted"]):
+                continue
+            seen.add(current)
+            result.append(current)
+            children = self.conn.execute(
+                "SELECT id FROM biz_module WHERE parent_id = ? AND is_deleted = 0", (current,)
+            ).fetchall()
+            stack.extend(int(r["id"]) for r in children)
+        return result
+
+    def subtree_reference_counts(self, ids: list[int]) -> dict[str, int]:
+        """子树范围内仍被引用的业务数据（用例 / 缺陷 / 知识）。"""
+        counts = {"cases": 0, "bugs": 0, "knowledge": 0, "drafts": 0}
+        if not ids:
+            return counts
+        tables = {
+            "cases": "biz_test_case",
+            "bugs": "biz_bug",
+            "knowledge": "biz_knowledge_article",
+            "drafts": "biz_knowledge_draft",
+        }
+        for key, table in tables.items():
+            total = 0
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                total += int(self.conn.execute(
+                    f"SELECT COUNT(*) FROM {table}"
+                    f" WHERE module_id IN ({placeholders}) AND is_deleted = 0",
+                    chunk,
+                ).fetchone()[0])
+            counts[key] = total
+        return counts
+
+    def purge_subtrees(self, ids: list[int]) -> None:
+        """软删整棵子树：需求解绑、能力绑定清理，避免留下悬挂引用。"""
+        unique = sorted(set(ids))
+        now = utcnow_iso()
+        for start in range(0, len(unique), 500):
+            chunk = unique[start:start + 500]
+            placeholders = ",".join("?" * len(chunk))
+            self.conn.execute(
+                f"UPDATE {self.table} SET is_deleted = 1, updated_at = ?"
+                f" WHERE id IN ({placeholders}) AND is_deleted = 0",
+                [now, *chunk],
+            )
+            self.conn.execute(
+                f"UPDATE biz_requirement SET module_id = NULL, updated_at = ?"
+                f" WHERE module_id IN ({placeholders}) AND is_deleted = 0",
+                [now, *chunk],
+            )
+            self.conn.execute(
+                f"DELETE FROM biz_module_ai_capability WHERE module_id IN ({placeholders})",
+                chunk,
+            )
+
+    def delete_node(self, pk: int) -> int:
+        """删除节点及其空下级；子树内仍挂用例/缺陷/知识时整棵拒绝。"""
+        ids = self.subtree_ids(pk)
+        counts = self.subtree_reference_counts(ids)
+        parts = []
+        if counts["cases"]:
+            parts.append(f"用例 {counts['cases']} 条")
+        if counts["bugs"]:
+            parts.append(f"缺陷 {counts['bugs']} 条")
+        knowledge = counts["knowledge"] + counts["drafts"]
+        if knowledge:
+            parts.append(f"知识 {knowledge} 条")
+        if parts:
             raise AppError(
                 ErrorCode.RESOURCE_REFERENCED,
-                "该节点已被引用，无法删除",
-                {"references": counts},
+                f"该测试点及其下级共 {len(ids)} 个节点，仍挂有 {'、'.join(parts)}，无法删除",
+                {"references": counts, "nodes": len(ids)},
             )
-        return self.soft_delete(pk)
+        self.purge_subtrees(ids)
+        return len(ids)
 
     # ---- 树 ----
     def tree(self, project_id: int, project_name: str = "") -> RowList:

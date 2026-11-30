@@ -67,7 +67,7 @@ export const API_BASE = '/api/v1'
  * 全局搜索跨项目检索，单独豁免。
  */
 let scopeProjectId: number | null = null
-const SCOPE_EXEMPT_PREFIXES = ['/search', '/lab/sessions']
+const SCOPE_EXEMPT_PREFIXES = ['/search', '/lab/sessions', '/project-stakeholders']
 
 export function setRequestProjectId(projectId: number | null): void {
   const value = Number(projectId)
