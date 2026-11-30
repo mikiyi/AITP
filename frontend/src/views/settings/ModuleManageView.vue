@@ -1,7 +1,7 @@
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">功能点</h2>
+      <h2 class="page-title">测试点层级</h2>
       <div class="toolbar" style="margin: 0">
         <el-select v-model="projectId" placeholder="选择项目" style="width: 180px" @change="onProjectChange">
           <el-option v-for="item in appStore.projects" :key="item.id" :label="item.name" :value="item.id" />

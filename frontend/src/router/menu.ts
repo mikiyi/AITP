@@ -153,8 +153,8 @@ export const MENU_NODES: MenuNode[] = [
     icon: Briefcase,
     children: [
       { path: '/projects', title: '项目与版本', icon: Folder },
-      { path: '/settings/modules', title: '功能点', icon: Menu },
       { path: '/requirements', title: '需求', icon: Document },
+      { path: '/settings/modules', title: '测试点', icon: Menu },
       { path: '/test-cases', title: '测试用例', icon: Finished },
       { path: '/bugs', title: '缺陷', icon: Warning },
       { path: '/fix-suggestions', title: '修复建议', icon: MagicStick },
