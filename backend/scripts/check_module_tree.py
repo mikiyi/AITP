@@ -5,6 +5,7 @@
 - 创建未传 nodeType 时按父级顺推：顶级=module、模块下=submodule、子模块下=feature
 - 显式 nodeType 被尊重；功能点下再挂子节点被深度上限拒绝
 - 节点能力绑定接口对合法 id 正常（不再出现 undefined 路径）
+- 手工单标签需求按「标签 → 需求标题」补全并关联，版本/项目过滤与幂等性保持
 - 迁移 059：按深度回填层级角色，软删行不受影响
 
     python backend/scripts/check_module_tree.py
@@ -186,6 +187,93 @@ def check_case_tree_contract(api: Api, project_id: int) -> None:
     check("用例挂到功能点节点", int(hit.get("caseCount") or 0) >= 1, str(hit)[:200])
 
 
+def check_auto_create_from_requirements(api: Api, workdir: pathlib.Path, project_id: int) -> None:
+    now = "2026-11-30T00:00:00+00:00"
+    conn = sqlite3.connect(workdir / "check_module_tree.db")
+    try:
+        cur = conn.execute(
+            "INSERT INTO biz_project_version (project_id, version_code, name, status, sort_order,"
+            " created_at, updated_at) VALUES (?, 'V1.0', 'V1.0', 'active', 1, ?, ?)",
+            (project_id, now, now),
+        )
+        version_one = int(cur.lastrowid or 0)
+        cur = conn.execute(
+            "INSERT INTO biz_project_version (project_id, version_code, name, status, sort_order,"
+            " created_at, updated_at) VALUES (?, 'V2.0', 'V2.0', 'active', 2, ?, ?)",
+            (project_id, now, now),
+        )
+        version_two = int(cur.lastrowid or 0)
+        conn.commit()
+    finally:
+        conn.close()
+
+    linked_module = api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "已归属功能点", "nodeType": "feature",
+    })
+    single = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "versionId": version_one, "title": "手机号验证码登录",
+        "status": "approved", "source": "手工录入", "tags": "自动创建标签",
+    })
+    multi = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "versionId": version_one, "title": "支付回归",
+        "status": "approved", "source": "手工录入", "tags": "自动创建多级/支付",
+    })
+    empty = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "versionId": version_one, "title": "无标签需求",
+        "status": "approved", "source": "手工录入", "tags": "   ",
+    })
+    linked = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "versionId": version_one, "title": "已有归属需求",
+        "status": "approved", "source": "手工录入", "tags": "自动创建标签",
+        "moduleId": linked_module["id"],
+    })
+    other_version = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "versionId": version_two, "title": "其他版本需求",
+        "status": "approved", "source": "手工录入", "tags": "其他版本标签",
+    })
+    other_project = api.data("POST", "/api/v1/projects", {"name": "门禁其他项目", "code": "GATE-MT-2"})
+    other_project_req = api.data("POST", "/api/v1/requirements", {
+        "projectId": other_project["id"], "title": "其他项目需求",
+        "status": "approved", "source": "手工录入", "tags": "其他项目标签",
+    })
+
+    result = api.data("POST", "/api/v1/modules/auto-create", {
+        "projectId": project_id, "versionId": version_one,
+    })
+    check("手工单标签需求不再被跳过",
+          result.get("created") == 4 and result.get("linked") == 2
+          and result.get("skipped") == 2 and result.get("total") == 4,
+          str(result))
+
+    tree = api.data("GET", f"/api/v1/modules/tree?projectId={project_id}")["tree"]
+    by_path = {node.get("path", "").split("/", 1)[-1]: node for node, _ in walk(tree)}
+    single_node = by_path.get("自动创建标签/手机号验证码登录", {})
+    check("手工单标签需求按标签→标题建树并关联",
+          single_node.get("nodeType") == "submodule"
+          and api.data("GET", f"/api/v1/requirements/{single['id']}?projectId={project_id}").get("modulePath")
+          == "自动创建标签/手机号验证码登录",
+          str(single_node)[:200])
+    check("多段标签路径保持原有行为",
+          api.data("GET", f"/api/v1/requirements/{multi['id']}?projectId={project_id}").get("modulePath")
+          == "自动创建多级/支付",
+          str(api.data("GET", f"/api/v1/requirements/{multi['id']}?projectId={project_id}")))
+    check("已有归属与空标签需求仍跳过",
+          api.data("GET", f"/api/v1/requirements/{linked['id']}?projectId={project_id}").get("moduleId") == linked_module["id"]
+          and api.data("GET", f"/api/v1/requirements/{empty['id']}?projectId={project_id}").get("moduleId") is None,
+          str(api.data("GET", f"/api/v1/requirements/{empty['id']}?projectId={project_id}")))
+    check("版本与项目过滤不串数据",
+          api.data("GET", f"/api/v1/requirements/{other_version['id']}?projectId={project_id}").get("moduleId") is None
+          and api.data("GET", f"/api/v1/requirements/{other_project_req['id']}?projectId={other_project['id']}").get("moduleId") is None
+          and "其他版本标签/其他版本需求" not in by_path,
+          str(sorted(by_path)))
+
+    again = api.data("POST", "/api/v1/modules/auto-create", {
+        "projectId": project_id, "versionId": version_one,
+    })
+    check("自动创建重复执行不重复建点", again.get("created") == 0 and again.get("linked") == 0,
+          str(again))
+
+
 def check_backfill_migration(workdir: pathlib.Path, project_id: int) -> None:
     """059 回填：整棵错标 'module' 的树按深度归位，软删行不动。"""
     db_path = workdir / "check_module_tree.db"
@@ -249,6 +337,7 @@ def main() -> int:
         check_tree_contract(api, project_id)
         check_create_defaults(api, project_id)
         check_case_tree_contract(api, project_id)
+        check_auto_create_from_requirements(api, workdir, project_id)
         check_backfill_migration(workdir, project_id)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

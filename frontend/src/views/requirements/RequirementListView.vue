@@ -111,6 +111,15 @@
         <el-form-item label="内容">
           <el-input v-model="form.content" type="textarea" :rows="8" placeholder="粘贴需求原文" />
         </el-form-item>
+        <el-form-item label="附件">
+          <AttachmentManager
+            ref="reqAttachmentRef"
+            owner-type="requirement"
+            :owner-id="editing?.id ?? null"
+            title="需求附件"
+            hint="上传需求相关的文档、截图或图片；新建时先选文件，保存后自动上传到该需求。支持多文件，单个 ≤ 32MB。"
+          />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -216,6 +225,7 @@ import BaseProTable, { type ColumnDef, type SearchField, type TableExpose } from
 import BaseExportMenu from '@/components/BaseExportMenu.vue'
 import AddToKnowledgeDialog from '@/components/AddToKnowledgeDialog.vue'
 import AiAttachmentInput from '@/components/AiAttachmentInput.vue'
+import AttachmentManager from '@/components/AttachmentManager.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { projectVersionApi, requirementApi } from '@/api'
 import { CASE_PRIORITY_OPTIONS } from '@/constants/enums'
@@ -398,10 +408,16 @@ async function save(): Promise<void> {
   saving.value = true
   try {
     const payload = { ...form, projectId: form.projectId ?? undefined }
+    let requirementId = editing.value?.id ?? 0
     if (editing.value) {
       await requirementApi.update(editing.value.id, payload)
     } else {
-      await requirementApi.create(payload)
+      const created = await requirementApi.create(payload)
+      requirementId = Number(created.id ?? 0)
+    }
+    // 需求落库拿到 id 后，再把新建时选中的附件统一挂到该需求上
+    if (requirementId > 0) {
+      await reqAttachmentRef.value?.flush(requirementId)
     }
     ElMessage.success('保存成功')
     dialogVisible.value = false
@@ -493,6 +509,7 @@ const canAdopt = computed(() => !importError.value && Boolean(importResult.value
 const importForm = reactive({ text: '', fileName: '', maxItems: 30, versionId: null as number | null })
 const importAttachmentIds = ref<string[]>([])
 const importAttachmentRef = ref<InstanceType<typeof AiAttachmentInput> | null>(null)
+const reqAttachmentRef = ref<InstanceType<typeof AttachmentManager> | null>(null)
 
 function openImport(): void {
   Object.assign(importForm, { text: '', fileName: '', maxItems: 30, versionId: null })

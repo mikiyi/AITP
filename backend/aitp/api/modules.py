@@ -239,7 +239,7 @@ def auto_create_from_requirements() -> Response:
         pid = int(row["parent_id"]) if row.get("parent_id") else None
         index[(pid, str(row.get("name") or "").strip().lower())] = int(row["id"])
 
-    sql = "SELECT id, tags, module_id, source FROM biz_requirement WHERE project_id = ? AND is_deleted = 0"
+    sql = "SELECT id, title, tags, module_id, source FROM biz_requirement WHERE project_id = ? AND is_deleted = 0"
     params: list[Any] = [project_id]
     if version_id is not None:
         sql += " AND version_id = ?"
@@ -260,9 +260,11 @@ def auto_create_from_requirements() -> Response:
             skipped += 1
             continue
         if len(segments) == 1 and str(req["source"] or "") != "ai":
-            # 单段且非 AI 来源，疑似普通标签而非功能点路径，跳过避免建出垃圾节点
-            skipped += 1
-            continue
+            title = str(req["title"] or "").strip()
+            if not title:
+                skipped += 1
+                continue
+            segments.append(title[:200])
         parent: int | None = None
         for depth, seg in enumerate(segments):
             key = (parent, seg.lower())

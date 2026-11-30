@@ -103,3 +103,29 @@ test('空文档直接提示，不发起拆分', async ({ page }) => {
   await expect(dialog.locator('.req-import-table')).toHaveCount(0)
   assertHealthy(health)
 })
+
+test('手工单标签已通过需求可按标签→标题自动建成功能点', async ({ page }) => {
+  const seed = await getSeed()
+  const stamp = Date.now()
+  const tag = `自动创建标签-${stamp}`
+  const title = `手工需求-${stamp}`
+  const requirement = data(await api('POST', '/requirements', {
+    projectId: seed.projectId,
+    title,
+    status: 'approved',
+    source: '手工录入',
+    tags: tag,
+  }))
+  expect(requirement.id).toBeTruthy()
+
+  const health = await open(page, `/settings/modules?projectId=${seed.projectId}`)
+  await expect(page.getByRole('heading', { name: '功能点', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '按需求自动创建' }).click()
+  await expect(page.locator('.el-message', { hasText: '已按需求补全功能点' })).toBeVisible({ timeout: 20_000 })
+  await expect(page.locator('.module-tree')).toContainText(tag)
+  await expect(page.locator('.module-tree')).toContainText(title)
+
+  const linked = data(await api('GET', `/requirements/${requirement.id}?projectId=${seed.projectId}`))
+  expect(linked.modulePath).toBe(`${tag}/${title}`)
+  assertHealthy(health)
+})
