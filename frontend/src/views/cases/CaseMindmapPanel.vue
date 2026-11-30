@@ -2,13 +2,13 @@
   <div class="mindmap-wrap">
     <el-empty
       v-if="!tree.length"
-      description="当前范围没有可展示的功能点或用例"
+      description="当前范围没有可展示的测试点或用例"
       class="mindmap-empty"
     />
     <template v-else>
       <div class="mindmap-bar">
         <span class="muted">
-          以功能点树为骨架、用例为叶子；点击用例节点跳到详情（只读视图）
+          以测试点树为骨架、用例为叶子；点击用例节点跳到详情（只读视图）
         </span>
         <span v-if="truncated" class="mindmap-warn">
           用例超过 {{ caseLimit }} 条，脑图只展示前 {{ caseLimit }} 条
@@ -127,7 +127,7 @@ function buildTree(): MindDatum[] {
   const orphan = byModule.get('none') ?? []
   if (orphan.length) {
     roots.push({
-      name: '未关联功能点',
+      name: '未关联测试点',
       symbol: 'circle',
       symbolSize: 16,
       itemStyle: { color: 'transparent', borderWidth: 0 },

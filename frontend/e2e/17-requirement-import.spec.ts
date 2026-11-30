@@ -104,7 +104,7 @@ test('空文档直接提示，不发起拆分', async ({ page }) => {
   assertHealthy(health)
 })
 
-test('手工单标签已通过需求可按标签→标题自动建成功能点', async ({ page }) => {
+test('手工单标签已通过需求可按标签→标题自动建成测试点', async ({ page }) => {
   const seed = await getSeed()
   const stamp = Date.now()
   const tag = `自动创建标签-${stamp}`
@@ -119,9 +119,9 @@ test('手工单标签已通过需求可按标签→标题自动建成功能点',
   expect(requirement.id).toBeTruthy()
 
   const health = await open(page, `/settings/modules?projectId=${seed.projectId}`)
-  await expect(page.getByRole('heading', { name: '功能点', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '测试点层级', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '按需求自动创建' }).click()
-  await expect(page.locator('.el-message', { hasText: '已按需求补全功能点' })).toBeVisible({ timeout: 20_000 })
+  await expect(page.locator('.el-message', { hasText: '已按需求补全测试点' })).toBeVisible({ timeout: 20_000 })
   await expect(page.locator('.module-tree')).toContainText(tag)
   await expect(page.locator('.module-tree')).toContainText(title)
 

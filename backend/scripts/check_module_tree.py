@@ -240,9 +240,9 @@ def check_auto_create_from_requirements(api: Api, workdir: pathlib.Path, project
     result = api.data("POST", "/api/v1/modules/auto-create", {
         "projectId": project_id, "versionId": version_one,
     })
-    check("手工单标签需求不再被跳过",
-          result.get("created") == 4 and result.get("linked") == 2
-          and result.get("skipped") == 2 and result.get("total") == 4,
+    check("单标签与空标签需求都建点关联",
+          result.get("created") == 5 and result.get("linked") == 3
+          and result.get("skipped") == 1 and result.get("total") == 4,
           str(result))
 
     tree = api.data("GET", f"/api/v1/modules/tree?projectId={project_id}")["tree"]
@@ -257,9 +257,10 @@ def check_auto_create_from_requirements(api: Api, workdir: pathlib.Path, project
           api.data("GET", f"/api/v1/requirements/{multi['id']}?projectId={project_id}").get("modulePath")
           == "自动创建多级/支付",
           str(api.data("GET", f"/api/v1/requirements/{multi['id']}?projectId={project_id}")))
-    check("已有归属与空标签需求仍跳过",
+    check("已有归属需求跳过，空标签需求用标题兜底建点",
           api.data("GET", f"/api/v1/requirements/{linked['id']}?projectId={project_id}").get("moduleId") == linked_module["id"]
-          and api.data("GET", f"/api/v1/requirements/{empty['id']}?projectId={project_id}").get("moduleId") is None,
+          and api.data("GET", f"/api/v1/requirements/{empty['id']}?projectId={project_id}").get("modulePath")
+          == "无标签需求",
           str(api.data("GET", f"/api/v1/requirements/{empty['id']}?projectId={project_id}")))
     check("版本与项目过滤不串数据",
           api.data("GET", f"/api/v1/requirements/{other_version['id']}?projectId={project_id}").get("moduleId") is None

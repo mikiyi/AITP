@@ -55,7 +55,7 @@ python tools/eval_toolkit/build_config.py      # generate the Promptfoo config
 
 **Data boundary**: the engine is open source, the evaluation corpus is not. Only public-rule demo cases ship in this repository — no real business samples or customer data.
 
-- **Numbers**: 88 migrations (up to 091), 551 `/api/v1` routes across 50 blueprints, 89 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 89 items)
+- **Numbers**: 88 migrations (up to 091), 555 `/api/v1` routes across 50 blueprints, 89 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 89 items)
 
 Design notes: [EVAL.md](EVAL.md).
 
@@ -69,7 +69,7 @@ Design notes: [EVAL.md](EVAL.md).
 - **Release gates**: configurable thresholds, only the five pre-registered primary metrics decide pass/fail while everything else warns; verdicts are insufficient / warn / pass / fail with a full failed-item list and a Markdown report export; `eval_gate_cli.py` gives CI a direct exit code
 - **Anti-contamination and security**: outbound masking with PII kept out of the database and logs; holdout export denied (160107), cases referenced by results frozen (160110), suites with runs undeletable (160101), and every route authenticated with cross-project access denied
 - **In-app update**: "Check for updates" on Help → Release notes probes the Gitee master version via git fetch; same version shows an up-to-date notice, a newer one asks for confirmation, then fast-forwards with git (incremental, resumable, and it refuses when local changes are uncommitted), rebuilds the frontend and takes effect after a restart (every step is logged); git must be installed, otherwise a manual-update hint is shown
-- **Frontend and quality engineering**: the "AI evaluations" workspace (suites/cases/runs/quality/gates; configs and judges live under "Settings → AI settings → AI evaluation config") and E2E spec 22 covering the golden path and non-happy paths; four `check_eval_*.py` gates with golden fixtures plus `eval_gate_cli.py`; migrations 089–090, endpoints grow to 551 / 50 blueprints and the version becomes v2.8.0
+- **Frontend and quality engineering**: the "AI evaluations" workspace (suites/cases/runs/quality/gates; configs and judges live under "Settings → AI settings → AI evaluation config") and E2E spec 22 covering the golden path and non-happy paths; four `check_eval_*.py` gates with golden fixtures plus `eval_gate_cli.py`; migrations 089–090, endpoints grow to 555 / 50 blueprints and the version becomes v2.8.0
 - **Usability hardening across the product**: test rounds now use one explicit local-draft → save flow and save before completion; asset editors cannot forge execution status and disabled scenarios cannot run; six edit forms guard unsaved changes, load errors are distinct from missing records, and SQL analyses / fix suggestions / evaluation runs support deep links, while validation task links open the exact queue task; dashboard and round summaries drill down directly, evaluation deltas respect metric direction, and pipeline reruns clear stale results; revoked knowledge is recoverable, validation failures expose per-case differences, exploratory screenshots are previewable, project deletion shows asset impact with restore support, parent-task deletion explains cascading children, and failed execution matrices no longer look green
 
 ## v2.7.0 changes (closing the last execution path + platform outreach)
@@ -105,8 +105,8 @@ Design notes: [EVAL.md](EVAL.md).
 - **Execution media evidence**: browser runs can optionally capture video / Trace into local `data/exec-media/`, played inline on the evidence page with one-click Trace download; 50MB per video and 20MB per Trace, over-limit degrades to screenshots only
 - **Login-state reuse**: saves browser auth state (storageState) per project + environment + role, prechecks cookie / JWT expiry before running, reuses when valid and reports clearly when expired; archives stay on this machine and never enter backups or exports
 - **Offline testing knowledge pack**: four built-in local dictionaries (adversarial strings, boundary-value templates, SFDIPOT heuristics, probing payloads) inject keyword-matched snippets into prompts with zero LLM calls, offline and free
-- **Case mindmap view**: the case page toggles to a read-only mindmap with the feature tree as skeleton and cases as leaves; the view state lives in the URL and survives refresh
-- **Requirement batch split import**: upload or paste a requirement document on the requirements page; AI splits it into independently verifiable requirements with suggested module paths. Tick the rows to adopt them as drafts. The same document is recognised by content fingerprint, already-adopted rows are skipped, and a missing model never blocks manual entry
+- **Case mindmap view**: the case page toggles to a read-only mindmap with the test-point tree as skeleton and cases as leaves; the view state lives in the URL and survives refresh
+- **Requirement batch split import**: upload or paste a requirement document on the requirements page; AI splits it into independently verifiable requirements with suggested module paths. Pick the version to adopt into, tick the rows to adopt them as drafts. The same document is recognised by content fingerprint, already-adopted rows are skipped; once split, the button becomes "re-split" and rebuilds from the latest page parameters after clearing the old result, and a missing model never blocks manual entry
 - **Quality engineering**: seven new gates (fix suggestions / vector search / execution media / auth sessions / heuristics pack / mindmap / requirement import) and five E2E specs (13–17); version bumped to v2.5.0
 
 ## v2.4.5 changes
@@ -141,7 +141,7 @@ Both demos below run on a **local Ollama mock model** (`docs/screenshots/` holds
 
 ![Home dashboard](https://gitee.com/mikiyi/AITP/raw/master/docs/screenshots/01-dashboard.png)
 
-**Test cases** — browse by function-point tree, filter, import/export, coverage matrix:
+**Test cases** — browse by test-point tree, filter, import/export, coverage matrix:
 
 ![Test case list](https://gitee.com/mikiyi/AITP/raw/master/docs/screenshots/02-cases.png)
 
@@ -193,7 +193,7 @@ The launcher checks the port first: if AITP is already running it just opens the
 
 ## Feature map
 
-Frontend: 61 routes / 68 page components. Backend: 50 blueprints / 551 endpoints, all under `/api/v1`.
+Frontend: 64 routes / 67 page components. Backend: 50 blueprints / 555 endpoints, all under `/api/v1`.
 
 ### First-launch tour and demo project
 
@@ -211,7 +211,7 @@ Frontend: 61 routes / 68 page components. Backend: 50 blueprints / 551 endpoints
 ### Appearance and navigation
 
 - **10 themes**: Light, Dark, Blue, Red, Pink, Orange, Tech, Ocean, Botanical, Industrial. One click on the palette in the top-right applies the theme site-wide.
-- **Navigation groups**: the sidebar groups by purpose into 10 groups — AI Lab / Task Center / Test Plans / Test Assets / Quality Conclusions / Automation Scripts / Execution & Exploration / Knowledge Base / Data Governance / Settings, plus Home and Help as direct entries; entering a page auto-expands its group, and both manually opened/closed groups and the collapsed state are remembered locally.
+- **Navigation groups**: the sidebar groups by purpose into 10 groups — AI Lab / Task Center / Test Plans / Test Assets / Quality Conclusions / Automation / Execution & Exploration / Knowledge Base / Data Governance / Settings, plus Home and Help as direct entries; entering a page auto-expands its group, and both manually opened/closed groups and the collapsed state are remembered locally.
 - **Filters are queries**: changing a filter runs the query immediately — no "Search" button. Filters and pagination are kept in the URL, so links are shareable.
 
 ### My todos
@@ -223,7 +223,7 @@ Page: **My todos** (`/todos`)
 - Middle list: quick entry, filtering, bulk actions, export
 - Right detail: status, priority, due date, category, tags, project, progress and notes, with subtasks
 - Subtask completion automatically rolls up to the parent task
-- The Task Center badge counts every unfinished task and subtask across all projects, independently of list filters and pagination; it stays visible after visiting the page. Zero hides the badge, any overdue item makes it deep red, otherwise unfinished work makes it deep blue
+- The Task Center badge counts unfinished top-level tasks in the current project (subtasks and other projects excluded) and stays visible after visiting the page; zero hides the badge, any overdue item makes it deep red, otherwise unfinished work makes it deep blue
 
 ### AI lab
 
@@ -271,9 +271,10 @@ Page: **My todos** (`/todos`)
 
 | Module | Capabilities |
 |---|---|
-| Projects | CRUD, current-project switching, status management |
-| Requirements | Maintenance, direct feature-point linking (module / sub-module / feature), bulk delete, export |
-| Test cases | CRUD, status transitions, xlsx import/export, bulk execution; selectable tables keep checkboxes fixed on the left while scrolling horizontally, and AI revision explains how to select one or more cases |
+| Projects and versions | One page with two tabs: **Projects** (CRUD, current-project switching, status management) and **Versions** (project → version, referenced versions refuse deletion), tab switches go through routes and old paths still work |
+| Requirements | Maintenance, direct feature-point linking (module / sub-module / feature), document and image attachments (multiple files) on create/edit, **bulk priority / status / version changes** (version name follows the version number), bulk delete, export; batch split import lets you choose the adoption version, turns into "re-split" after the first run and rebuilds from the latest page parameters with the old result cleared |
+| Test points | Module → sub-module → feature tree (the underlying field is still `module`); "auto-create from requirements" fills the tree from the current project's requirements (optionally filtered by version) using their suggested feature-point paths — append-only, existing nodes never overwritten, already-linked requirements skipped, and a requirement title used as fallback when no path exists; manual add, re-type / re-parent and delete are supported; nodes can bind AI capabilities and dedicated prompts (19 of 23 capabilities are bindable) |
+| Test cases | Left test-point tree filter + right list; CRUD, status transitions, xlsx import/export, coverage matrix, bulk execution; toggle to a read-only mindmap with the test-point tree as skeleton and cases as leaves; selectable tables keep checkboxes fixed on the left while scrolling horizontally, and AI revision explains how to select one or more cases |
 | Defects | CRUD, state-machine transitions, linked test cases, log attachments, drill-down into original execution evidence; globally unique numbers with source prefixes (manual `BUG-`, AI `AI_BUG-`, automation `Auto_BUG-`, never reused after soft delete); upload / preview / download / delete screenshots on the detail page (`data/bug-screenshots/<bugNo>/`, `pic_<no>_001` incrementing, 10MB per file, 30 per defect); scenario and automation failures follow the off / review (default) / auto switch — review mode first writes a "defect draft" shown in a pending area on the defect list, and only human confirmation creates the real defect with linked cases, while ignore is terminal |
 | Assertion library | Reusable assertion rules shared per project/feature point, referenced from interface cases as `lib:<code>`, JSON Schema assertions with failure diffs |
 | Database query checkpoints | Interface assertions gain a `db:` target (`db:` compares the first cell, `db:rows:` the row count, `db:json:` the result JSON) and scenarios gain a "database" step; connections come from the execution environment (passwords via the OS secret store), read-only enforced (writes / multi-statements / INTO rejected), timeout and 200-row cap, `{{var}}` parameterization; covers MySQL/PostgreSQL-protocol domestic databases (OceanBase/TiDB/GBase/KingbaseES/Highgo/openGauss/GaussDB/OSCAR), Dameng, ClickHouse, SQLite, MongoDB and Redis with lazy drivers and install hints when missing; query text and results land in the unified evidence |
@@ -534,7 +535,7 @@ run as the source of truth. On CI `check_isolation_matrix` is excluded via `--sk
 ## End-to-end tests (E2E)
 
 Playwright-based full-flow E2E tests live in `frontend/e2e/`, configured by `frontend/playwright.config.ts`.
-Currently **27 specs / 83 cases**, run serially; spec code shares the strict type check with the frontend (`tsconfig.e2e.json`).
+Currently **27 specs / 84 cases**, run serially; spec code shares the strict type check with the frontend (`tsconfig.e2e.json`).
 The harness boots an **isolated environment** (separate backend on 8762 + temp DB, mock model on
 18790/18791, vite on 5399) and never touches the live 8760 service or `data/aitp.db`; teardown kills the
 process tree and removes the temp directory.
@@ -568,7 +569,7 @@ cd frontend && npx playwright test               # serial, workers=1
 ```
 backend/
   aitp/
-    api/          50 blueprints / 551 endpoints
+    api/          50 blueprints / 555 endpoints
     ai/           resolver, client, masking, adapters, cost, output_schema
     common/       constants, validation, pagination, keystore, security utilities
     db/           connections and migrations (88 files)
@@ -582,7 +583,7 @@ frontend/
   src/
     api/          unified request layer
     components/   shared components
-    views/        68 page components
+    views/        67 page components
   e2e/            Playwright end-to-end tests (isolated harness)
 data/             runtime data (SQLite, logs, keystore, archives, defect screenshots in bug-screenshots/, exploratory screenshots and log slices, execution media in exec-media/, auth sessions in auth-sessions/)
 knowledge/        Markdown knowledge base storage

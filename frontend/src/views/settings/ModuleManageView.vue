@@ -80,7 +80,7 @@
             </el-form-item>
           </el-form>
 
-          <el-divider>功能点 AI 能力</el-divider>
+          <el-divider>测试点 AI 能力</el-divider>
           <p class="muted module-detail__hint">
             启用后该节点可用对应 AI 能力；填写专属提示词 code 可覆盖全局提示词。
           </p>
@@ -232,7 +232,7 @@ async function loadTree(): Promise<void> {
       await onSelect(requested)
     }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载功能点失败')
+    ElMessage.error(err instanceof Error ? err.message : '加载测试点失败')
     tree.value = []
   } finally {
     loading.value = false
@@ -440,7 +440,7 @@ async function autoCreateFromRequirements(): Promise<void> {
   try {
     const result = await moduleApi.autoCreateFromRequirements(projectId.value, versionId.value ?? undefined)
     ElMessage.success(
-      `已按需求补全功能点：新建 ${result.created} 个节点，关联 ${result.linked} 条需求`
+      `已按需求补全测试点：新建 ${result.created} 个节点，关联 ${result.linked} 条需求`
       + (result.skipped ? `，跳过 ${result.skipped} 条` : ''),
     )
     await loadTree()

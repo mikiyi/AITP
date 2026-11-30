@@ -14,7 +14,7 @@ test('切换脑图 → 渲染画布 → 刷新还原视图态 → 切回列表',
   const canvas = page.getByTestId('case-mindmap')
   await expect(canvas).toBeVisible()
   await expect(canvas.locator('canvas')).toHaveCount(1, { timeout: 15_000 })
-  await expect(page.locator('.mindmap-bar')).toContainText('以功能点树为骨架、用例为叶子')
+  await expect(page.locator('.mindmap-bar')).toContainText('以测试点树为骨架、用例为叶子')
   expect(page.url()).toContain('view=mindmap')
 
   // 工具栏分层：视图切换在页头，资产/AI 操作与主操作在同一操作栏
@@ -43,6 +43,6 @@ test('空项目脑图给出空态且不报错', async ({ page }) => {
   await page.locator('.el-select-dropdown__item', { hasText: 'E2E 空脑图项目' }).click()
 
   await expect(page.locator('.mindmap-empty')).toBeVisible()
-  await expect(page.locator('.mindmap-empty')).toContainText('没有可展示的功能点或用例')
+  await expect(page.locator('.mindmap-empty')).toContainText('没有可展示的测试点或用例')
   assertHealthy(health)
 })

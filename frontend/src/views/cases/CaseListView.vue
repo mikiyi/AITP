@@ -967,7 +967,7 @@ async function loadModuleNav(): Promise<void> {
     meta.set(String(NAV_NONE_ID), { query: 'none', total: orphanCount })
     const nodes: CaseTreeNode[] = [syntheticNavNode(NAV_ALL_ID, '全部用例', total), ...((data.list ?? []) as CaseTreeNode[])]
     if (orphanCount > 0) {
-      nodes.push(syntheticNavNode(NAV_NONE_ID, '未关联功能点', orphanCount))
+      nodes.push(syntheticNavNode(NAV_NONE_ID, '未关联测试点', orphanCount))
     }
     moduleNavMeta.value = meta
     moduleNavNodes.value = nodes
@@ -1671,7 +1671,7 @@ const coverageTableRows = computed<ModuleCoverage[]>(() => {
     ...coverageRows.value,
     {
       moduleId: 0,
-      name: '未关联功能点',
+      name: '未关联测试点',
       nodeType: 'module',
       parentId: null,
       path: '未关联测试点',
