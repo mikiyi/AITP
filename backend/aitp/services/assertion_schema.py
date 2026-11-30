@@ -513,7 +513,7 @@ def expand_rules(
             if row is None:
                 raise AppError(
                     ErrorCode.RESOURCE_NOT_FOUND,
-                    f"断言库里没有编号 {ref} 的规则：请到「执行底座 → 断言库」确认编号，"
+                    f"断言库里没有编号 {ref} 的规则：请到「测试资产 → 断言库」确认编号，"
                     "或改用项目内已有的规则编号",
                 )
             if not int(row.get("enabled") or 0):

@@ -13,7 +13,7 @@ from ..common.validators import require_int
 from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..services import nav_badge_service
-from .helpers import body, commit, db
+from .helpers import body, commit, db, scope_arg
 
 bp = Blueprint("badges", __name__)
 
@@ -28,7 +28,8 @@ def _section(value: str) -> str:
 @bp.get("")
 def list_badges() -> Response:
     conn = db()
-    return ok(nav_badge_service.as_dict(conn))
+    # todos 角标与待办页口径对齐：带 projectId 只看当前项目，未带则忽略已删项目的残留
+    return ok(nav_badge_service.as_dict(conn, scope_arg()))
 
 
 @bp.post("/<section>/increase")

@@ -436,7 +436,7 @@ def run_session(conn: sqlite3.Connection, session_id: int) -> dict[str, Any]:
     settings = json.loads(str(row["settings_json"] or "{}"))
     if not str(settings.get("mcpCommand") or "").strip():
         raise AppError(ErrorCode.ILLEGAL_OPERATION,
-                       "未配置 MCP 服务命令，请先在「探索性测试设置」里填写 mcpCommand")
+                       "未配置 MCP 服务命令，请先在「执行与探索 → 执行环境 → 探索性」填写「MCP 服务命令」")
     ExplorationStepRepository(conn).reset_for_run(session_id)
     task = job_queue.submit(
         conn, kind="exploratory.run",

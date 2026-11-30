@@ -24,6 +24,29 @@ function activePane(page: any) {
   return page.locator('.el-tab-pane:visible')
 }
 
+async function expectContextAction(page: any, name: string): Promise<void> {
+  const contextBar = activePane(page).locator('.eval-context')
+  const back = contextBar.getByRole('button', { name: '返回评测集列表', exact: true })
+  const action = contextBar.getByRole('button', { name, exact: true })
+  await expect(back).toBeVisible()
+  await expect(action).toBeVisible()
+  await expect(back).not.toHaveClass(/is-link/)
+  await expect(action).not.toHaveClass(/is-link/)
+  const [backBox, actionBox] = await Promise.all([back.boundingBox(), action.boundingBox()])
+  expect(backBox).not.toBeNull()
+  expect(actionBox).not.toBeNull()
+  expect(Math.abs(actionBox!.y - backBox!.y)).toBeLessThan(4)
+  expect(actionBox!.x).toBeGreaterThan(backBox!.x + backBox!.width)
+  for (const button of [back, action]) {
+    const style = await button.evaluate((element: HTMLElement) => {
+      const computed = getComputedStyle(element)
+      return { borderWidth: computed.borderTopWidth, backgroundColor: computed.backgroundColor }
+    })
+    expect(style.borderWidth).not.toBe('0px')
+    expect(style.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+  }
+}
+
 test('评测工作台：建集 → 回放跑批 → 门禁证据不足 → 冻结与 holdout 防护', async ({ page }) => {
   const projectName = `E2E 评测 ${Date.now()}`
   const projectId = await newProject(projectName)
@@ -145,15 +168,15 @@ test('评测工作台：建集 → 回放跑批 → 门禁证据不足 → 冻�
   const suiteRow = activePane(page).locator('.el-table__row', { hasText: '金融问答金题集' })
   await suiteRow.getByRole('button', { name: '进入' }).click()
   await expect(activePane(page).locator('.el-table')).toContainText('EC-001')
-  const contextBar = page.locator('.eval-context')
+  const contextBar = activePane(page).locator('.eval-context')
   await expect(contextBar).toBeVisible()
   await expect(contextBar.locator('.el-select')).toContainText('金融问答金题集')
   await expect(contextBar).toContainText('1 条')
-  await expect(page.getByRole('button', { name: '新增用例', exact: true })).toBeVisible()
+  await expectContextAction(page, '新增用例')
   await expect(page.getByRole('button', { name: '新建评测集' })).toHaveCount(0)
 
   await page.getByRole('tab', { name: '跑批' }).click()
-  await expect(page.getByRole('button', { name: '发起跑批', exact: true })).toBeVisible()
+  await expectContextAction(page, '发起跑批')
   const runRow = activePane(page).locator('.el-table__row', { hasText: `#${runRaw.runId}` })
   await runRow.getByRole('button', { name: '详情' }).click()
   const drawer = page.locator('.el-drawer', { hasText: '跑批详情' })
@@ -161,10 +184,25 @@ test('评测工作台：建集 → 回放跑批 → 门禁证据不足 → 冻�
   await expect(drawer).toContainText('逐条结果')
   await expect(drawer).toContainText('任务成功率')
   await expect(drawer).toContainText('EC-001')
+  await expect.poll(() => new URL(page.url()).pathname).toBe(`/evals/runs/${runRaw.runId}`)
+  await expect.poll(() => new URL(page.url()).searchParams.get('suiteId')).toBe(String(suite.id))
+  await page.reload()
+  await expect(drawer).toBeVisible()
+  await expect(drawer).toContainText('EC-001')
   await drawer.locator('.el-drawer__close-btn').click()
+  await expect(drawer).toBeHidden()
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/evals')
+  await expect.poll(() => new URL(page.url()).searchParams.get('suiteId')).toBe(String(suite.id))
+  await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('runs')
+
+  await page.reload()
+  await expect(page.getByRole('tab', { name: '跑批', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(activePane(page).locator('.eval-context')).toContainText('金融问答金题集')
+  await expectContextAction(page, '发起跑批')
+  await expect(drawer).toBeHidden()
 
   await page.getByRole('tab', { name: '门禁' }).click()
-  await expect(page.getByRole('button', { name: '新建门禁', exact: true })).toBeVisible()
+  await expectContextAction(page, '新建门禁')
   await expect(activePane(page).locator('.el-table')).toContainText('发布门禁')
   await expect(activePane(page).locator('.el-table')).toContainText('证据不足')
 
@@ -199,7 +237,7 @@ test('评测工作台：建集 → 回放跑批 → 门禁证据不足 → 冻�
   await expect(page.getByRole('button', { name: '新建评测集' })).toBeVisible()
   await expect(contextBar).toHaveCount(0)
 
-  // 8) AI 评测配置：按钮跳转到 设置 → AI 设置 的「AI 评测配置」tab，改完点「返回 AI 评测」回到原页面
+  // 8) AI 评测配置：按钮跳转到 设置 → AI 设置 的「AI 评测配置」tab，改完点「返回AI评测」回到原页面
   await page.getByRole('button', { name: 'AI 评测配置' }).click()
   await expect(page, '按钮应跳到设置页的 AI 评测配置 tab').toHaveURL(/\/settings\/ai\?tab=eval-config/)
   await expect(page.locator('.ai-settings-tabs .el-tabs__item.is-active')).toContainText('AI 评测配置')
@@ -210,6 +248,10 @@ test('评测工作台：建集 → 回放跑批 → 门禁证据不足 → 冻�
   await expect(configDialog).toContainText('评测对象')
   await expect(configDialog).toContainText('采样参数')
   await expect(configDialog).toContainText('追溯与备注（可选）')
+  await expect(configDialog).not.toContainText('AI评测能力')
+  await expect(configDialog).not.toContainText('AI评测提示词')
+  await expect(configDialog).not.toContainText('AI评测路由')
+  await expect(evalConfigTab.locator('.ai-eval-cards')).toHaveCount(0)
 
   const configName = configDialog.locator('input').first()
   await expect(configName, '默认档案应预填名称').toHaveValue(/本地大模型 \(Ollama\)/)
@@ -239,9 +281,19 @@ test('评测工作台：建集 → 回放跑批 → 门禁证据不足 → 冻�
   const savedConfig = (configs?.list ?? []).find((item: any) => item.name === 'E2E 评测配置')
   expect(savedConfig?.provider, '配置应落库').toBe('deepseek')
   expect(savedConfig?.model).toBe('deepseek-chat')
+  expect(Object.keys(savedConfig).filter((key: string) => key.startsWith('aiEval'))).toEqual([])
 
-  // 返回按钮：回到点「AI 评测配置」那一刻的 AI 评测页面
-  await page.getByRole('button', { name: '返回 AI 评测' }).click()
+  // 返回按钮：纯色主按钮，并回到点「AI 评测配置」那一刻的 AI 评测页面
+  const backToEval = page.getByRole('button', { name: '返回AI评测', exact: true })
+  await expect(backToEval).toHaveClass(/el-button--primary/)
+  await expect(backToEval).not.toHaveClass(/is-plain/)
+  const backStyle = await backToEval.evaluate((element: HTMLElement) => {
+    const computed = getComputedStyle(element)
+    return { borderWidth: computed.borderTopWidth, backgroundColor: computed.backgroundColor }
+  })
+  expect(backStyle.borderWidth).not.toBe('0px')
+  expect(backStyle.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+  await backToEval.click()
   await expect(page, '返回按钮应回到 AI 评测页').toHaveURL(/\/evals/)
   await expect(page.locator('.page-title')).toHaveText('AI 评测')
   assertHealthy(health)
@@ -284,7 +336,7 @@ test('评测工作台：空态与 tab 禁用、同名评测集拒绝', async ({ 
   await page.locator('.el-table__row', { hasText: '重复名集' }).getByRole('button', { name: '进入' }).click()
   await expect(page.locator('.el-tabs__item', { hasText: '用例' })).not.toHaveClass(/is-disabled/)
   await expect(page.locator('.el-tabs__item', { hasText: '质量' })).not.toHaveClass(/is-disabled/)
-  await expect(page.locator('.eval-context')).toContainText('重复名集')
+  await expect(activePane(page).locator('.eval-context')).toContainText('重复名集')
   await expect(page.getByRole('button', { name: '新增用例', exact: true })).toBeVisible()
   await expect(activePane(page).locator('.el-table')).toContainText('还没有用例')
   const emptyRun = await api('POST', '/evals/runs', {

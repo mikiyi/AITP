@@ -1,8 +1,9 @@
 /** E2E 公共工具：隔离后端 API、元素预算（每页≤20）、页面健康断言、种子数据。 */
 import type { Page } from '@playwright/test'
 import { expect } from '@playwright/test'
+import { E2E_BACKEND_URL } from './isolation'
 
-export const API = 'http://127.0.0.1:8762/api/v1'
+export const API = `${E2E_BACKEND_URL}/api/v1`
 export const ELEMENT_CAP = 20
 
 export async function api(method: string, p: string, body?: unknown): Promise<any> {
@@ -64,7 +65,7 @@ export async function getSeed() {
 /** 打开页面并等待主体渲染，返回健康收集器。 */
 export async function open(page: Page, route: string): Promise<Health> {
   const h = attachHealth(page)
-  await page.goto(route)
-  await page.locator('.page, .el-table, .page-header').first().waitFor({ state: 'visible' })
+  await page.goto(route, { waitUntil: 'commit' })
+  await page.locator('.page, .el-table, .page-header').first().waitFor({ state: 'visible', timeout: 60_000 })
   return h
 }

@@ -16,13 +16,14 @@ export const SECTION_BY_PATH: Record<string, string> = {
   '/automation/performance': 'automation_performance',
   '/sql-scripts': 'sql_scripts',
   '/knowledge': 'knowledge',
+  '/todos': 'todos',
 }
 
 /**
  * 不随「进入页面」清零的分区：它们的数字是实时状态而非未读累加。
- * knowledge = 待审池真实条数，只有真正审核掉才会变，点进页面不该归零。
+ * knowledge = 待审池真实条数，todos = 全部未完成任务数，点进页面都不归零。
  */
-const PERSISTENT_SECTIONS = new Set(['knowledge'])
+const PERSISTENT_SECTIONS = new Set(['knowledge', 'todos'])
 
 export function sectionOfPath(path: string): string {
   for (const [prefix, section] of Object.entries(SECTION_BY_PATH)) {
@@ -38,6 +39,7 @@ export function sectionOfPath(path: string): string {
  */
 export const useBadgeStore = defineStore('badges', () => {
   const items = ref<Record<string, number>>({})
+  const overdue = ref<Record<string, boolean>>({})
   let loading: Promise<void> | null = null
   let seq = 0
 
@@ -54,6 +56,7 @@ export const useBadgeStore = defineStore('badges', () => {
         // 加载途中已清零的分区不能被旧响应重新点亮
         if (my === seq) {
           items.value = result.items
+          overdue.value = result.overdue ?? {}
         }
       })
       .catch(() => {
@@ -68,6 +71,11 @@ export const useBadgeStore = defineStore('badges', () => {
   function countOf(path: string): number {
     const section = SECTION_BY_PATH[path]
     return section ? items.value[section] ?? 0 : 0
+  }
+
+  function isOverdue(path: string): boolean {
+    const section = SECTION_BY_PATH[path]
+    return section ? overdue.value[section] === true : false
   }
 
   /** 进入某分区页面时清零；持久分区（实时状态）与无未读的跳过。 */
@@ -92,5 +100,5 @@ export const useBadgeStore = defineStore('badges', () => {
     }
   }
 
-  return { items, total, load, countOf, clearForPath }
+  return { items, total, load, countOf, isOverdue, clearForPath }
 })

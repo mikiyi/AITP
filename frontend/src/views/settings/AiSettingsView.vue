@@ -200,9 +200,9 @@
     <div class="panel panel-pad ai-config-panel">
       <div class="section-head">
         <h3>AI 调用参数</h3>
-        <el-button type="primary" size="small" :loading="savingConfig" @click="saveAiConfig">保存</el-button>
+        <el-button type="primary" size="small" :loading="savingConfig" :disabled="aiConfigLoading" @click="saveAiConfig">保存</el-button>
       </div>
-      <el-form label-width="160px">
+      <el-form label-width="160px" :disabled="aiConfigLoading">
         <el-form-item label="自动降级">
           <el-radio-group v-model="aiDegradeEnabled">
             <el-radio :value="true">true</el-radio>
@@ -231,8 +231,8 @@
       <div class="section-head">
         <h3>AI大模型成本与预算</h3>
         <div class="toolbar" style="margin: 0">
-          <el-button size="small" :icon="Refresh" @click="loadCost">重载</el-button>
-          <el-button type="primary" size="small" :loading="savingCost" @click="saveCost">保存预算</el-button>
+          <el-button size="small" :icon="Refresh" :loading="costLoading" :disabled="costLoading" @click="loadCost">重载</el-button>
+          <el-button type="primary" size="small" :loading="savingCost" :disabled="costLoading" @click="saveCost">保存预算</el-button>
         </div>
       </div>
       <div class="ai-cost-summary">
@@ -252,7 +252,7 @@
       >
         {{ text }}
       </el-alert>
-      <el-form label-width="160px">
+      <el-form label-width="160px" :disabled="costLoading">
         <el-form-item label="每日软阈值（元）">
           <el-input-number v-model="dailyYuan" :min="0" :step="1" :precision="6" />
         </el-form-item>
@@ -309,12 +309,12 @@
       </el-tab-pane>
 
       <el-tab-pane label="外发脱敏" name="mask">
-        <div class="panel panel-pad ai-mask-panel">
+        <div class="panel panel-pad">
           <div class="section-head">
             <h3>外发脱敏</h3>
-            <el-button type="primary" size="small" :loading="savingMask" @click="saveMaskSetting">保存</el-button>
+            <el-button type="primary" size="small" :loading="savingMask" :disabled="aiConfigLoading" @click="saveMaskSetting">保存</el-button>
           </div>
-          <el-form label-width="160px">
+          <el-form label-width="160px" :disabled="aiConfigLoading">
             <el-form-item label="外发脱敏">
               <el-radio-group v-model="aiMaskEnabled">
                 <el-radio :value="true">true</el-radio>
@@ -339,7 +339,7 @@
 
       <el-tab-pane label="AI 评测配置" name="eval-config">
         <div class="toolbar" style="margin-bottom: 8px">
-          <el-button :icon="ArrowLeft" @click="backToEval">返回 AI 评测</el-button>
+          <el-button type="primary" @click="backToEval">返回AI评测</el-button>
           <span class="muted">评测配置与判定器的维护入口；改完回到 AI 评测页继续跑批。</span>
         </div>
         <EvalSettingsPanel />
@@ -590,7 +590,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, Connection, InfoFilled, Plus, Refresh } from '@element-plus/icons-vue'
+import { Connection, InfoFilled, Plus, Refresh } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import EvalSettingsPanel from '@/views/eval/EvalSettingsPanel.vue'
 import { knowledgeApi, labApi, settingsApi } from '@/api'
@@ -658,6 +658,10 @@ const aiTimeoutDefault = ref('60')
 const aiMaskEnabled = ref(true)
 const savingConfig = ref(false)
 const savingMask = ref(false)
+const aiConfigLoading = ref(false)
+const costLoading = ref(false)
+let aiConfigLoadVersion = 0
+let costLoadVersion = 0
 
 const routeAi = useRoute()
 const routerAi = useRouter()
@@ -883,8 +887,11 @@ async function loadStatus(): Promise<void> {
 
 /** 加载 AI 调用参数配置。 */
 async function loadAiConfig(): Promise<void> {
+  const version = ++aiConfigLoadVersion
+  aiConfigLoading.value = true
   try {
     const configs = await settingsApi.config()
+    if (version !== aiConfigLoadVersion) return
     const find = (key: string): string =>
       configs.find((item) => item.key === key)?.value ?? ''
     aiDegradeEnabled.value = find(AI_DEGRADE_KEY).toLowerCase() !== 'false'
@@ -893,6 +900,8 @@ async function loadAiConfig(): Promise<void> {
     aiTimeoutDefault.value = timeout || '60'
   } catch {
     // 加载失败保留默认值
+  } finally {
+    if (version === aiConfigLoadVersion) aiConfigLoading.value = false
   }
 }
 
@@ -1014,8 +1023,11 @@ function rebuildPriceRows(): void {
 
 /** 拉预算状态与各档案累计花费；单价现值随档案列表一起回来。 */
 async function loadCost(): Promise<void> {
+  const version = ++costLoadVersion
+  costLoading.value = true
   try {
     const [budget, prices] = await Promise.all([labApi.costBudget(), labApi.costPrices()])
+    if (version !== costLoadVersion) return
     costStatus.value = budget
     dailyYuan.value = Number(budget.budget?.dailyYuan ?? 0)
     monthlyYuan.value = Number(budget.budget?.monthlyYuan ?? 0)
@@ -1024,7 +1036,11 @@ async function loadCost(): Promise<void> {
     priceSpend.value = prices.profiles ?? []
     rebuildPriceRows()
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '成本数据加载失败')
+    if (version === costLoadVersion) {
+      ElMessage.error(err instanceof Error ? err.message : '成本数据加载失败')
+    }
+  } finally {
+    if (version === costLoadVersion) costLoading.value = false
   }
 }
 
@@ -1362,6 +1378,7 @@ async function toggleActive(row: AiProfile, value: boolean): Promise<void> {
   }
 }
 
+let activatedOnce = false
 onMounted(loadAll)
 
 /**
@@ -1370,8 +1387,11 @@ onMounted(loadAll)
  * 留在表单里，让人误以为不点保存也生效了。
  */
 onActivated(() => {
-  void loadAiConfig()
-  void loadCost()
+  if (activatedOnce) {
+    void loadAiConfig()
+    void loadCost()
+  }
+  activatedOnce = true
 })
 </script>
 
@@ -1382,10 +1402,6 @@ onActivated(() => {
 
 .ai-settings-tabs :deep(.el-tabs__header) {
   margin-bottom: 12px;
-}
-
-.ai-mask-panel {
-  max-width: 880px;
 }
 
 .ai-config-panel {

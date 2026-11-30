@@ -140,7 +140,7 @@ def chat_with_fallback(
     """
     if not candidates:
         if rules_fallback is None:
-            raise AICredentialMissing("没有可用的 AI 配置，请先在「工作台配置 → AI配置」中设置。")
+            raise AICredentialMissing("没有可用的 AI 模型，请先在「设置 → AI 设置」点「新增AI档案」。")
         return ChatOutcome(
             result=rules_fallback(),
             config=ResolvedAIConfig(provider="rules", protocol="", base_url="", model="local-rules"),
@@ -216,7 +216,7 @@ def chat_with_fallback(
         )
     if last_error is not None:
         raise last_error
-    raise AICredentialMissing("没有可用的 AI 配置，请先在「工作台配置 → AI配置」中设置。")
+    raise AICredentialMissing("没有可用的 AI 模型，请先在「设置 → AI 设置」点「新增AI档案」。")
 
 
 def stream_with_fallback(
@@ -232,7 +232,7 @@ def stream_with_fallback(
     「已自动脱敏：手机号×2」；本地候选不发。
     """
     if not candidates:
-        raise AICredentialMissing("没有可用的 AI 配置，请先在「工作台配置 → AI配置」中设置。")
+        raise AICredentialMissing("没有可用的 AI 模型，请先在「设置 → AI 设置」点「新增AI档案」。")
 
     attempts: list[dict[str, Any]] = []
     last_error: Exception | None = None

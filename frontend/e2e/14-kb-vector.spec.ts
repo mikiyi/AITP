@@ -5,8 +5,9 @@
  */
 import { expect, test } from '@playwright/test'
 import { api, assertHealthy, data, getSeed, open } from './helpers'
+import { E2E_OLLAMA_URL } from './isolation'
 
-const MOCK_EMBED_BASE = 'http://127.0.0.1:18791'
+const MOCK_EMBED_BASE = E2E_OLLAMA_URL
 
 async function configureEmbedding(enabled: boolean, baseUrl = MOCK_EMBED_BASE): Promise<void> {
   const result = await api('PUT', '/settings/config', {

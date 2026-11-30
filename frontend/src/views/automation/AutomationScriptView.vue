@@ -15,6 +15,17 @@
       </div>
     </div>
 
+    <el-tabs
+      v-if="category !== 'performance'"
+      :model-value="category"
+      class="auto-cat-tabs"
+      @tab-change="onCategoryTab"
+    >
+      <el-tab-pane label="Web 自动化" name="web" />
+      <el-tab-pane label="App 自动化" name="app" />
+      <el-tab-pane label="接口自动化" name="api" />
+    </el-tabs>
+
     <el-alert
       v-if="runtimeHint.length"
       :type="runtimeHintType"
@@ -612,6 +623,14 @@ const CATEGORY_HINTS: Record<AutomationCategory, string> = {
 
 const categoryHint = computed(() => CATEGORY_HINTS[category.value])
 
+/** 自动化脚本 tab 切换：走路由，保留 Web/App/接口 三个可直达路径。 */
+function onCategoryTab(name: string | number): void {
+  const next = String(name)
+  if (next !== category.value && (next === 'web' || next === 'app' || next === 'api')) {
+    void router.push(`/automation/${next}`)
+  }
+}
+
 /** 框架清单由后端 automation_frameworks.py 给出，页面只按当前类别筛，不再自己维护一份。 */
 const frameworkChoices = computed(() =>
   (runtime.value?.frameworks ?? []).filter((item) => item.targets.includes(category.value)),
@@ -718,7 +737,7 @@ const runtimeHint = computed<string[]>(() => {
     if (info.jmeterAvailable) {
       return [`JMeter 已就绪：${info.jmeterCommand}`]
     }
-    return ['未找到本地 JMeter，请到「设置 → 性能测试管理设置」填写 JMeter 安装根目录后再执行。']
+    return ['未找到本地 JMeter，请到「执行与探索 → 执行环境 → 性能」填写 JMeter 安装根目录后再执行。']
   }
   const lines: string[] = []
   if (info.pythonInterpreterAvailable) {
@@ -726,7 +745,7 @@ const runtimeHint = computed<string[]>(() => {
       `Python 解释器已就绪：${info.pythonInterpreter}${info.pythonVersion ? `（${info.pythonVersion}）` : ''}`,
     )
   } else {
-    lines.push('Python 解释器不可用，请到「设置 → 自动化管理设置」指定解释器路径后再执行。')
+    lines.push('Python 解释器不可用，请到「执行与探索 → 执行环境 → 自动化」指定解释器路径后再执行。')
   }
   if (category.value === 'app') {
     if (info.appiumServerAvailable) {
@@ -739,11 +758,11 @@ const runtimeHint = computed<string[]>(() => {
       )
     } else {
       lines.push(
-        `Appium Server 未连通：${info.appiumServerUrl || '未配置'}，请先启动 Appium 服务，到「设置 → 自动化管理设置」可改地址。`,
+        `Appium Server 未连通：${info.appiumServerUrl || '未配置'}，请先启动 Appium 服务，到「执行与探索 → 执行环境 → 自动化」可改地址。`,
       )
     }
     if (info.adbAvailable === false) {
-      lines.push('未找到 adb 命令，请到「设置 → 自动化管理设置」填写 adb 的完整路径。')
+      lines.push('未找到 adb 命令，请到「执行与探索 → 执行环境 → 自动化」填写 adb 的完整路径。')
     }
   }
   if (category.value === 'web' && info.playwrightBrowsersAvailable === false) {

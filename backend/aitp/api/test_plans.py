@@ -213,12 +213,20 @@ def delete_plan(pk: str) -> Response:
         (target,),
     ).fetchone()[0]
     if int(active) > 0:
-        raise AppError(ErrorCode.ILLEGAL_OPERATION, "计划下还有未完成的轮次，请先完成或删除轮次")
+        raise AppError(
+            ErrorCode.ILLEGAL_OPERATION,
+            "计划下还有未完成的轮次，请先完成或删除轮次；已完成轮次在计划删除后仍会保留",
+        )
+    completed = conn.execute(
+        "SELECT COUNT(*) FROM biz_test_run WHERE plan_id = ? AND is_deleted = 0"
+        " AND status = 'completed'",
+        (target,),
+    ).fetchone()[0]
     repo.soft_delete(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_TEST_PLAN, target,
           str(row.get("name") or ""))
-    return ok({"id": target, "deleted": True})
+    return ok({"id": target, "deleted": True, "retainedCompletedRuns": int(completed)})
 
 
 @bp.post("/<pk>/runs")

@@ -11,7 +11,7 @@
 
     <el-tabs v-model="activeTab" class="db-script-tabs">
       <el-tab-pane label="关系型数据库" name="relational" />
-      <el-tab-pane label="非关系型数据库" name="nonrelational" />
+      <el-tab-pane label="非关系型数据库（即将支持）" name="nonrelational" />
     </el-tabs>
 
     <!-- 非关系型：占位 -->
@@ -52,7 +52,7 @@
         <template #actions="{ row }">
           <el-button link type="primary" @click.stop="openEdit(row)">编辑</el-button>
           <el-button link type="warning" @click.stop="copy(row)">复制</el-button>
-          <el-button link type="success" :loading="running" :disabled="running" @click.stop="run(row)">执行</el-button>
+          <el-button link type="success" :loading="running" :disabled="running" @click.stop="run(row)">只读校验</el-button>
           <el-button link type="danger" @click.stop="remove(row)">删除</el-button>
         </template>
       </BaseProTable>
@@ -69,7 +69,7 @@
         <el-form-item label="脚本类型">
           <el-radio-group v-model="form.scriptType">
             <el-radio value="relational">关系型数据库脚本</el-radio>
-            <el-radio value="nonrelational">非关系型数据库脚本</el-radio>
+            <el-radio value="nonrelational" disabled>非关系型数据库脚本（即将支持）</el-radio>
           </el-radio-group>
         </el-form-item>
         <el-empty
@@ -120,7 +120,7 @@
             placeholder="多条语句用分号分隔；{{var}} 引用变量；写操作（INSERT/UPDATE/DELETE/DDL）在「执行前/后」场景放开"
           />
           <p class="muted" style="font-size: 12px; margin-top: 6px">
-            断言场景走只读路径；执行前预处理 / 执行后处理走写路径（支持 MySQL/PostgreSQL 协议族、达梦、SQLite；非关系库写路径开发中）。
+            本页「只读校验」固定走只读路径，写操作（INSERT/UPDATE/DELETE/DDL）不会执行，也不会用于正式造数；需要造数时请使用支持写路径的执行前预处理 / 执行后处理场景（支持 MySQL/PostgreSQL 协议族、达梦、SQLite；非关系库写路径开发中）。
           </p>
           <p class="env-hint">
             变量用法：SQL 里用 <code class="text-mono" v-pre>{{变量名}}</code> 引用，例：
@@ -157,7 +157,7 @@
     </el-dialog>
 
     <!-- 执行结果 -->
-    <el-dialog v-model="resultVisible" title="执行结果" width="760px" top="5vh">
+    <el-dialog v-model="resultVisible" title="只读校验结果（写操作不会执行）" width="760px" top="5vh">
       <div v-if="lastResult" class="sql-result">
         <div class="sql-result__head">
           <el-tag :type="lastResult.affectedRows ? 'warning' : 'success'" effect="plain">
@@ -280,7 +280,7 @@ const form = reactive({
 
 function openCreate(): void {
   editingId.value = null
-  form.scriptType = activeTab.value
+  form.scriptType = 'relational'
   form.name = ''
   form.alias = ''
   form.envId = null
@@ -415,7 +415,7 @@ async function run(row: SqlScript): Promise<void> {
     return
   }
   if (!row.envId) {
-    ElMessage.warning('脚本未绑定执行环境，无法执行')
+    ElMessage.warning('脚本未绑定执行环境，无法只读校验')
     return
   }
   running.value = true
@@ -424,7 +424,7 @@ async function run(row: SqlScript): Promise<void> {
     lastResult.value = res
     resultVisible.value = true
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '执行失败')
+    ElMessage.error(err instanceof Error ? err.message : '只读校验失败')
   } finally {
     running.value = false
   }

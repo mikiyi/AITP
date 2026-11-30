@@ -7,6 +7,18 @@
 
     <el-skeleton v-if="loading" :rows="6" animated />
 
+    <el-alert
+      v-else-if="loadError"
+      class="bug-detail__load-error"
+      type="error"
+      show-icon
+      :closable="false"
+      :title="loadError"
+      description="加载失败不代表缺陷不存在，请检查网络或后端服务后重试。"
+    >
+      <el-button size="small" @click="loadDetail">重试</el-button>
+    </el-alert>
+
     <DetailNotFound
       v-else-if="notFound"
       title="缺陷不存在或不属于当前项目"
@@ -65,7 +77,7 @@
         </div>
         <p class="muted screenshot-hint">
           截图存放在 data/bug-screenshots/&lt;缺陷编号&gt;/，文件名按 pic_&lt;缺陷编号&gt;_001 递增；单张 ≤ 10MB、每个缺陷最多 {{ maxShots }} 张。
-          默认不进备份/项目资产包/留存归档，需要时在「备份设置」打开「备份包含缺陷截图」。
+          默认不进备份/项目资产包/留存归档，需要时在「设置 → 数据备份与还原 → 备份内容」打开「备份包含缺陷截图」。
         </p>
         <el-empty v-if="!screenshots.length" description="还没有截图" :image-size="56" />
         <div v-else class="screenshot-grid">
@@ -183,12 +195,12 @@
       <EvidenceDrawer v-model="evidenceVisible" :locator="evidenceLocator" title="执行证据" />
     </div>
 
-    <el-empty v-else description="缺陷不存在" />
+    <el-empty v-else description="暂无可显示的缺陷数据" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
@@ -202,6 +214,11 @@ import { dateTimeText } from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()
+const bugId = computed(() => {
+  const id = Number(route.params.id)
+  return Number.isInteger(id) && id > 0 ? id : 0
+})
+let loadSequence = 0
 const detail = ref<Bug | null>(null)
 const logs = ref<BugLog[]>([])
 const screenshots = ref<BugScreenshot[]>([])
@@ -213,6 +230,7 @@ const maxShotBytes = 10 * 1024 * 1024
 const evidenceHint = ref('')
 const evidenceVisible = ref(false)
 const notFound = ref(false)
+const loadError = ref('')
 const evidenceLocator = ref<Record<string, string | number>>({})
 const loading = ref(true)
 const nextStatus = ref('')
@@ -287,21 +305,26 @@ function statusTag(value: string): 'success' | 'danger' | 'warning' | 'info' | '
   return 'warning'
 }
 
-async function loadLogs(): Promise<void> {
+async function loadLogs(id = bugId.value): Promise<void> {
+  if (!id) return
   try {
-    logs.value = await bugApi.logs(Number(route.params.id))
+    const next = await bugApi.logs(id)
+    if (bugId.value === id) logs.value = next
   } catch {
-    logs.value = []
+    if (bugId.value === id) logs.value = []
   }
 }
 
-async function loadEvidences(): Promise<void> {
+async function loadEvidences(id = bugId.value): Promise<void> {
+  if (!id) return
   try {
-    const data = await bugApi.evidence(Number(route.params.id))
+    const data = await bugApi.evidence(id)
+    if (bugId.value !== id) return
     evidences.value = data.list ?? []
     evidenceHint.value =
       data.hint || '这条缺陷还没有关联的执行证据，可从失败的轮次用例用「转缺陷」重新建立关联。'
   } catch {
+    if (bugId.value !== id) return
     evidences.value = []
     evidenceHint.value = '执行证据暂时读不到，其余信息不受影响。'
   }
@@ -310,7 +333,7 @@ async function loadEvidences(): Promise<void> {
 function openEvidence(row: ExecutionEvidence): void {
   evidenceLocator.value = row.evidenceId
     ? { evidenceId: Number(row.evidenceId) }
-    : { bugId: Number(route.params.id) }
+    : { bugId: bugId.value }
   evidenceVisible.value = true
 }
 
@@ -385,14 +408,14 @@ async function doTransition(): Promise<void> {
   }
   transitioning.value = true
   try {
-    await bugApi.transition(Number(route.params.id), {
+    await bugApi.transition(bugId.value, {
       toStatus: nextStatus.value,
       comment: comment.value,
     })
     ElMessage.success('流转成功')
     nextStatus.value = ''
     comment.value = ''
-    detail.value = await bugApi.get(Number(route.params.id))
+    detail.value = await bugApi.get(bugId.value)
     await loadLogs()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '流转失败')
@@ -402,24 +425,43 @@ async function doTransition(): Promise<void> {
 }
 
 async function loadDetail(): Promise<void> {
+  const sequence = ++loadSequence
+  const id = bugId.value
   loading.value = true
   notFound.value = false
+  loadError.value = ''
+  detail.value = null
+  logs.value = []
+  screenshots.value = []
+  evidences.value = []
+  if (!id) {
+    loading.value = false
+    return
+  }
   try {
-    detail.value = await bugApi.get(Number(route.params.id))
-    screenshots.value = detail.value.screenshots ?? []
-    await loadLogs()
-    await loadEvidences()
+    const next = await bugApi.get(id)
+    if (sequence !== loadSequence || bugId.value !== id) return
+    detail.value = next
+    screenshots.value = next.screenshots ?? []
+    await loadLogs(id)
+    await loadEvidences(id)
   } catch (err) {
+    if (sequence !== loadSequence || bugId.value !== id) return
     if (err instanceof ApiError && err.code === ErrorCode.RESOURCE_NOT_FOUND) {
       detail.value = null
       notFound.value = true
       return
     }
-    ElMessage.error(err instanceof Error ? err.message : '加载缺陷失败')
+    detail.value = null
+    loadError.value = err instanceof Error ? err.message : '加载缺陷失败'
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) loading.value = false
   }
 }
+
+watch(() => route.params.id, () => {
+  void loadDetail()
+})
 
 onMounted(() => {
   void loadDetail()
@@ -427,6 +469,10 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.bug-detail__load-error {
+  margin-bottom: 16px;
+}
+
 .bug-detail__head {
   display: flex;
   align-items: flex-start;

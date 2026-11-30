@@ -97,7 +97,7 @@ def describe(settings_map: dict[str, Any]) -> dict[str, Any]:
             not str(settings_map.get("model") or "").strip():
         reason = "未配置嵌入模型，语义检索关闭（关键词检索照常）"
     else:
-        reason = "云端嵌入默认关闭，请在 AI 设置里显式开启"
+        reason = "云端嵌入默认关闭，请在「设置 → AI 设置 → 嵌入模型（语义检索）」开启「云端开启」"
     return {
         "usable": usable_now,
         "enabled": bool(settings_map.get("enabled")),

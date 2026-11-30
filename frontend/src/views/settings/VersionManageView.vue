@@ -10,6 +10,11 @@
       </div>
     </div>
 
+    <el-tabs :model-value="'versions'" class="ia-page-tabs" @tab-change="onTopTab">
+      <el-tab-pane label="项目" name="projects" />
+      <el-tab-pane label="版本" name="versions" />
+    </el-tabs>
+
     <div class="panel panel-pad">
       <BaseProTable
         ref="tableRef"
@@ -57,6 +62,7 @@
 
 <script setup lang="ts">
 import { computed, onActivated, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import BaseProTable, { type ColumnDef, type TableExpose } from '@/components/BaseProTable.vue'
@@ -72,6 +78,14 @@ const STATUS_OPTIONS = [
 
 const appStore = useAppStore()
 const tableRef = ref<TableExpose | null>(null)
+const router = useRouter()
+
+/** 「项目与版本」页签：版本页切回「项目」tab。 */
+function onTopTab(name: string | number): void {
+  if (String(name) === 'projects') {
+    void router.push('/projects')
+  }
+}
 
 const projectId = ref<number | null>(null)
 
@@ -93,9 +107,10 @@ async function fetcher(_query: Record<string, unknown>) {
     return { list: [], pageNum: 1, pageSize: 20, total: 0, pages: 0 }
   }
   const result = await projectVersionApi.list(projectId.value)
-  const total = result.list.length
+  const rows = result.list ?? []
+  const total = rows.length
   return {
-    list: result.list,
+    list: rows,
     pageNum: 1,
     pageSize: Math.max(total, 1),
     total,

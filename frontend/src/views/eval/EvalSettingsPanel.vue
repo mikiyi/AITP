@@ -75,7 +75,7 @@
         </el-table>
       </div>
     </div>
-  
+
 
 <el-dialog v-model="configDialog" :title="configForm.id ? '编辑评测配置' : '新建评测配置'" width="720px">
   <el-alert

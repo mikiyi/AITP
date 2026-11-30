@@ -87,4 +87,5 @@ def register_error_handlers(app: Flask) -> None:
     @app.errorhandler(Exception)
     def _handle_unexpected(exc: Exception) -> Response:
         app.logger.exception("unhandled error: %s", exc)
-        return fail(ErrorCode.INTERNAL_ERROR, f"服务器内部错误: {exc}")
+        # 不把异常原文回吐给前端：内部栈/字段名只进服务端日志，响应只给通用提示
+        return fail(ErrorCode.INTERNAL_ERROR, "服务器内部错误")

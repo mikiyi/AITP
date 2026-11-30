@@ -68,6 +68,20 @@ CELL_STATUS_LABELS = {
     CELL_FAILED: "失败",
     CELL_SKIPPED: "已跳过",
 }
+CELL_QUALITY_LABELS = {
+    "pending": "待执行",
+    "running": "执行中",
+    "passed": "执行结束·通过",
+    "failed": "执行结束·有失败",
+    "unknown": "执行结束·无结论",
+}
+MATRIX_QUALITY_LABELS = {
+    "pending": "待执行",
+    "running": "执行中",
+    "passed": "执行结束·通过",
+    "failed": "执行结束·有失败",
+    "unknown": "执行结束·无结论",
+}
 
 CLASS_COMMON_PASS = "common_pass"
 CLASS_COMMON_FAILURE = "common_failure"
@@ -319,6 +333,29 @@ def _run_name(conn: sqlite3.Connection, run_id: Any) -> str:
 def matrix_summary(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, Any]:
     mode = str(row.get("mode") or MODE_INTERFACE)
     status = str(row.get("status") or MATRIX_DRAFT)
+    cell_stats = conn.execute(
+        "SELECT COUNT(*) AS total,"
+        " SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_cells,"
+        " SUM(CASE WHEN status = 'done' AND failed > 0 THEN 1 ELSE 0 END) AS done_failed_cells,"
+        " SUM(CASE WHEN status = 'done' AND failed = 0 AND total > 0 AND passed = total"
+        " THEN 1 ELSE 0 END) AS clean_done_cells"
+        " FROM biz_execution_matrix_cell WHERE matrix_id = ? AND is_deleted = 0",
+        (int(row["id"]),),
+    ).fetchone()
+    failed_cells = int((cell_stats["failed_cells"] if cell_stats else 0) or 0)
+    done_failed_cells = int((cell_stats["done_failed_cells"] if cell_stats else 0) or 0)
+    clean_done_cells = int((cell_stats["clean_done_cells"] if cell_stats else 0) or 0)
+    cell_total = int(row.get("cell_total") or 0)
+    if status == MATRIX_FAILED or (
+        status == MATRIX_DONE and (failed_cells > 0 or done_failed_cells > 0)
+    ):
+        quality = "failed"
+    elif status == MATRIX_DONE:
+        quality = "passed" if cell_total > 0 and clean_done_cells == cell_total else "unknown"
+    elif status in (MATRIX_QUEUED, MATRIX_RUNNING):
+        quality = "running"
+    else:
+        quality = "pending"
     return {
         "id": int(row["id"]),
         "projectId": int(row["project_id"]),
@@ -334,7 +371,9 @@ def matrix_summary(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, A
         "targets": loads(row.get("targets_json"), []) or [],
         "status": status,
         "statusLabel": MATRIX_STATUS_LABELS.get(status, status),
-        "cellTotal": int(row.get("cell_total") or 0),
+        "quality": quality,
+        "qualityLabel": MATRIX_QUALITY_LABELS[quality],
+        "cellTotal": cell_total,
         "cellDone": int(row.get("cell_done") or 0),
         "summary": loads(row.get("summary_json"), {}) or {},
         "prodConfirmedBy": str(row.get("prod_confirmed_by") or ""),
@@ -347,6 +386,17 @@ def matrix_summary(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, A
 
 def cell_summary(row: dict[str, Any]) -> dict[str, Any]:
     status = str(row.get("status") or CELL_PENDING)
+    total = int(row.get("total") or 0)
+    passed = int(row.get("passed") or 0)
+    failed = int(row.get("failed") or 0)
+    if status == CELL_FAILED or failed > 0:
+        quality = "failed"
+    elif status == CELL_DONE:
+        quality = "passed" if total > 0 and passed == total else "unknown"
+    elif status == CELL_RUNNING:
+        quality = "running"
+    else:
+        quality = "pending"
     return {
         "id": int(row["id"]),
         "envId": row.get("env_id"),
@@ -357,9 +407,11 @@ def cell_summary(row: dict[str, Any]) -> dict[str, Any]:
         "browser": str(row.get("browser") or ""),
         "status": status,
         "statusLabel": CELL_STATUS_LABELS.get(status, status),
-        "total": int(row.get("total") or 0),
-        "passed": int(row.get("passed") or 0),
-        "failed": int(row.get("failed") or 0),
+        "quality": quality,
+        "qualityLabel": CELL_QUALITY_LABELS[quality],
+        "total": total,
+        "passed": passed,
+        "failed": failed,
         "errorMessage": str(row.get("error_message") or ""),
         "startedAt": row.get("started_at"),
         "finishedAt": row.get("finished_at"),

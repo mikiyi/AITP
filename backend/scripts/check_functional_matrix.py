@@ -445,9 +445,10 @@ def section_cases(api: Api, ctx: dict[str, int]) -> None:
                ErrorCode.PARAM_ERROR, {"result": "maybe"})
     api.expect("执行不存在的用例报资源不存在", "POST", f"{V1}/test-cases/424242/execute",
                ErrorCode.RESOURCE_NOT_FOUND, {"result": "pass"})
-    api.data("PUT", f"{V1}/test-cases/{reused['id']}", {"status": "pass"})
+    api.expect("用例编辑不能伪造执行状态", "PUT", f"{V1}/test-cases/{reused['id']}",
+               ErrorCode.PARAM_ERROR, {"status": "pass"})
     detail = api.data("GET", f"{V1}/test-cases/{reused['id']}")
-    check("用例状态更新落库", detail.get("status") == "pass", str(detail.get("status")))
+    check("用例执行结果落库", detail.get("status") == "pass", str(detail.get("status")))
     adopt = api.data("POST", f"{V1}/test-cases/adopt", {
         "projectId": ctx["p2"],
         "cases": [{"title": "采纳用例一", "caseType": "functional", "steps": "打开页面",
@@ -729,6 +730,19 @@ def section_regressions(api: Api, ctx: dict[str, int]) -> None:
     api.expect("无模型时生成回归给出明确提示", "POST",
                f"{V1}/regressions/{reg['id']}/generate",
                ErrorCode.AI_CREDENTIAL_MISSING, {})
+    # 两段式生成的三个新接口同样要有参数边界，否则界面一改调用方式就静默失效
+    api.expect("变更范围推导要求清单存在", "POST",
+               f"{V1}/regressions/424242/suggest-scope",
+               ErrorCode.RESOURCE_NOT_FOUND, {})
+    api.expect("无模型时生成草稿给出明确提示", "POST",
+               f"{V1}/regressions/{reg['id']}/generate-draft",
+               ErrorCode.AI_CREDENTIAL_MISSING, {})
+    api.expect("采纳缺少 items 被拒绝", "POST",
+               f"{V1}/regressions/{reg['id']}/items/adopt",
+               ErrorCode.PARAM_ERROR, {"mode": "append"})
+    api.expect("采纳方式非法被拒绝", "POST",
+               f"{V1}/regressions/{reg['id']}/items/adopt",
+               ErrorCode.PARAM_ERROR, {"items": [{"title": "x"}], "mode": "overwrite"})
     api.remove(f"{V1}/regressions/{reg['id']}")
 
 
@@ -741,6 +755,48 @@ def section_todos(api: Api, ctx: dict[str, int]) -> None:
     probe_keyword_literal(api, "任务", path)
     probe_batch_ids(api, "任务", f"{V1}/todos/batch-delete")
     probe_malformed_body(api, "任务", path)
+
+    # 口径：导航「待办」角标只算「当前项目 + 顶层 + 未完成」，与待办页左侧计数一致；
+    # 子任务、别的项目、已完成/已取消都不计入。显式带 projectId 验证作用域。
+    scoped = f"{V1}/badges?projectId={ctx['p1']}"
+    baseline_badges = api.data("GET", scoped)
+    baseline_active = int((baseline_badges.get("items") or {}).get("todos", 0))
+    badge_parent = api.create(path, {
+        "title": "角标顶层未完成", "projectId": ctx["p1"], "dueDate": "2999-01-01"})
+    badge_overdue = api.create(path, {
+        "title": "角标顶层逾期", "projectId": ctx["p1"], "dueDate": "2000-01-01"})
+    badge_child = api.create(path, {
+        "title": "角标子任务", "projectId": ctx["p1"], "parentId": badge_parent["id"],
+        "dueDate": "2000-01-01"})
+    badge_other = api.create(path, {
+        "title": "角标其他项目任务", "projectId": ctx["p2"], "dueDate": "2999-01-01"})
+    badge_done = api.create(path, {
+        "title": "角标已完成", "projectId": ctx["p1"], "status": "done", "dueDate": "2000-01-01"})
+    badge_cancelled = api.create(path, {
+        "title": "角标已取消", "projectId": ctx["p1"], "status": "cancelled", "dueDate": "2000-01-01"})
+    badge_deleted = api.create(path, {"title": "角标已删除", "projectId": ctx["p1"], "dueDate": "2000-01-01"})
+    api.remove(f"{path}/{badge_deleted['id']}")
+    active_badges = api.data("GET", scoped)
+    check("任务角标只统计当前项目顶层未完成（子任务/别的项目不计）",
+          int((active_badges.get("items") or {}).get("todos", 0)) == baseline_active + 2,
+          str(active_badges)[:200])
+    check("任务角标返回当前项目顶层逾期",
+          (active_badges.get("overdue") or {}).get("todos") is True, str(active_badges)[:200])
+    api.data("POST", f"{V1}/badges/todos/clear")
+    persistent_badges = api.data("GET", scoped)
+    check("进入待办页不清零实时任务角标",
+          int((persistent_badges.get("items") or {}).get("todos", 0)) == baseline_active + 2,
+          str(persistent_badges)[:200])
+    api.data("POST", f"{path}/batch-update", {
+        "ids": [badge_parent["id"], badge_overdue["id"], badge_child["id"], badge_other["id"]],
+        "status": "done"})
+    finished_badges = api.data("GET", scoped)
+    check("任务完成后角标实时回到基线（当前项目顶层）且逾期色清除",
+          int((finished_badges.get("items") or {}).get("todos", 0)) == baseline_active
+          and (finished_badges.get("overdue") or {}).get("todos") is False,
+          str(finished_badges)[:200])
+    for row in (badge_child, badge_overdue, badge_parent, badge_other, badge_done, badge_cancelled):
+        api.remove(f"{path}/{row['id']}")
 
     first = api.create(path, {"title": "任务一", "priority": "high"})
     second = api.create(path, {"title": "任务二", "priority": "low"})
@@ -1187,8 +1243,13 @@ def section_cross_project(api: Api, ctx: dict[str, int]) -> None:
     check("全局需求列表 total 与项目内之和一致",
           allpage.get("total", 0) >= 2, str(allpage)[:120])
     for row in (a_req, b_req):
-        api.remove(f"{V1}/requirements/{row['id']}")
-    api.remove(f"{V1}/test-cases/{c_case['id']}")
+        # 删除带各自 projectId：删除接口已按项目归属校验，跨项目带错 projectId 会被正确拒绝
+        pid = row.get("projectId")
+        suffix = f"?projectId={pid}" if pid else ""
+        api.remove(f"{V1}/requirements/{row['id']}{suffix}")
+    case_pid = c_case.get("projectId")
+    case_suffix = f"?projectId={case_pid}" if case_pid else ""
+    api.remove(f"{V1}/test-cases/{c_case['id']}{case_suffix}")
     deleted_page = api.data("GET", f"{V1}/requirements?pageSize=100")
     check("软删后不再出现在列表",
           all(item.get("id") not in (a_req["id"], b_req["id"])

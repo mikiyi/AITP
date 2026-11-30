@@ -3,7 +3,7 @@
     <div class="page-header">
       <h2 class="page-title">CI 与通知</h2>
       <div class="toolbar" style="margin: 0">
-        <el-button :icon="Back" @click="router.push('/settings')">返回设置</el-button>
+        <el-button :icon="Back" @click="router.back()">返回</el-button>
         <el-button :icon="Refresh" :loading="loading" @click="loadAll">刷新</el-button>
       </div>
     </div>
@@ -914,8 +914,12 @@ async function logFetcher(query: Record<string, unknown>) {
   return page
 }
 
+let activatedOnce = false
 onMounted(loadAll)
-onActivated(loadAll)
+onActivated(() => {
+  if (activatedOnce) void loadAll()
+  activatedOnce = true
+})
 </script>
 
 <style scoped>

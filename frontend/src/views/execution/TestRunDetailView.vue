@@ -17,7 +17,13 @@
         <el-button :icon="Document" :loading="reporting" @click="generateRunReport">生成报告</el-button>
         <el-button :icon="DataAnalysis" @click="openEnvDiff">环境差异归因</el-button>
         <el-button type="primary" plain :icon="Cpu" @click="openAutomation">执行自动化</el-button>
-        <el-button type="success" :icon="CircleCheck" :disabled="run.status === 'completed'" @click="complete">
+        <el-button
+          type="success"
+          :icon="CircleCheck"
+          :disabled="run.status === 'completed' || savingAll"
+          :loading="completing"
+          @click="complete"
+        >
           完成轮次
         </el-button>
       </div>
@@ -25,26 +31,60 @@
 
     <div v-if="run" class="panel panel-pad summary">
       <div class="summary-grid">
-        <div class="summary-item">
+        <button
+          type="button"
+          class="summary-item summary-item--filter"
+          :class="{ 'summary-item--active': !filterResult }"
+          @click="filterResult = ''"
+        >
           <span class="summary-label">用例总数</span>
           <strong>{{ run.total }}</strong>
-        </div>
-        <div class="summary-item ok">
+        </button>
+        <button
+          type="button"
+          class="summary-item summary-item--filter ok"
+          :class="{ 'summary-item--active': filterResult === 'passed' }"
+          @click="filterResult = 'passed'"
+        >
           <span class="summary-label">通过</span>
           <strong>{{ run.passed }}</strong>
-        </div>
-        <div class="summary-item bad">
+        </button>
+        <button
+          type="button"
+          class="summary-item summary-item--filter bad"
+          :class="{ 'summary-item--active': filterResult === 'failed' }"
+          @click="filterResult = 'failed'"
+        >
           <span class="summary-label">失败</span>
           <strong>{{ run.failed }}</strong>
-        </div>
-        <div class="summary-item warn">
+        </button>
+        <button
+          type="button"
+          class="summary-item summary-item--filter warn"
+          :class="{ 'summary-item--active': filterResult === 'blocked' }"
+          @click="filterResult = 'blocked'"
+        >
           <span class="summary-label">阻塞</span>
           <strong>{{ run.blocked }}</strong>
-        </div>
-        <div class="summary-item">
+        </button>
+        <button
+          type="button"
+          class="summary-item summary-item--filter"
+          :class="{ 'summary-item--active': filterResult === 'not_executed' }"
+          @click="filterResult = 'not_executed'"
+        >
           <span class="summary-label">未执行</span>
           <strong>{{ run.notExecuted }}</strong>
-        </div>
+        </button>
+        <button
+          type="button"
+          class="summary-item summary-item--filter warn"
+          :class="{ 'summary-item--active': filterResult === 'pending' }"
+          @click="filterResult = 'pending'"
+        >
+          <span class="summary-label">待处理</span>
+          <strong>{{ pendingCount }}</strong>
+        </button>
         <div class="summary-item">
           <span class="summary-label">通过率</span>
           <strong>{{ passRateText }}</strong>
@@ -68,7 +108,7 @@
     <div v-if="run" class="panel panel-pad">
       <div class="toolbar">
         <el-select v-model="filterResult" placeholder="执行结果" clearable style="width: 140px">
-          <el-option v-for="item in resultOptions" :key="item.value" :label="item.label" :value="item.value" />
+          <el-option v-for="item in filterOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
         <el-input
           v-model="keyword"
@@ -79,17 +119,17 @@
         <el-select v-model="batchResult" placeholder="批量设为" style="width: 130px">
           <el-option v-for="item in resultOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
-        <el-button :disabled="!selectedRows.length || !batchResult" @click="applyBatchResult">
-          应用到选中（{{ selectedRows.length }}）
+        <el-button :disabled="!selectedRows.length || !batchResult || run.status === 'completed'" @click="applyBatchResult">
+          批量设为（仅本地，{{ selectedRows.length }}）
         </el-button>
         <el-button
           class="save-all"
           type="primary"
           :loading="savingAll"
-          :disabled="!dirtyIds.length"
+          :disabled="!dirtyIds.length || run.status === 'completed'"
           @click="saveAll"
         >
-          保存全部结果（{{ dirtyIds.length }}）
+          保存结果（{{ dirtyIds.length }}）
         </el-button>
         <el-button
           class="precheck-button"
@@ -126,7 +166,7 @@
           <template #default="scope">
             <div class="case-title">
               <el-button link type="primary" @click="openCase(scope.row)">{{ scope.row.caseNo }}</el-button>
-              <span class="case-name">{{ scope.row.title }}</span>
+              <el-button link class="case-name" @click="openCase(scope.row)">{{ scope.row.title }}</el-button>
             </div>
             <div class="case-sub">
               <el-tag size="small" effect="plain">{{ scope.row.priority }}</el-tag>
@@ -147,7 +187,8 @@
               v-model="scope.row.result"
               size="small"
               :class="resultClass(scope.row.result)"
-              @change="onResultChange(scope.row)"
+              :disabled="run.status === 'completed'"
+              @change="markDirty(scope.row)"
             >
               <el-option v-for="item in resultOptions" :key="item.value" :label="item.label" :value="item.value" />
             </el-select>
@@ -161,7 +202,8 @@
               type="textarea"
               :autosize="{ minRows: 1, maxRows: 3 }"
               placeholder="失败时填写实际现象"
-              @change="markDirty(scope.row)"
+              :disabled="run.status === 'completed'"
+              @input="markDirty(scope.row)"
             />
           </template>
         </el-table-column>
@@ -171,7 +213,8 @@
               v-model="scope.row.remark"
               size="small"
               placeholder="备注"
-              @change="markDirty(scope.row)"
+              :disabled="run.status === 'completed'"
+              @input="markDirty(scope.row)"
             />
           </template>
         </el-table-column>
@@ -275,6 +318,108 @@
       </el-table>
     </div>
 
+    <el-drawer
+      v-model="caseDetailVisible"
+      title="用例执行详情"
+      size="680px"
+      :before-close="beforeCaseDetailClose"
+      class="run-case-detail-drawer"
+    >
+      <template v-if="caseDetailTarget">
+        <div class="run-case-detail__head">
+          <div>
+            <div class="run-case-detail__no">{{ caseDetailTarget.caseNo }}</div>
+            <h3>{{ caseDetailTarget.title }}</h3>
+          </div>
+          <el-tag size="small" effect="plain">{{ caseDetailTarget.priority }}</el-tag>
+        </div>
+        <el-alert
+          v-if="run?.status === 'completed'"
+          title="轮次已完成，执行结果已冻结，当前仅可查看。"
+          type="info"
+          :closable="false"
+          show-icon
+          class="run-case-detail__notice"
+        />
+        <section class="run-case-detail__section">
+          <h4>前置条件</h4>
+          <p class="run-case-detail__text">{{ caseDetailTarget.preconditions || '无' }}</p>
+        </section>
+        <section class="run-case-detail__section">
+          <h4>操作步骤与预期</h4>
+          <el-table :data="caseDetailTarget.steps" size="small" border max-height="320">
+            <el-table-column type="index" label="#" width="48" align="center" />
+            <el-table-column prop="action" label="操作步骤" min-width="220" />
+            <el-table-column prop="expected" label="预期结果" min-width="180" />
+            <template #empty>
+              <span class="muted">该用例没有分步描述</span>
+            </template>
+          </el-table>
+          <div class="run-case-detail__expected">
+            <span class="muted">整体预期：</span>{{ caseDetailTarget.expectedResult || '无' }}
+          </div>
+        </section>
+        <section class="run-case-detail__section">
+          <h4>手工执行记录</h4>
+          <el-form label-width="90px">
+            <el-form-item label="测试结果">
+              <el-select
+                v-model="caseExecutionForm.result"
+                style="width: 100%"
+                :disabled="run?.status === 'completed' || savingCaseResult"
+              >
+                <el-option v-for="item in resultOptions" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="实际结果">
+              <el-input
+                v-model="caseExecutionForm.actualResult"
+                type="textarea"
+                :rows="5"
+                placeholder="按实际操作填写现象；失败或阻塞时建议写明复现步骤"
+                :disabled="run?.status === 'completed' || savingCaseResult"
+              />
+            </el-form-item>
+            <el-form-item label="备注">
+              <el-input
+                v-model="caseExecutionForm.remark"
+                type="textarea"
+                :rows="3"
+                placeholder="可补充风险、证据说明或待跟进事项"
+                :disabled="run?.status === 'completed' || savingCaseResult"
+              />
+            </el-form-item>
+            <el-form-item label="执行人">
+              <el-input
+                v-model="caseExecutionForm.executedBy"
+                maxlength="64"
+                placeholder="默认 local"
+                :disabled="run?.status === 'completed' || savingCaseResult"
+              />
+            </el-form-item>
+          </el-form>
+        </section>
+      </template>
+      <template #footer>
+        <el-button
+          v-if="caseDetailTarget?.caseType === 'interface'"
+          :disabled="run?.status === 'completed'"
+          @click="openInterface(caseDetailTarget)"
+        >执行此接口</el-button>
+        <el-button v-if="caseDetailTarget" link type="primary" @click="openCaseAsset(caseDetailTarget)">
+          查看用例资产详情
+        </el-button>
+        <span class="run-case-detail__footer-spacer" />
+        <el-button :disabled="savingCaseResult" @click="requestCaseDetailClose">取消</el-button>
+        <el-button
+          v-if="run?.status !== 'completed'"
+          type="primary"
+          :loading="savingCaseResult"
+          @click="saveCaseResult"
+        >保存执行结果</el-button>
+      </template>
+    </el-drawer>
+
     <el-dialog v-model="interfaceDialogVisible" title="执行接口用例" width="480px">
       <el-form label-width="90px">
         <el-form-item label="执行范围">
@@ -291,7 +436,8 @@
             />
           </el-select>
           <div v-if="!envOptions.length" class="env-hint">
-            还没有测试环境，请先到「设置 → 测试环境」添加并填写应用地址
+            还没有测试环境，请先到「执行与探索 → 执行环境 → 测试环境」添加并填写应用地址
+            <el-button link type="primary" @click="openEnvironmentSettings">去添加测试环境</el-button>
           </div>
         </el-form-item>
         <el-form-item label="超时（秒）">
@@ -344,8 +490,18 @@
               </template>
             </el-table-column>
             <el-table-column prop="detail" label="说明" min-width="240" show-overflow-tooltip />
-            <el-table-column label="修复建议" min-width="180" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.fix || '-' }}</template>
+            <el-table-column label="修复建议" min-width="220">
+              <template #default="{ row }">
+                <div class="precheck-fix">
+                  <span>{{ row.fix || '-' }}</span>
+                  <el-button
+                    v-if="row.key === 'env' || row.key === 'auth'"
+                    link
+                    type="primary"
+                    @click="openEnvironmentSettings"
+                  >{{ row.key === 'auth' ? '去导入登录态' : '去配置测试环境' }}</el-button>
+                </div>
+              </template>
             </el-table-column>
           </el-table>
           <div v-if="precheckResult.warnings.length" class="precheck-warnings">
@@ -603,12 +759,29 @@ const filterResult = ref('')
 const keyword = ref('')
 const batchResult = ref('')
 const selectedRows = ref<TestRunCase[]>([])
-const dirtyIds = ref<number[]>([])
+const savedRows = ref<Record<number, string>>({})
+const draftVersions = ref<Record<number, number>>({})
 const savingAll = ref(false)
+const completing = ref(false)
 const reporting = ref(false)
 const notFound = ref(false)
 const evidenceVisible = ref(false)
 const evidenceLocator = ref<Record<string, string | number>>({})
+const caseDetailVisible = ref(false)
+const caseDetailTarget = ref<TestRunCase | null>(null)
+const caseExecutionForm = ref<EditableRunCase>({
+  result: 'not_executed', actualResult: '', remark: '', executedBy: 'local',
+})
+const caseExecutionBaseline = ref('')
+const savingCaseResult = ref(false)
+const caseDetailDirty = computed(() =>
+  caseExecutionBaseline.value !== JSON.stringify([
+    caseExecutionForm.value.result,
+    caseExecutionForm.value.actualResult,
+    caseExecutionForm.value.remark,
+    caseExecutionForm.value.executedBy || 'local',
+  ]),
+)
 
 const envOptions = ref<TestEnv[]>([])
 const interfaceDialogVisible = ref(false)
@@ -675,6 +848,17 @@ const resultOptions = [
   { value: 'skipped', label: '跳过' },
 ]
 
+const filterOptions = [
+  ...resultOptions,
+  { value: 'pending', label: '待处理（未执行/失败/阻塞）' },
+]
+
+type EditableRunCase = Pick<TestRunCase, 'result' | 'actualResult' | 'remark' | 'executedBy'>
+
+function editableSnapshot(row: EditableRunCase): string {
+  return JSON.stringify([row.result, row.actualResult, row.remark, row.executedBy || 'local'])
+}
+
 const envKindLabels: Record<string, string> = {
   dev: '开发',
   test: '测试',
@@ -686,7 +870,12 @@ function envKindText(value: string): string {
   return envKindLabels[value] ?? value
 }
 
-const runId = computed(() => Number(route.params.id))
+const runId = computed(() => {
+  const id = Number(route.params.id)
+  return Number.isInteger(id) && id > 0 ? id : 0
+})
+let loadSequence = 0
+let loadingRunId: number | null = null
 
 const envDiffVisible = ref(false)
 const envDiffLoading = ref(false)
@@ -715,7 +904,11 @@ async function openEnvDiff(): Promise<void> {
 const filteredCases = computed(() => {
   const needle = keyword.value.trim().toLowerCase()
   return rows.value.filter((row) => {
-    if (filterResult.value && row.result !== filterResult.value) return false
+    if (filterResult.value === 'pending') {
+      if (!['not_executed', 'failed', 'blocked'].includes(row.result)) return false
+    } else if (filterResult.value && row.result !== filterResult.value) {
+      return false
+    }
     if (!needle) return true
     return (
       String(row.title || '').toLowerCase().includes(needle) ||
@@ -723,6 +916,14 @@ const filteredCases = computed(() => {
     )
   })
 })
+
+const dirtyRows = computed(() =>
+  rows.value.filter((row) => savedRows.value[row.id] !== editableSnapshot(row)),
+)
+const dirtyIds = computed(() => dirtyRows.value.map((row) => row.id))
+const pendingCount = computed(() =>
+  rows.value.filter((row) => ['not_executed', 'failed', 'blocked'].includes(row.result)).length,
+)
 
 const passRateText = computed(() => {
   if (!run.value) return '-'
@@ -755,82 +956,96 @@ function resultClass(value: string): string {
 }
 
 async function load(): Promise<void> {
+  const sequence = ++loadSequence
+  const id = runId.value
+  loadingRunId = id
   notFound.value = false
+  if (!id) {
+    run.value = null
+    rows.value = []
+    notFound.value = true
+    loadingRunId = null
+    return
+  }
   try {
-    const detail = await testRunApi.get(runId.value)
+    const detail = await testRunApi.get(id)
+    if (sequence !== loadSequence || runId.value !== id) return
+    const nextRows = (detail.cases ?? []).map((item) => ({ ...item }))
     run.value = detail
-    rows.value = (detail.cases ?? []).map((item) => ({ ...item }))
-    dirtyIds.value = []
-    loadedRunId.value = runId.value
+    rows.value = nextRows
+    savedRows.value = Object.fromEntries(nextRows.map((row) => [row.id, editableSnapshot(row)]))
+    draftVersions.value = {}
+    loadedRunId.value = id
+    caseDetailVisible.value = false
+    caseDetailTarget.value = null
     if (!envOptions.value.length) {
       await loadEnvs()
     }
-    await loadAutomationRuns()
+    await loadAutomationRuns(id)
   } catch (err) {
+    if (sequence !== loadSequence || runId.value !== id) return
     if (err instanceof ApiError && err.code === ErrorCode.RESOURCE_NOT_FOUND) {
       run.value = null
       notFound.value = true
       return
     }
     ElMessage.error(err instanceof Error ? err.message : '加载轮次失败')
+  } finally {
+    if (sequence === loadSequence) loadingRunId = null
   }
 }
 
-async function loadAutomationRuns(): Promise<void> {
+async function loadAutomationRuns(id = runId.value): Promise<void> {
+  if (!id) return
   try {
-    const payload = await testRunApi.automationRuns(runId.value)
-    automationRuns.value = payload.list ?? []
+    const payload = await testRunApi.automationRuns(id)
+    if (runId.value === id) automationRuns.value = payload.list ?? []
   } catch {
-    automationRuns.value = []
+    if (runId.value === id) automationRuns.value = []
   }
 }
 
 function markDirty(row: TestRunCase): void {
-  if (!dirtyIds.value.includes(row.id)) {
-    dirtyIds.value = [...dirtyIds.value, row.id]
+  draftVersions.value = {
+    ...draftVersions.value,
+    [row.id]: (draftVersions.value[row.id] ?? 0) + 1,
   }
 }
 
-function onResultChange(row: TestRunCase): void {
-  markDirty(row)
-  void saveRow(row)
-}
-
-async function saveRow(row: TestRunCase): Promise<void> {
+async function saveAll(): Promise<boolean> {
+  if (!dirtyRows.value.length) return true
+  savingAll.value = true
   try {
-    const result = await testRunApi.recordCase(runId.value, row.id, {
+    const entries = dirtyRows.value.map((row) => ({
+      id: row.id,
       result: row.result,
       actualResult: row.actualResult,
       remark: row.remark,
       executedBy: row.executedBy || 'local',
-    })
-    Object.assign(row, result.runCase)
-    run.value = { ...(run.value as TestRun), ...result.run, cases: rows.value }
-    dirtyIds.value = dirtyIds.value.filter((id) => id !== row.id)
+      version: draftVersions.value[row.id] ?? 0,
+    }))
+    const payload = await testRunApi.batchRecord(runId.value, entries)
+    const updated = new Set(payload.updated.map(Number))
+    for (const entry of entries) {
+      if (!updated.has(entry.id)) continue
+      savedRows.value = {
+        ...savedRows.value,
+        [entry.id]: editableSnapshot(entry),
+      }
+    }
+    if (run.value) {
+      run.value = { ...run.value, ...payload.run, cases: rows.value }
+    }
+    if (payload.skipped.length) {
+      ElMessage.warning(`已保存 ${payload.updated.length} 条，${payload.skipped.length} 条未保存，请检查后重试`)
+    } else {
+      ElMessage.success(`已保存 ${payload.updated.length} 条结果`)
+    }
+    tableRef.value?.clearSelection()
+    return dirtyRows.value.length === 0
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存结果失败')
-  }
-}
-
-async function saveAll(): Promise<void> {
-  if (!dirtyIds.value.length) return
-  savingAll.value = true
-  try {
-    const entries = rows.value
-      .filter((row) => dirtyIds.value.includes(row.id))
-      .map((row) => ({
-        id: row.id,
-        result: row.result,
-        actualResult: row.actualResult,
-        remark: row.remark,
-        executedBy: row.executedBy || 'local',
-      }))
-    const payload = await testRunApi.batchRecord(runId.value, entries)
-    ElMessage.success(`已保存 ${payload.updated.length} 条`)
-    await load()
-    tableRef.value?.clearSelection()
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '批量保存失败')
+    return false
   } finally {
     savingAll.value = false
   }
@@ -854,6 +1069,12 @@ async function loadEnvs(): Promise<void> {
   } catch {
     envOptions.value = []
   }
+}
+
+function openEnvironmentSettings(): void {
+  interfaceDialogVisible.value = false
+  precheckVisible.value = false
+  void router.push('/settings/environments')
 }
 
 function openInterface(row?: TestRunCase): void {
@@ -1103,24 +1324,14 @@ function writebackTagType(status: string): 'success' | 'danger' | 'warning' | 'i
   return 'info'
 }
 
-async function applyBatchResult(): Promise<void> {
+function applyBatchResult(): void {
   if (!batchResult.value || !selectedRows.value.length) return
-  const entries = selectedRows.value.map((row) => ({
-    id: row.id,
-    result: batchResult.value,
-    actualResult: row.actualResult,
-    remark: row.remark,
-    executedBy: row.executedBy || 'local',
-  }))
-  try {
-    const payload = await testRunApi.batchRecord(runId.value, entries)
-    ElMessage.success(`已批量回写 ${payload.updated.length} 条`)
-    batchResult.value = ''
-    await load()
-    tableRef.value?.clearSelection()
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '批量回写失败')
+  for (const row of selectedRows.value) {
+    row.result = batchResult.value
+    markDirty(row)
   }
+  ElMessage.info(`已在本地更新 ${selectedRows.value.length} 条，请点击「保存结果」后提交`)
+  batchResult.value = ''
 }
 
 async function createBug(row: TestRunCase): Promise<void> {
@@ -1149,19 +1360,32 @@ async function removeCase(row: TestRunCase): Promise<void> {
 }
 
 async function complete(): Promise<void> {
+  const dirtyCount = dirtyIds.value.length
   try {
-    await ElMessageBox.confirm('完成后本轮会记录完成时间并锁定状态，之后仍可修订个别结果。', '完成轮次', {
-      type: 'info',
-    })
+    await ElMessageBox.confirm(
+      dirtyCount
+        ? `当前有 ${dirtyCount} 条未保存修改，将先保存再完成。完成后本轮会记录完成时间并冻结结果，之后不能再修改。`
+        : '完成后本轮会记录完成时间并冻结结果，之后不能再修改。',
+      '完成轮次',
+      { type: 'info' },
+    )
   } catch {
     return
   }
+  completing.value = true
   try {
+    if (dirtyCount && !(await saveAll())) return
+    if (dirtyIds.value.length) {
+      ElMessage.warning('仍有未保存的结果，已取消完成操作')
+      return
+    }
     await testRunApi.complete(runId.value)
-    ElMessage.success('轮次已完成')
+    ElMessage.success('轮次已完成，结果已冻结')
     await load()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '完成失败')
+  } finally {
+    completing.value = false
   }
 }
 
@@ -1193,7 +1417,95 @@ async function generateRunReport(): Promise<void> {
 }
 
 function openCase(row: TestRunCase): void {
-  void router.push({ name: 'test-case-detail', params: { id: row.caseId } })
+  caseDetailTarget.value = row
+  caseExecutionForm.value = {
+    result: row.result,
+    actualResult: row.actualResult,
+    remark: row.remark,
+    executedBy: row.executedBy || 'local',
+  }
+  caseExecutionBaseline.value = JSON.stringify([
+    row.result, row.actualResult, row.remark, row.executedBy || 'local',
+  ])
+  caseDetailVisible.value = true
+}
+
+async function openCaseAsset(row: TestRunCase): Promise<void> {
+  if (caseDetailDirty.value) {
+    try {
+      await ElMessageBox.confirm('当前执行结果尚未保存，确定放弃修改并查看用例资产吗？', '放弃修改', { type: 'warning' })
+    } catch {
+      return
+    }
+  }
+  caseDetailVisible.value = false
+  await router.push({ name: 'test-case-detail', params: { id: row.caseId } })
+}
+
+async function requestCaseDetailClose(): Promise<void> {
+  if (!caseDetailDirty.value) {
+    caseDetailVisible.value = false
+    return
+  }
+  try {
+    await ElMessageBox.confirm('当前执行结果尚未保存，确定放弃修改吗？', '放弃修改', {
+      type: 'warning', confirmButtonText: '放弃修改', cancelButtonText: '继续编辑',
+    })
+    caseDetailVisible.value = false
+  } catch {
+    // 继续编辑，保留当前表单内容
+  }
+}
+
+function beforeCaseDetailClose(done: () => void): void {
+  if (!caseDetailDirty.value) {
+    done()
+    return
+  }
+  void ElMessageBox.confirm('当前执行结果尚未保存，确定放弃修改吗？', '放弃修改', {
+    type: 'warning', confirmButtonText: '放弃修改', cancelButtonText: '继续编辑',
+  })
+    .then(() => done())
+    .catch(() => undefined)
+}
+
+async function saveCaseResult(): Promise<void> {
+  const target = caseDetailTarget.value
+  const runIdSnapshot = runId.value
+  if (!target || !runIdSnapshot) return
+  savingCaseResult.value = true
+  try {
+    const entry = {
+      ...caseExecutionForm.value,
+      executedBy: caseExecutionForm.value.executedBy || 'local',
+    }
+    const payload = await testRunApi.recordCase(runIdSnapshot, target.id, entry)
+    if (runId.value !== runIdSnapshot) return
+    rows.value = rows.value.map((row) => row.id === target.id ? payload.runCase : row)
+    if (run.value) run.value = { ...run.value, ...payload.run, cases: rows.value }
+    savedRows.value = {
+      ...savedRows.value,
+      [target.id]: editableSnapshot(payload.runCase),
+    }
+    caseExecutionBaseline.value = JSON.stringify([
+      payload.runCase.result,
+      payload.runCase.actualResult,
+      payload.runCase.remark,
+      payload.runCase.executedBy || 'local',
+    ])
+    caseExecutionForm.value = {
+      result: payload.runCase.result,
+      actualResult: payload.runCase.actualResult,
+      remark: payload.runCase.remark,
+      executedBy: payload.runCase.executedBy || 'local',
+    }
+    caseDetailVisible.value = false
+    ElMessage.success('执行结果已保存')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '保存执行结果失败')
+  } finally {
+    savingCaseResult.value = false
+  }
 }
 
 function openBug(bugId: number): void {
@@ -1211,7 +1523,7 @@ function goBack(): void {
 
 // keep-alive 下路由参数会随其他页面变化，只有仍停留在轮次页时才重新加载
 watch(runId, () => {
-  if (route.name === 'test-run-detail') {
+  if (route.name === 'test-run-detail' && loadedRunId.value !== runId.value && loadingRunId !== runId.value) {
     void load()
   }
 })
@@ -1219,13 +1531,61 @@ watch(runId, () => {
 onMounted(load)
 
 onActivated(() => {
-  if (route.name === 'test-run-detail' && loadedRunId.value !== runId.value) {
+  if (route.name === 'test-run-detail' && loadedRunId.value !== runId.value && loadingRunId !== runId.value) {
     void load()
   }
 })
 </script>
 
 <style scoped>
+.run-case-detail__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.run-case-detail__head h3 {
+  margin: 6px 0 0;
+  font-size: 18px;
+  line-height: 1.5;
+}
+
+.run-case-detail__no {
+  color: var(--el-color-primary);
+  font-family: var(--el-font-family-mono, monospace);
+}
+
+.run-case-detail__notice {
+  margin-top: 16px;
+}
+
+.run-case-detail__section {
+  margin-top: 22px;
+}
+
+.run-case-detail__section h4 {
+  margin: 0 0 10px;
+  font-size: 14px;
+}
+
+.run-case-detail__text,
+.run-case-detail__expected {
+  margin: 0;
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+
+.run-case-detail__expected {
+  margin-top: 10px;
+}
+
+.run-case-detail__footer-spacer {
+  flex: 1;
+}
+
 .envdiff-summary {
   display: flex;
   gap: 12px;
@@ -1236,6 +1596,14 @@ onActivated(() => {
 
 .precheck-summary {
   margin-bottom: 10px;
+}
+
+.precheck-fix {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  line-height: 1.5;
 }
 
 .precheck-warnings {
@@ -1294,7 +1662,7 @@ onActivated(() => {
 
 .summary-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 12px;
 }
@@ -1304,8 +1672,26 @@ onActivated(() => {
   flex-direction: column;
   gap: 2px;
   padding: 8px 10px;
+  border: 1px solid transparent;
   border-radius: 8px;
   background: var(--el-fill-color-lighter);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.summary-item--filter {
+  cursor: pointer;
+}
+
+.summary-item--filter:hover,
+.summary-item--active {
+  border-color: var(--el-color-primary);
+}
+
+.summary-item--filter:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
 }
 
 .summary-item strong {
@@ -1346,7 +1732,12 @@ onActivated(() => {
 }
 
 .case-name {
+  height: auto;
+  margin: 0;
+  padding: 0;
   overflow: hidden;
+  color: inherit;
+  font-size: inherit;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

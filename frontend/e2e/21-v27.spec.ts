@@ -227,16 +227,38 @@ test('失败转缺陷三档：设置页切档生效、旧键同步与非法档�
     return String(rows.find((item) => item.key === key)?.value ?? '')
   }
 
+  let holdInitialConfig = true
+  let releaseInitialConfig = () => {}
+  const initialConfigReady = new Promise<void>((resolve) => {
+    releaseInitialConfig = resolve
+  })
+  await page.route(/\/api\/v1\/settings\/config\?projectId=/, async (route) => {
+    if (holdInitialConfig && route.request().method() === 'GET') {
+      holdInitialConfig = false
+      await initialConfigReady
+    }
+    await route.continue()
+  })
+
   const health = await open(page, '/settings/performance')
   const block = page.locator('.settings-block', { hasText: 'JMeter 启动配置' })
   const group = page.locator('.el-form-item', { hasText: '失败自动转缺陷' })
   const saveBtn = block.getByRole('button', { name: '保存' })
+  try {
+    await expect(saveBtn).toBeDisabled()
+    await expect(group.getByRole('radio', { name: '自动' })).toBeDisabled()
+  } finally {
+    releaseInitialConfig()
+  }
+  await expect(group.getByRole('radio', { name: '自动' })).toBeEnabled()
   await expect(group.locator('.el-radio-button__inner')).toHaveText(['关闭', '待审（默认）', '自动'])
   await expect(group.locator('.el-radio-button.is-active')).toContainText('待审')
 
   /** 保存后按钮必须立刻回到可点：运行时体检（探本机 JMeter/adb）是后台刷新，不能锁住表单。 */
   async function saveMode(label: string): Promise<void> {
-    await group.locator('.el-radio-button', { hasText: label }).click()
+    const option = group.locator('.el-radio-button', { hasText: label })
+    await option.click()
+    await expect(option).toHaveClass(/is-active/)
     await saveBtn.click()
     await expect(page.locator('.el-message--success').last()).toContainText('已保存', { timeout: 15_000 })
     await expect(saveBtn).toBeEnabled({ timeout: 5_000 })

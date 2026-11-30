@@ -37,9 +37,11 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+#: 重启口径跨平台：Windows 用 start.bat，macOS/Linux 用 start.sh
+REBUILD_HINT = "请带 --build 重启应用生效（Windows: start.bat --build；macOS/Linux: ./start.sh）"
 NO_GIT_HINT = (
     "本机未安装 git，无法在线更新；可安装 git 后重试，"
-    "或从 Gitee/GitHub 手动下载新版本覆盖（更新后执行 start.bat --build）。其余功能不受影响。"
+    "或从 Gitee/GitHub 手动下载新版本覆盖（更新后" + REBUILD_HINT + "）。其余功能不受影响。"
 )
 
 
@@ -58,14 +60,19 @@ def _git(root: Path, *args: str, timeout: float = 60.0) -> subprocess.CompletedP
     try:
         return subprocess.run(
             [exe, "-C", str(root), *args],
-            capture_output=True, text=True, timeout=timeout,
+            # 固定 utf-8：Windows 默认文本编码是 GBK，git 输出 UTF-8（含中文注释）会解码失败，
+            # 读取线程抛 UnicodeDecodeError 会让 stdout 变成 None，进而把检查更新打成 500。
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout,
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess([exe], 127, "", f"git 执行失败：{type(exc).__name__}: {exc}")
 
 
-def _version_of(text: str) -> str:
+def _version_of(text: str | None) -> str:
+    if not text:
+        return ""
     match = re.search(r"""__version__\s*=\s*["']([^"']+)["']""", text)
     return match.group(1) if match else ""
 
@@ -98,7 +105,18 @@ def _branch(root: Path) -> str:
 
 
 def check(root: Path | None = None) -> dict[str, Any]:
-    """fetch 后比较 origin/master 与本机版本。任何异常都返回 error，不抛。"""
+    """fetch 后比较 origin/master 与本机版本。任何异常都返回 error，不抛（绝不让接口 500）。"""
+    try:
+        return _check_impl(root)
+    except Exception as exc:  # noqa: BLE001 - 检查更新是旁路功能，失败只降级不报错
+        return {
+            "local": local_version(root), "latest": "", "hasUpdate": False,
+            "branch": "", "dirty": [], "behind": 0, "gitAvailable": bool(git_executable()),
+            "checkedAt": _now(), "error": f"检查更新失败：{type(exc).__name__}: {exc}",
+        }
+
+
+def _check_impl(root: Path | None = None) -> dict[str, Any]:
     repo = root or repo_root()
     local = local_version(repo)
     info: dict[str, Any] = {
@@ -152,7 +170,7 @@ def _log(event: str, message: str, **fields: Any) -> None:
         from ..logging_setup import log_deploy_event
 
         log_deploy_event(event, message, **fields)
-    except Exception:
+    except (ImportError, OSError):
         pass
 
 
@@ -218,7 +236,8 @@ def _rebuild(repo: Path, changed: list[str]) -> None:
                 return
             _set(phase="rebuilding", message="正在重建前端（约 30–60 秒）")
             result = subprocess.run([npm, "run", "build"], cwd=str(frontend),
-                                    capture_output=True, text=True, timeout=900)
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace", timeout=900)
             if result.returncode != 0:
                 _set(phase="ready", message="代码已更新，但前端重建失败；请用 start.bat --build 重启")
                 _log("update-apply", "前端重建失败", error=(result.stderr or "")[-300:])

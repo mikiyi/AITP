@@ -12,6 +12,7 @@
         >
           执行接口用例
         </el-button>
+        <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
         <el-button :icon="Back" @click="router.back()">返回</el-button>
       </div>
     </div>
@@ -35,9 +36,11 @@
         </div>
 
         <el-descriptions :column="3" border size="small" class="case-detail__desc">
-          <el-descriptions-item label="项目">{{ detail.projectId }}</el-descriptions-item>
-          <el-descriptions-item label="功能点">{{ detail.moduleId ?? '-' }}</el-descriptions-item>
-          <el-descriptions-item label="需求">{{ detail.requirementId ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="项目">{{ detail.projectName || detail.projectId }}</el-descriptions-item>
+          <el-descriptions-item label="功能点">
+            <span :title="detail.modulePath || undefined">{{ (detail.modulePath || '').split('/').filter(Boolean).pop() || (detail.moduleId ?? '-') }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="需求">{{ detail.requirementTitle || (detail.requirementId ?? '-') }}</el-descriptions-item>
           <el-descriptions-item label="来源">{{ caseSourceText(detail.source ?? '') || '-' }}</el-descriptions-item>
           <el-descriptions-item label="标签">{{ detail.tags ?? '-' }}</el-descriptions-item>
           <el-descriptions-item label="创建时间">{{ dateTimeText(detail.createdAt) }}</el-descriptions-item>
@@ -108,10 +111,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Back, VideoPlay } from '@element-plus/icons-vue'
+import { Back, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import AttachmentManager from '@/components/AttachmentManager.vue'
 import { caseApi } from '@/api'
 import type { InterfaceExecution, TestCase, TestDataPreview } from '@/api/types'
@@ -125,6 +128,11 @@ const loading = ref(true)
 const running = ref(false)
 const result = ref<InterfaceExecution | null>(null)
 const resultVisible = ref(false)
+const caseId = computed(() => {
+  const id = Number(route.params.id)
+  return Number.isInteger(id) && id > 0 ? id : 0
+})
+let loadSequence = 0
 
 const interfaceEntries = computed(() =>
   Object.entries(detail.value?.extra ?? {}).map(([key, value]) => ({ key, value })),
@@ -206,13 +214,33 @@ async function runInterface(): Promise<void> {
   }
 }
 
-onMounted(async () => {
-  try {
-    detail.value = await caseApi.get(Number(route.params.id))
-  } finally {
+async function load(): Promise<void> {
+  const sequence = ++loadSequence
+  const id = caseId.value
+  loading.value = true
+  testDataPreview.value = null
+  if (!id) {
+    detail.value = null
     loading.value = false
+    return
   }
+  try {
+    const next = await caseApi.get(id)
+    if (sequence === loadSequence && caseId.value === id) detail.value = next
+  } catch (err) {
+    if (sequence !== loadSequence || caseId.value !== id) return
+    detail.value = null
+    ElMessage.error(err instanceof Error ? err.message : '加载用例失败')
+  } finally {
+    if (sequence === loadSequence) loading.value = false
+  }
+}
+
+watch(caseId, () => {
+  void load()
 })
+
+onMounted(load)
 </script>
 
 <style scoped>

@@ -114,6 +114,8 @@ test('执行前置自检 + 并发执行归因：环境类失败不误判为断�
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('用例定义')
   await expect(dialog).toContainText('登录态')
+  await expect(dialog).toContainText('执行与探索 → 执行环境 → 测试环境')
+  await expect(dialog.getByRole('button', { name: '去导入登录态' })).toBeVisible()
   await page.keyboard.press('Escape')
 
   const batch = data(await api('POST', `/test-runs/${run.id}/interface-run?projectId=${projectId}`, {

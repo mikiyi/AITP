@@ -3,10 +3,10 @@
     <div class="page-header">
       <h2 class="page-title">首页卡片定制</h2>
       <div class="page-header__actions">
-        <el-button :icon="Back" @click="router.push('/settings')">返回设置</el-button>
-        <el-button :icon="RefreshLeft" :disabled="!dirty" @click="resetDefault">恢复默认</el-button>
+        <el-button :icon="Back" @click="router.back()">返回</el-button>
+        <el-button :icon="RefreshLeft" :disabled="!dirty || editingLocked" @click="resetDefault">恢复默认</el-button>
         <el-button :icon="HomeFilled" @click="router.push('/')">查看首页</el-button>
-        <el-button type="primary" :loading="saving" :disabled="!dirty" @click="save">保存布局</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!dirty || editingLocked" @click="save">保存布局</el-button>
       </div>
     </div>
 
@@ -35,14 +35,14 @@
               <el-button
                 link
                 :icon="ArrowUp"
-                :disabled="$index === 0"
+                :disabled="editingLocked || $index === 0"
                 title="上移"
                 @click="move($index, -1)"
               />
               <el-button
                 link
                 :icon="ArrowDown"
-                :disabled="$index === customCards.length - 1"
+                :disabled="editingLocked || $index === customCards.length - 1"
                 title="下移"
                 @click="move($index, 1)"
               />
@@ -67,25 +67,25 @@
 
         <el-table-column label="首页显示" width="120" align="center">
           <template #default="{ row }">
-            <el-switch v-model="row.visible" size="small" inline-prompt active-text="显示" inactive-text="隐藏" />
+            <el-switch v-model="row.visible" :disabled="editingLocked" size="small" inline-prompt active-text="显示" inactive-text="隐藏" />
           </template>
         </el-table-column>
 
         <el-table-column label="快捷调整" width="200" align="center">
           <template #default="{ $index }">
-            <el-button link type="primary" size="small" :disabled="$index === 0" @click="toTop($index)">
+            <el-button link type="primary" size="small" :disabled="editingLocked || $index === 0" @click="toTop($index)">
               置顶
             </el-button>
             <el-button
               link
               type="primary"
               size="small"
-              :disabled="$index === customCards.length - 1"
+              :disabled="editingLocked || $index === customCards.length - 1"
               @click="toBottom($index)"
             >
               置底
             </el-button>
-            <el-button link type="primary" size="small" @click="toggle($index)">
+            <el-button link type="primary" size="small" :disabled="editingLocked" @click="toggle($index)">
               {{ customCards[$index].visible ? '隐藏' : '显示' }}
             </el-button>
           </template>
@@ -143,6 +143,8 @@ const snapshot = ref('')
 
 const visibleCount = computed(() => customCards.value.filter((item) => item.visible).length)
 const dirty = computed(() => fingerprint(customCards.value) !== snapshot.value)
+const editingLocked = computed(() => loading.value || saving.value)
+let loadVersion = 0
 
 function fingerprint(items: HomeCardItem[]): string {
   return items.map((item) => `${item.key}:${item.visible ? 1 : 0}`).join('|')
@@ -153,18 +155,22 @@ function stateOf(items: HomeCardItem[]): HomeCardItem[] {
 }
 
 async function load(params: { default?: boolean } = {}): Promise<void> {
+  const version = ++loadVersion
   loading.value = true
   try {
     const result = await settingsApi.homeCards(params)
+    if (version !== loadVersion) return
     lockedCards.value = stateOf(result.list.filter((item) => item.locked))
     customCards.value = stateOf(result.list.filter((item) => !item.locked))
     if (!params.default) {
       snapshot.value = fingerprint(customCards.value)
     }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载首页卡片布局失败')
+    if (version === loadVersion) {
+      ElMessage.error(err instanceof Error ? err.message : '加载首页卡片布局失败')
+    }
   } finally {
-    loading.value = false
+    if (version === loadVersion) loading.value = false
   }
 }
 
@@ -217,12 +223,14 @@ async function save(): Promise<void> {
   }
 }
 
+let activatedOnce = false
 onMounted(() => {
   void load()
 })
 // keep-alive 回到本页时重新拉一次，避免留下上一次未保存的排序草稿
 onActivated(() => {
-  void load()
+  if (activatedOnce) void load()
+  activatedOnce = true
 })
 </script>
 

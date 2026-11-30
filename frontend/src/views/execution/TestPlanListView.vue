@@ -758,7 +758,11 @@ async function savePlan(): Promise<void> {
 
 async function removePlan(row: TestPlan): Promise<void> {
   try {
-    await ElMessageBox.confirm(`确定删除测试计划「${row.name}」？`, '删除确认', { type: 'warning' })
+    await ElMessageBox.confirm(
+      `确定删除测试计划「${row.name}」？已完成的测试轮次及其执行快照、结果和证据会继续保留，未完成轮次需先处理。`,
+      '删除确认',
+      { type: 'warning' },
+    )
   } catch {
     return
   }

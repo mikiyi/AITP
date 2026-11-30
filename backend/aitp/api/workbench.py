@@ -41,13 +41,13 @@ QUICK_ENTRY_LIMIT = 10
 
 def _all_shortcuts() -> list[dict[str, Any]]:
     items = [
-        {"key": "modules", "label": "模块树", "path": "/settings/modules", "group": "结构"},
+        {"key": "modules", "label": "功能点", "path": "/settings/modules", "group": "结构"},
         {"key": "cases", "label": "测试用例", "path": "/test-cases", "group": "资产"},
         {"key": "bugs", "label": "缺陷", "path": "/bugs", "group": "资产"},
         {"key": "knowledge", "label": "知识库", "path": "/knowledge", "group": "资产"},
         {"key": "reports", "label": "测试报告", "path": "/reports", "group": "资产"},
         {"key": "requirements", "label": "需求", "path": "/requirements", "group": "资产"},
-        {"key": "settings", "label": "系统设置", "path": "/settings", "group": "系统"},
+        {"key": "settings", "label": "操作日志", "path": "/settings", "group": "系统"},
     ]
     for code, spec in CAPABILITIES.items():
         items.append({
@@ -211,6 +211,7 @@ def overview() -> Response:
             "id": row["id"],
             "taskType": row["task_type"],
             "capability": row.get("capability"),
+            "sessionId": row.get("session_id"),
             "sessionTitle": session_titles.get(
                 int(row["session_id"]), ""
             ) if row.get("session_id") else "",

@@ -40,8 +40,8 @@ bp = Blueprint("requirements", __name__)
 
 FILTERS = {"projectId": "project_id", "status": "status", "priority": "priority", "versionId": "version_id",
            "moduleId": "module_id"}
-WRITE_FIELDS = {"title", "content", "source", "version", "status", "priority", "tags", "project_id",
-                "version_id", "module_id"}
+# 引用类列（project_id/version_id/module_id）不进白名单，统一走驼峰 check_ref 校验
+WRITE_FIELDS = {"title", "content", "source", "version", "status", "priority", "tags"}
 
 REQUIREMENT_TABULAR_COLUMNS: tuple[tuple[str, str], ...] = (
     ("reqNo", "需求编号"),
@@ -94,7 +94,10 @@ def list_requirements() -> Response:
     page_num, page_size = page_args()
     repo = RequirementRepository(conn)
     filters = query_filters(FILTERS)
-    page = repo.list(filters, keyword_of() or None, page_num=page_num, page_size=page_size)
+    page = repo.list(
+        filters, keyword_of() or None, page_num=page_num, page_size=page_size,
+        order_by=request.args.get("orderBy"), order=request.args.get("orderDir"),
+    )
     payload = page_payload(page)
     payload["list"] = attach_version_codes(
         conn, [_with_module_path(conn, _to_public(row)) for row in payload["list"]]
@@ -170,6 +173,12 @@ def adopt_requirement_import() -> Response:
     items = data.get("items")
     if not isinstance(items, list):
         raise AppError(ErrorCode.PARAM_ERROR, "参数 items 必须是数组")
+    # 采纳时写入选定版本：批量拆分导入窗口可选版本，落库后需求列表才显示版本号/名称
+    version_id = optional_int(data.get("versionId"), "versionId")
+    if version_id is not None:
+        version_id = check_ref_project(
+            conn, "biz_project_version", version_id, project_id, "项目版本", "versionId"
+        )
     result = requirement_import_service.adopt(
         conn,
         project_id=project_id,
@@ -177,6 +186,7 @@ def adopt_requirement_import() -> Response:
         import_id=optional_int(data.get("importId"), "importId"),
         fingerprint_value=str(data.get("fingerprint") or ""),
         file_name=optional_str(data.get("fileName"), "fileName", 200),
+        version_id=version_id,
     )
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_REQUIREMENT, None,
@@ -283,6 +293,9 @@ def delete_requirement(pk: str) -> Response:
     row = repo.get(target)
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "需求不存在")
+    project_id = scope_arg()
+    if project_id is not None:
+        guard_project_scope(row, project_id, "需求")
     repo.soft_delete(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_REQUIREMENT, target,
@@ -294,8 +307,62 @@ def delete_requirement(pk: str) -> Response:
 def batch_delete_requirements() -> Response:
     """批量删除需求；已删除或不存在的 id 归入 skipped。"""
     conn = db()
-    ids = ids_of(body())
+    data = body()
+    ids = ids_of(data)
     return ok(batch_soft_delete(
-        conn, RequirementRepository(conn), ids, audit_service.RESOURCE_REQUIREMENT
+        conn, RequirementRepository(conn), ids, audit_service.RESOURCE_REQUIREMENT,
+        project_id=optional_int(data.get("projectId"), "projectId"),
     ))
+
+
+@bp.post("/batch-update")
+def batch_update_requirements() -> Response:
+    """批量修改优先级 / 状态 / 版本号（版本名称随版本号联动，无需单独改版本名称）。"""
+    conn = db()
+    data = body()
+    ids = ids_of(data)
+    if not ids:
+        raise AppError(ErrorCode.PARAM_ERROR, "ids 不能为空")
+    status = None
+    if str(data.get("status") or "").strip():
+        status = check_choice(data.get("status"), REQUIREMENT_STATUS, "status", "")
+    priority = None
+    if str(data.get("priority") or "").strip():
+        priority = optional_str(data.get("priority"), "priority", 20)
+    has_version = "versionId" in data
+    if status is None and priority is None and not has_version:
+        raise AppError(ErrorCode.PARAM_ERROR, "请至少选择一个要修改的字段（状态 / 优先级 / 版本）")
+    project_id = optional_int(data.get("projectId"), "projectId")
+    repo = RequirementRepository(conn)
+    updated: list[int] = []
+    skipped: list[int] = []
+    for item in ids:
+        row = repo.get(item)
+        if row is None:
+            skipped.append(item)
+            continue
+        owner = row.get("project_id")
+        if project_id is not None and owner not in (None, "") and int(owner) != int(project_id):
+            skipped.append(item)
+            continue
+        payload: dict[str, Any] = {}
+        if status is not None:
+            payload["status"] = status
+        if priority is not None:
+            payload["priority"] = priority
+        if has_version:
+            payload["version_id"] = check_ref_project(
+                conn, "biz_project_version", data.get("versionId"),
+                int(owner) if owner not in (None, "") else project_id,
+                "项目版本", "versionId",
+            )
+        repo.update(item, payload)
+        updated.append(item)
+    commit(conn)
+    fields = [name for name, value in (("status", status), ("priority", priority)) if value is not None]
+    if has_version:
+        fields.append("version_id")
+    audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_REQUIREMENT, None,
+          f"批量修改 {len(updated)} 条需求", {"fields": fields})
+    return ok({"updated": updated, "count": len(updated), "skipped": skipped})
 

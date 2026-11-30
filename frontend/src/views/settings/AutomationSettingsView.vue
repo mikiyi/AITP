@@ -2,7 +2,7 @@
   <div class="page">
     <div class="page-header">
       <h2 class="page-title">自动化管理设置</h2>
-      <el-button :icon="Back" @click="router.push('/settings')">返回设置</el-button>
+      <el-button :icon="Back" @click="router.back()">返回</el-button>
     </div>
 
     <RouteSubNav :items="EXEC_TABS" />
@@ -10,13 +10,13 @@
     <div class="panel panel-pad settings-block">
       <div class="settings-block__head">
         <h3>Python 解释器</h3>
-        <el-button type="primary" size="small" :loading="saving" @click="save">保存</el-button>
+        <el-button type="primary" size="small" :loading="saving" :disabled="configLoading" @click="save">保存</el-button>
       </div>
       <p class="muted settings-block__hint">
         Web 自动化、App 自动化、接口自动化三类用例都由这个解释器执行。
         留空则使用 AITP 服务自身的解释器。解释器路径由本机管理员指定，仅用于执行你自己编写的用例脚本。
       </p>
-      <el-form label-width="180px">
+      <el-form label-width="180px" :disabled="configLoading">
         <el-form-item label="解释器路径">
           <el-input
             v-model="interpreter"
@@ -88,13 +88,13 @@
     <div class="panel panel-pad settings-block">
       <div class="settings-block__head">
         <h3>App 自动化框架</h3>
-        <el-button type="primary" size="small" :loading="saving" @click="save">保存</el-button>
+        <el-button type="primary" size="small" :loading="saving" :disabled="configLoading" @click="save">保存</el-button>
       </div>
       <p class="muted settings-block__hint">
         App 自动化按平台分两套框架：iOS 与 Android 用 Appium，鸿蒙（HOS）用 Hypium。
         框架的 Python 包要装在上面那个解释器里，命令行工具装在 PATH 上会自动识别，装在别处就填绝对路径。
       </p>
-      <el-form label-width="180px">
+      <el-form label-width="180px" :disabled="configLoading">
         <el-form-item label="Appium Server 地址">
           <el-input v-model="appiumServer" placeholder="默认 http://127.0.0.1:4723" clearable />
         </el-form-item>
@@ -180,7 +180,7 @@
         <li>执行时子进程不使用 shell，附加参数按普通参数传递，不存在命令拼接注入面。</li>
         <li>每次执行都有超时上限，超时按「超时」收口并留下执行记录。</li>
         <li>执行时子进程环境会剥离 AI 密钥变量，脚本拿不到模型凭据。</li>
-        <li>执行记录写入审计日志，可在「设置 → 设置总览」的审计日志里按资源类型追溯。</li>
+        <li>执行记录写入审计日志，可在「数据治理 → 操作日志」按资源类型追溯。</li>
       </ul>
     </div>
   </div>
@@ -216,10 +216,12 @@ const appiumServer = ref('')
 const adbCommand = ref('')
 const hdcCommand = ref('')
 const saving = ref(false)
+const configLoading = ref(false)
 const probing = ref(false)
 const switching = ref('')
 const runtime = ref<AutomationRuntime | null>(null)
 const interpreters = ref<AutomationInterpreters | null>(null)
+let configLoadVersion = 0
 
 /** App 自动化的两套框架：iOS / Android 走 Appium，鸿蒙走 Hypium。 */
 const appFrameworks = computed(() =>
@@ -364,8 +366,11 @@ async function loadRuntime(): Promise<void> {
 }
 
 async function loadConfigs(): Promise<void> {
+  const version = ++configLoadVersion
+  configLoading.value = true
   try {
     const configs = await settingsApi.config()
+    if (version !== configLoadVersion) return
     const find = (key: string): string =>
       configs.find((item) => item.key === key)?.value ?? ''
     interpreter.value = find(CONFIG_INTERPRETER)
@@ -376,7 +381,11 @@ async function loadConfigs(): Promise<void> {
     const raw = Number(find(CONFIG_TIMEOUT))
     timeout.value = Number.isInteger(raw) && raw > 0 ? raw : 300
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载配置失败')
+    if (version === configLoadVersion) {
+      ElMessage.error(err instanceof Error ? err.message : '加载配置失败')
+    }
+  } finally {
+    if (version === configLoadVersion) configLoading.value = false
   }
 }
 
@@ -430,11 +439,14 @@ async function save(): Promise<void> {
   }
 }
 
+let activatedOnce = false
 onMounted(() => {
   void load()
 })
 onActivated(() => {
-  void load()
+  // keep-alive 首次挂载时 onActivated 也会触发，跳过以免重复请求
+  if (activatedOnce) void load()
+  activatedOnce = true
 })
 </script>
 

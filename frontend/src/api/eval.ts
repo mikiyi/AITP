@@ -1,4 +1,4 @@
-/** AI 质量评测 API（V2.8.0 / 设计 §四，34 条路由）。
+/** AI 质量评测 API（V2.8.0，34 条路由）。
  *  与 ci.ts 同口径单独导出，类型就近定义；不污染 index.ts / types.ts。
  */
 import { del, get, getBlob, post, put, type BlobResult, type PagePayload } from './request'
@@ -385,7 +385,6 @@ export interface EvalRunCreatePayload {
 
 export const evalApi = {
   meta: () => get<EvalMeta>('/evals/meta'),
-
   suites: (query: Record<string, unknown> = {}) =>
     get<PagePayload<EvalSuite>>('/evals/suites', query as never),
   suite: (id: number) => get<EvalSuiteDetail>(`/evals/suites/${id}`),

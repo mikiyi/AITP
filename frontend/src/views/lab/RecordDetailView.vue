@@ -7,6 +7,13 @@
       </div>
     </div>
 
+    <el-empty
+      v-if="!loading && !record"
+      description="执行记录不存在，可能已被删除"
+    >
+      <el-button @click="router.push('/lab/records')">回到列表</el-button>
+    </el-empty>
+
     <div v-if="record" class="record-detail">
       <div class="panel panel-pad">
         <el-descriptions :column="2" border>

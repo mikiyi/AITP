@@ -310,19 +310,20 @@ def check_health(client: Any) -> None:
     local = health_of(client)
     check("本地档案无需密钥即算已配置", local.get("aiConfigured") is True, str(local)[:200])
 
-    # 队列积压项要能被真实观测到：投一个不会执行的任务再读健康检查
+    # 队列积压项要能被真实观测到：投一个不会被 worker 认领的「执行中」占位再读健康检查。
+    # 不能投 queued——它会被 worker 立刻认领并因 kind 未注册而秒失败，读到的是 0/0 竞态。
     conn = _open_db(client)
     if conn is not None:
         try:
             conn.execute(
                 "INSERT INTO sys_task (kind, title, status, priority, created_at, updated_at)"
-                " VALUES ('gate', '可观测性-排队占位', 'queued', 5,"
+                " VALUES ('gate', '可观测性-执行中占位', 'running', 5,"
                 " strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
             )
             conn.commit()
             queued = health_of(client)
             queue_after = cast(JsonDict, queued.get("taskQueue") or {})
-            check("排队的任务会计入队列积压", int(queue_after.get("queued") or 0) >= 1,
+            check("执行中的任务会计入队列积压", int(queue_after.get("running") or 0) >= 1,
                   str(queue_after))
         finally:
             conn.close()

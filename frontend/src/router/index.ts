@@ -102,6 +102,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '回归清单', icon: 'Refresh' },
   },
   {
+    path: '/regressions/:id',
+    name: 'regression-detail',
+    component: () => import('@/views/regressions/RegressionDetailView.vue'),
+    meta: { title: '回归清单明细', hidden: true },
+  },
+  {
     path: '/test-plans',
     name: 'test-plans',
     component: () => import('@/views/execution/TestPlanListView.vue'),
@@ -132,6 +138,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '修复建议', icon: 'MagicStick' },
   },
   {
+    path: '/fix-suggestions/:id',
+    name: 'fix-suggestion-detail',
+    component: () => import('@/views/fix-suggestions/FixSuggestionListView.vue'),
+    meta: { title: '修复建议详情', hidden: true },
+  },
+  {
     path: '/bugs',
     name: 'bugs',
     component: () => import('@/views/bugs/BugListView.vue'),
@@ -148,6 +160,12 @@ const routes: RouteRecordRaw[] = [
     name: 'sql-analyses',
     component: () => import('@/views/sql/SqlAnalysisListView.vue'),
     meta: { title: 'SQL 分析', icon: 'DataLine' },
+  },
+  {
+    path: '/sql-analyses/:id',
+    name: 'sql-analysis-detail',
+    component: () => import('@/views/sql/SqlAnalysisListView.vue'),
+    meta: { title: 'SQL 分析详情', hidden: true },
   },
   {
     path: '/knowledge',
@@ -196,6 +214,12 @@ const routes: RouteRecordRaw[] = [
     name: 'evals',
     component: () => import('@/views/eval/EvalView.vue'),
     meta: { title: 'AI 评测', icon: 'Histogram' },
+  },
+  {
+    path: '/evals/runs/:id',
+    name: 'eval-run-detail',
+    component: () => import('@/views/eval/EvalView.vue'),
+    meta: { title: 'AI 评测跑批详情', hidden: true },
   },
   {
     path: '/sql-scripts',
@@ -267,7 +291,7 @@ const routes: RouteRecordRaw[] = [
     path: '/settings/modules',
     name: 'settings-modules',
     component: () => import('@/views/settings/ModuleManageView.vue'),
-    meta: { title: '模块树设置', hidden: true },
+    meta: { title: '功能点', hidden: true },
   },
   {
     path: '/settings/versions',

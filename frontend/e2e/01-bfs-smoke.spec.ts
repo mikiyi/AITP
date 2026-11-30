@@ -32,7 +32,8 @@ test('BFS 全页面一次访问无白屏/报错', async ({ page }) => {
     let ok = true
     let reason = ''
     try {
-      await page.goto(route)
+      // 冷编译时 vite 首次请求每个页面都要现编整条模块图，默认 20s 导航超时在这种机器上是假红
+      await page.goto(route, { timeout: 60_000 })
       await page.locator('.page, .page-header, .el-table, main').first().waitFor({ state: 'visible', timeout: 15_000 })
       const text = (await page.locator('body').innerText()).trim()
       if (text.length < 20) { ok = false; reason = '疑似白屏(正文过短)' }

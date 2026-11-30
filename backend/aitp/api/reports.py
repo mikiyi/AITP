@@ -493,7 +493,10 @@ def list_reports() -> Response:
     page_num, page_size = page_args()
     repo = ReportRepository(conn)
     filters = query_filters(FILTERS)
-    page = repo.list(filters, keyword_of() or None, page_num=page_num, page_size=page_size)
+    page = repo.list(
+        filters, keyword_of() or None, page_num=page_num, page_size=page_size,
+        order_by=request.args.get("orderBy"), order=request.args.get("orderDir"),
+    )
     payload = page_payload(page)
     payload["list"] = attach_version_codes(conn, [_to_public(row) for row in payload["list"]])
     return ok(payload)
@@ -657,6 +660,20 @@ def update_report(pk: str) -> Response:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "报告不存在")
     data = body()
     reject_project_move(data, row.get("project_id"), "报告")
+    project_id = scope_arg()
+    if project_id is not None:
+        guard_project_scope(row, project_id, "报告")
+    # 已发布/已归档的报告正文冻结：只允许状态流转（published→archived）；
+    # 改标题/正文/条目必须先归档后另建草稿，堵住「发布后悄悄改数」
+    if row.get("status") in ("published", "archived") and any(
+        key in data
+        for key in ("title", "summary", "content", "reportType",
+                    "periodStart", "periodEnd", "versionId", "knowledgeRefs")
+    ):
+        raise AppError(
+            ErrorCode.ILLEGAL_OPERATION,
+            f"报告处于「{row['status']}」已冻结，正文/元数据不可修改",
+        )
     payload: dict[str, Any] = {}
     for field, column in (("title", "title"), ("summary", "summary"), ("content", "content"),
                           ("periodStart", "period_start"), ("periodEnd", "period_end")):
@@ -697,6 +714,9 @@ def delete_report(pk: str) -> Response:
     row = repo.get(target)
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "报告不存在")
+    project_id = scope_arg()
+    if project_id is not None:
+        guard_project_scope(row, project_id, "报告")
     repo.soft_delete(target)
     KnowledgeRefRepository(conn).remove_refs_by_target("report", target)
     report_fragment_service.cleanup_report(conn, target)
@@ -721,8 +741,17 @@ def replace_report_items(pk: str) -> Response:
     conn = db()
     repo = ReportRepository(conn)
     target = path_int(pk)
-    if not repo.get(target):
+    report = repo.get(target)
+    if not report:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "报告不存在")
+    project_id = scope_arg()
+    if project_id is not None:
+        guard_project_scope(report, project_id, "报告")
+    if report.get("status") in ("published", "archived"):
+        raise AppError(
+            ErrorCode.ILLEGAL_OPERATION,
+            f"报告处于「{report['status']}」已冻结，条目不可修改",
+        )
     data = body()
     items = data.get("items")
     if not isinstance(items, list):

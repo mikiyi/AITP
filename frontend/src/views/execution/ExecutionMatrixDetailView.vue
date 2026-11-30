@@ -2,7 +2,7 @@
   <div class="page">
     <div class="page-header">
       <h2 class="page-title">
-        <el-button link :icon="Back" @click="router.push({ name: 'execution-matrices' })" />
+        <el-button link :icon="Back" title="返回列表" @click="router.push({ name: 'execution-matrices' })">返回列表</el-button>
         {{ detail?.matrix.name || '执行矩阵' }}
         <el-tag v-if="detail" size="small" effect="plain">{{ detail.matrix.matrixNo }}</el-tag>
       </h2>
@@ -33,8 +33,8 @@
           {{ detail.matrix.mode === 'interface' ? detail.matrix.runName : `${detail.matrix.scriptIds.length} 个脚本` }}
         </el-descriptions-item>
         <el-descriptions-item label="状态">
-          <el-tag size="small" :type="statusTagType(detail.matrix.status)" effect="plain">
-            {{ detail.matrix.statusLabel }}
+          <el-tag size="small" :type="statusTagType(matrixQuality(detail.matrix))" effect="plain">
+            {{ matrixQualityLabel(detail.matrix) }}
           </el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="格子进度">
@@ -58,7 +58,9 @@
         <el-table-column prop="targetLabel" :label="detail.matrix.mode === 'interface' ? '端（应用服务器）' : '浏览器'" min-width="180" show-overflow-tooltip />
         <el-table-column label="状态" width="90">
           <template #default="scope">
-            <el-tag size="small" :type="cellTagType(scope.row.status)" effect="plain">{{ scope.row.statusLabel }}</el-tag>
+            <el-tag size="small" :type="cellTagType(scope.row)" effect="plain">
+              {{ cellQualityLabel(scope.row) }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="结论" width="140">
@@ -155,14 +157,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back, Document, Refresh } from '@element-plus/icons-vue'
 import { executionMatrixApi, reportApi } from '@/api'
 import ProdConfirmDialog from '@/components/ProdConfirmDialog.vue'
 import { dateTimeText } from '@/utils/format'
-import type { MatrixCompare, MatrixDetail } from '@/api/types'
+import type { ExecutionMatrix, MatrixCell, MatrixCompare, MatrixDetail } from '@/api/types'
 
 const route = useRoute()
 const router = useRouter()
@@ -176,18 +178,53 @@ const creatingBugs = ref(false)
 const reporting = ref(false)
 let poller: ReturnType<typeof setInterval> | null = null
 
-function statusTagType(status: string): 'info' | 'warning' | 'success' | 'danger' | 'primary' {
-  if (status === 'done') return 'success'
-  if (status === 'failed') return 'danger'
-  if (status === 'running' || status === 'queued') return 'warning'
-  if (status === 'cancelled') return 'info'
+type MatrixWithQuality = ExecutionMatrix & { quality?: string; qualityLabel?: string }
+type CellWithQuality = MatrixCell & { quality?: string; qualityLabel?: string }
+
+function matrixQuality(matrix: ExecutionMatrix): string {
+  const quality = (matrix as MatrixWithQuality).quality
+  if (quality) return quality
+  if (matrix.status === 'done') return matrix.errorMessage ? 'failed' : 'passed'
+  return matrix.status
+}
+
+function matrixQualityLabel(matrix: ExecutionMatrix): string {
+  const quality = matrix as MatrixWithQuality
+  if (quality.quality === 'failed') return '执行结束·有失败'
+  if (quality.quality === 'passed') return '执行结束·通过'
+  if (quality.quality === 'unknown') return '执行结束·无结论'
+  return quality.qualityLabel || quality.statusLabel
+}
+
+function cellQuality(cell: MatrixCell): string {
+  const quality = cell as CellWithQuality
+  if (quality.quality) return quality.quality
+  if (cell.status === 'failed' || cell.failed > 0) return 'failed'
+  if (cell.status === 'done') return cell.total > 0 && cell.passed === cell.total ? 'passed' : 'unknown'
+  return cell.status
+}
+
+function cellQualityLabel(cell: MatrixCell): string {
+  const quality = cell as CellWithQuality
+  if (quality.quality === 'failed') return '执行结束·有失败'
+  if (quality.quality === 'passed') return '执行结束·通过'
+  if (quality.quality === 'unknown') return '执行结束·无结论'
+  return quality.qualityLabel || quality.statusLabel
+}
+
+function statusTagType(quality: string): 'info' | 'warning' | 'success' | 'danger' | 'primary' {
+  if (quality === 'passed') return 'success'
+  if (quality === 'failed') return 'danger'
+  if (quality === 'running' || quality === 'queued') return 'warning'
+  if (quality === 'cancelled') return 'info'
   return 'primary'
 }
 
-function cellTagType(status: string): 'info' | 'warning' | 'success' | 'danger' {
-  if (status === 'done') return 'success'
-  if (status === 'failed') return 'danger'
-  if (status === 'running') return 'warning'
+function cellTagType(cell: MatrixCell): 'info' | 'warning' | 'success' | 'danger' {
+  const quality = cellQuality(cell)
+  if (quality === 'passed') return 'success'
+  if (quality === 'failed') return 'danger'
+  if (quality === 'running') return 'warning'
   return 'info'
 }
 
@@ -341,11 +378,16 @@ async function generateReport(): Promise<void> {
   }
 }
 
-onMounted(() => {
+// keep-alive：切走停轮询，回来按当前 id 重新拉；params 变化（同组件换 id）也要重载
+onActivated(() => {
   void refreshAll()
 })
-
+onDeactivated(stopPoller)
 onBeforeUnmount(stopPoller)
+watch(matrixId, () => {
+  stopPoller()
+  void refreshAll()
+})
 </script>
 
 <style scoped>

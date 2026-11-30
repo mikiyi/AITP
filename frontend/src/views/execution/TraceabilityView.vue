@@ -113,7 +113,13 @@
             <el-button :icon="Search" :disabled="!gateRunId" :loading="previewing" @click="previewGate">
               预览结论
             </el-button>
-            <el-button type="primary" :icon="CircleCheck" :disabled="!gateResult" :loading="savingGate" @click="saveGate">
+            <el-button
+              type="primary"
+              :icon="CircleCheck"
+              :disabled="!gateResult || gateStale"
+              :loading="savingGate"
+              @click="saveGate"
+            >
               留存准入记录
             </el-button>
           </div>
@@ -144,6 +150,15 @@
               <el-input-number v-model="thresholds.minCoverageRate" :min="0" :max="100" :step="5" size="small" controls-position="right" />
             </div>
           </div>
+
+          <el-alert
+            v-if="gateInvalidated && gateRunId"
+            title="轮次或阈值已变化，旧预览结论已失效，请重新预览后再留存。"
+            type="warning"
+            :closable="false"
+            show-icon
+            class="gate-alert"
+          />
 
           <div v-if="readiness" class="readiness-card">
             <div class="readiness-head">
@@ -306,6 +321,9 @@ const loading = ref(false)
 
 const gateRunId = ref<number | null>(null)
 const gateResult = ref<ReleaseGateResult | null>(null)
+const gateContext = ref('')
+const gateInvalidated = ref(false)
+let gatePreviewSequence = 0
 const previewing = ref(false)
 const savingGate = ref(false)
 const gates = ref<ReleaseGate[]>([])
@@ -318,6 +336,14 @@ const thresholds = reactive({
   maxOpenP1: 3,
   minCoverageRate: 80,
 })
+
+const currentGateContext = computed(() => JSON.stringify({
+  projectId: appStore.currentProjectId,
+  runId: gateRunId.value,
+  versionId: versionId.value,
+  thresholds: { ...thresholds },
+}))
+const gateStale = computed(() => !gateResult.value || gateContext.value !== currentGateContext.value)
 
 const rows = computed(() => matrix.value?.list ?? [])
 const summary = computed(() => matrix.value?.summary ?? {
@@ -461,28 +487,38 @@ async function previewGate(): Promise<void> {
     ElMessage.warning('请先选择轮次')
     return
   }
+  const context = currentGateContext.value
+  const sequence = ++gatePreviewSequence
   previewing.value = true
   try {
-    gateResult.value = await releaseGateApi.preview({
+    const result = await releaseGateApi.preview({
       projectId,
       runId: gateRunId.value,
       versionId: versionId.value ?? undefined,
       thresholds: { ...thresholds },
     })
+    if (sequence !== gatePreviewSequence || context !== currentGateContext.value) return
+    gateResult.value = result
+    gateContext.value = context
+    gateInvalidated.value = false
   } catch (err) {
+    if (sequence !== gatePreviewSequence || context !== currentGateContext.value) return
+    gateResult.value = null
+    gateContext.value = ''
     ElMessage.error(err instanceof Error ? err.message : '计算准入结论失败')
   } finally {
-    previewing.value = false
+    if (sequence === gatePreviewSequence) previewing.value = false
   }
 }
 
 async function saveGate(): Promise<void> {
   const projectId = appStore.currentProjectId
-  if (!projectId || !gateRunId.value) return
+  if (!projectId || !gateRunId.value || !gateResult.value || gateStale.value) return
+  const context = currentGateContext.value
   const run = runs.value.find((item) => item.id === gateRunId.value)
   savingGate.value = true
   try {
-    await releaseGateApi.create({
+    const saved = await releaseGateApi.create({
       projectId,
       runId: gateRunId.value,
       versionId: versionId.value ?? undefined,
@@ -490,6 +526,11 @@ async function saveGate(): Promise<void> {
       thresholds: { ...thresholds },
       createdBy: 'local',
     })
+    if (context === currentGateContext.value) {
+      gateResult.value = saved.result
+      gateContext.value = context
+      gateInvalidated.value = false
+    }
     ElMessage.success('已留存发布准入记录')
     await loadGates()
   } catch (err) {
@@ -527,6 +568,14 @@ function exportMatrix(): void {
     '_blank',
   )
 }
+
+watch(currentGateContext, () => {
+  gatePreviewSequence += 1
+  previewing.value = false
+  gateResult.value = null
+  gateContext.value = ''
+  gateInvalidated.value = Boolean(gateRunId.value)
+})
 
 watch(
   () => appStore.currentProjectId,

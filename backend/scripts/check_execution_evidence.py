@@ -36,7 +36,7 @@ cast(Any, sys.stdout).reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SRC = ROOT / "frontend" / "src"
-REGRESSION_VUE = SRC / "views" / "regressions" / "RegressionListView.vue"
+REGRESSION_VUE = SRC / "views" / "regressions" / "RegressionDetailView.vue"
 #: 后端 coverage 里给界面看的四个比率，字段名漂移时这条要红
 COVERAGE_RATE_KEYS = ("executedRate", "autoShare", "autoRate", "evidenceRate")
 sys.path.insert(0, str(ROOT / "backend"))
@@ -519,24 +519,26 @@ def section_regression(api: Api, conn: sqlite3.Connection, project_id: int, env_
         # 用 \b 而不是子串：改名叫 autoShareX 也必须判红，子串比对会假绿
         missing = [key for key in COVERAGE_RATE_KEYS
                    if not re.search(rf"coverage\s*\?\.\s*{key}\b", view)]
-        check("回归明细页把四个覆盖率都读到（字段名与后端一致）", not missing,
+        check("回归清单页把四个覆盖率都读到（字段名与后端一致）", not missing,
               f"界面未引用 {missing}；后端返回 {sorted(coverage)}")
-        check("明细页的覆盖率用服务端口径而不是前端自算",
+        check("清单页的覆盖率用服务端口径而不是前端自算",
               "coverageRows" in view and re.search(r"detail\.value\?\.coverage\b", view) is not None,
               view[:120])
         # 只算不渲染等于没有界面：模板里必须真的挂上这块
-        check("覆盖率面板渲染在回归明细抽屉里",
-              '<el-descriptions v-if="detail.coverage"' in view
+        anchor = view.find('<el-tab-pane label="执行结论"')
+        check("覆盖率面板渲染在清单页的「执行结论」页签里",
+              anchor > 0
+              and '<el-descriptions v-if="detail.coverage"' in view
               and 'v-for="row in coverageRows"' in view
               and '{{ row.rateText }}' in view,
-              view[view.find('<el-drawer v-model="detailVisible"'):view.find('<el-drawer v-model="detailVisible"') + 400])
+              view[anchor:anchor + 400] if anchor > 0 else "未找到执行结论页签")
         owners = [p.name for p in (SRC / "views").rglob("*.vue")
                   if all(re.search(rf"coverage\s*\?\.\s*{key}\b",
                                    p.read_text(encoding="utf-8", errors="ignore"))
                          for key in COVERAGE_RATE_KEYS)]
-        check("四个覆盖率的消费方只有回归视图", owners == ["RegressionListView.vue"], str(owners))
+        check("四个覆盖率的消费方只有回归清单页", owners == ["RegressionDetailView.vue"], str(owners))
     else:
-        check("回归明细页存在", False, f"未找到 {REGRESSION_VUE}")
+        check("回归清单页存在", False, f"未找到 {REGRESSION_VUE}")
     check("手工条目也留下证据 id",
           any(row.get("evidenceId") for row in detail.get("items") or []),
           str(detail)[:200])

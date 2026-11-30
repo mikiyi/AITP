@@ -277,6 +277,8 @@ def run_scenario(pk: str) -> Response:
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "场景不存在")
     guard_project_scope(row, scope_arg(), "接口场景")
+    if row.get("status") == "disabled":
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "场景已停用，请先启用后再执行")
     data = body()
     env_id = optional_int(data.get("envId"), "envId") or row.get("env_id")
     db_path = Path(current_app.config["AITP_DB_PATH"])

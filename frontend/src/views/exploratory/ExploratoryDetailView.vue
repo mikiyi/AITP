@@ -139,7 +139,26 @@
         <h4 style="margin-top: 16px">证据附件（{{ evidence.attachments?.length || 0 }} 项）</h4>
         <div v-if="evidence.attachments?.length" class="shot-list">
           <div v-for="(att, index) in evidence.attachments" :key="index" class="shot-item">
-            <el-tag size="small" effect="plain">{{ att.fileName || `附件 ${index + 1}` }}</el-tag>
+            <template v-if="isImageAttachment(att)">
+              <el-image
+                class="shot-image"
+                :src="imageUrl(att)"
+                :preview-src-list="imagePreviewUrls"
+                :initial-index="imageAttachments.findIndex((item) => item === att)"
+                fit="contain"
+                preview-teleported
+                hide-index
+              >
+                <template #error>
+                  <div class="shot-error">图片加载失败</div>
+                </template>
+              </el-image>
+              <div class="shot-caption">
+                <span>{{ att.fileName || `截图 ${index + 1}` }}</span>
+                <a :href="imageUrl(att)" :download="att.fileName || 'evidence.png'">下载</a>
+              </div>
+            </template>
+            <el-tag v-else size="small" effect="plain">{{ att.fileName || `附件 ${index + 1}` }}</el-tag>
           </div>
         </div>
 
@@ -171,7 +190,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
@@ -193,23 +212,40 @@ const evidenceVisible = ref(false)
 const evidence = ref<ExecutionEvidence | null>(null)
 const appStore = useAppStore()
 
-/** 四期专项 C：证据里挂的视频 / Trace 附件（截图走原有展示）。 */
-const mediaAttachments = computed<Array<{ kind: string; relativePath: string; fileName: string }>>(
-  () => {
-    const list = (evidence.value?.attachments ?? []) as Array<Record<string, unknown>>
-    return list
-      .filter((item) => item.kind === 'video' || item.kind === 'trace')
-      .map((item) => ({
-        kind: String(item.kind),
-        relativePath: String(item.relativePath || ''),
-        fileName: String(item.fileName || ''),
-      }))
-  },
-)
+interface MediaAttachment {
+  attachmentId?: number
+  fileName: string
+  kind: string
+  mediaType?: string
+  suffix?: string
+  previewUrl?: string
+  relativePath?: string
+}
 
-function mediaUrl(att: { relativePath: string }): string {
-  const projectId = String(appStore.currentProjectId ?? '')
-  return `/api/v1/exploratory/media?path=${encodeURIComponent(att.relativePath)}&projectId=${projectId}`
+/** 证据里的视频 / Trace 继续走受项目归属校验的媒体接口。 */
+const mediaAttachments = computed<MediaAttachment[]>(() =>
+  ((evidence.value?.attachments ?? []) as unknown as MediaAttachment[])
+    .filter((item) => item.kind === 'video' || item.kind === 'trace'),
+)
+const imageAttachments = computed<MediaAttachment[]>(() =>
+  ((evidence.value?.attachments ?? []) as unknown as MediaAttachment[]).filter(isImageAttachment),
+)
+const imagePreviewUrls = computed(() => imageAttachments.value.map(imageUrl))
+
+function isImageAttachment(att: { kind?: string; mediaType?: string; suffix?: string; fileName?: string }): boolean {
+  const suffix = String(att.suffix || att.fileName?.split('.').pop() || '').toLowerCase()
+  return att.kind === 'image' || att.kind === 'screenshot'
+    || String(att.mediaType || '').startsWith('image/')
+    || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(suffix)
+}
+
+function imageUrl(att: MediaAttachment): string {
+  return att.relativePath ? mediaUrl({ relativePath: att.relativePath }) : String(att.previewUrl || '')
+}
+
+function mediaUrl(att: { relativePath?: string }): string {
+  const projectId = String(appStore.currentProjectId ?? evidence.value?.projectId ?? '')
+  return `/api/v1/exploratory/media?path=${encodeURIComponent(att.relativePath || '')}&projectId=${projectId}`
 }
 const registeringBugId = ref<number | null>(null)
 const notFound = ref(false)
@@ -306,12 +342,25 @@ function openTask(): void {
   if (taskId) router.push(`/tasks`)
 }
 
+function stopPoll(): void {
+  if (timer) {
+    clearTimeout(timer)
+    timer = null
+  }
+}
+
 onMounted(() => {
   void loadMeta()
+})
+// keep-alive：进入/切回都按当前 id 重新拉；切走停轮询；同组件换 id 也要重载
+onActivated(() => {
   void load()
 })
-onBeforeUnmount(() => {
-  if (timer) clearTimeout(timer)
+onDeactivated(stopPoll)
+onBeforeUnmount(stopPoll)
+watch(() => router.currentRoute.value.params.id, () => {
+  stopPoll()
+  void load()
 })
 </script>
 
@@ -327,7 +376,38 @@ onBeforeUnmount(() => {
 .shot-list {
   display: flex;
   flex-wrap: wrap;
+  gap: 12px;
+}
+.shot-item {
+  width: 220px;
+}
+.shot-image {
+  display: block;
+  width: 220px;
+  height: 140px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
+}
+.shot-error {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.shot-caption {
+  display: flex;
+  justify-content: space-between;
   gap: 8px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.shot-caption a {
+  color: var(--el-color-primary);
+  flex-shrink: 0;
 }
 .media-item {
   display: flex;

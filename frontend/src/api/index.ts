@@ -107,7 +107,10 @@ import type {
   QueueTask,
   QueueTaskPage,
   Regression,
+  RegressionAdoptResult,
+  RegressionDraft,
   RegressionItem,
+  RegressionScopeDraft,
   ReleaseGate,
   ReleaseGateResult,
   Report,
@@ -215,6 +218,12 @@ function scopedUrl(path: string): string {
   return `${path}${path.includes('?') ? '&' : '?'}projectId=${projectId}`
 }
 
+/** 删除/批量删除补当前项目，让服务端归属校验真正生效；无当前项目则不加，保持兼容。 */
+function projectQuery(): string {
+  const projectId = getRequestProjectId()
+  return projectId ? `?projectId=${projectId}` : ''
+}
+
 /** 同步执行接口/自动化脚本时，按脚本自身超时再留 1 分钟余量。 */
 function runTimeout(body: Record<string, unknown>): number {
   const seconds = Number(body.timeoutSeconds)
@@ -268,19 +277,28 @@ export const regressionApi = {
   create: (body: Record<string, unknown>) => post<Regression>('/regressions', body),
   update: (id: number, body: Record<string, unknown>) =>
     put<Regression>(`/regressions/${id}`, body),
-  remove: (id: number) => del(`/regressions/${id}`),
+  remove: (id: number) => del(`/regressions/${id}${projectQuery()}`),
   generate: (id: number, body: Record<string, unknown> = {}) =>
     postLong<{ id: number; created: number; items: RegressionItem[]; output: string }>(
       `/regressions/${id}/generate`,
       body,
     ),
+  /** 按清单挂的项目版本推导「变更范围」草稿（全程本地，不调模型）。 */
+  suggestScope: (id: number) => post<RegressionScopeDraft>(`/regressions/${id}/suggest-scope`, {}),
+  /** 两段式第一步：只出草稿，不动明细。 */
+  generateDraft: (id: number, body: Record<string, unknown> = {}) =>
+    postLong<RegressionDraft>(`/regressions/${id}/generate-draft`, body),
+  /** 两段式第二步：追加或替换地写进明细。 */
+  adopt: (id: number, body: { items: unknown[]; mode: 'append' | 'replace'; output?: string }) =>
+    post<RegressionAdoptResult>(`/regressions/${id}/items/adopt`, body),
   items: (id: number) => get<{ list: RegressionItem[] }>(`/regressions/${id}/items`),
   addItem: (id: number, body: Record<string, unknown>) =>
     post<RegressionItem>(`/regressions/${id}/items`, body),
   updateItem: (id: number, itemId: number, body: Record<string, unknown>) =>
     put<RegressionItem>(`/regressions/${id}/items/${itemId}`, body),
   removeItem: (id: number, itemId: number) => del(`/regressions/${id}/items/${itemId}`),
-  execute: (id: number, results: Array<{ itemId: number; result: string; remark?: string }>) =>
+  /** 不带 result 即「服务端真跑取结论」，带 result 即手工回写（手工通过需证据）。 */
+  execute: (id: number, results: Array<{ itemId: number; result?: string; remark?: string }>) =>
     post<{
       id: number
       status: string
@@ -450,6 +468,7 @@ export const projectApi = {
   create: (body: Partial<Project>) => post<Project>('/projects', body),
   update: (id: number, body: Partial<Project>) => put<Project>(`/projects/${id}`, body),
   remove: (id: number) => del(`/projects/${id}`),
+  restore: (id: number) => post<Project>(`/projects/${id}/restore`),
 }
 
 /** 项目版本：一个项目下可建多套版本，各测试资产通过 versionId 关联。 */
@@ -470,8 +489,12 @@ export const requirementApi = {
   get: (id: number) => get<Requirement>(`/requirements/${id}`),
   create: (body: Partial<Requirement>) => post<Requirement>('/requirements', body),
   update: (id: number, body: Partial<Requirement>) => put<Requirement>(`/requirements/${id}`, body),
-  remove: (id: number) => del(`/requirements/${id}`),
-  batchRemove: (ids: number[]) => post<BatchDeleteResult>('/requirements/batch-delete', { ids }),
+  remove: (id: number) => del(`/requirements/${id}${projectQuery()}`),
+  batchRemove: (ids: number[]) => post<BatchDeleteResult>('/requirements/batch-delete', { ids, projectId: getRequestProjectId() }),
+  batchUpdate: (ids: number[], body: Record<string, unknown>) =>
+    post<{ updated: number[]; count: number; skipped: number[] }>('/requirements/batch-update', {
+      ids, projectId: getRequestProjectId(), ...body,
+    }),
   /** 四期专项 D：需求文档批量拆分（只回勾选建议，不落需求）。 */
   splitImport: (body: {
     projectId: number
@@ -488,6 +511,7 @@ export const requirementApi = {
     importId?: number
     fingerprint?: string
     fileName?: string
+    versionId?: number
   }) => post<RequirementImportAdopt>('/requirements/import/adopt', body),
   /** 最近导入批次。 */
   imports: (projectId: number, limit = 20) =>
@@ -540,6 +564,10 @@ export const moduleApi = {
   capabilities: (id: number) => get(`/modules/${id}/capabilities`),
   setCapabilities: (id: number, capabilities: unknown[]) =>
     put(`/modules/${id}/capabilities`, { capabilities }),
+  /** 按项目(+版本)需求的建议功能点路径补全功能点树；只追加，不覆盖。 */
+  autoCreateFromRequirements: (projectId: number, versionId?: number | null) =>
+    post<{ created: number; linked: number; skipped: number; total: number }>(
+      '/modules/auto-create', { projectId, versionId }),
 }
 
 /** 测试用例。 */
@@ -549,10 +577,10 @@ export const caseApi = {
   get: (id: number) => get<TestCase>(`/test-cases/${id}`),
   create: (body: Record<string, unknown>) => post<TestCase>('/test-cases', body),
   update: (id: number, body: Record<string, unknown>) => put<TestCase>(`/test-cases/${id}`, body),
-  remove: (id: number) => del(`/test-cases/${id}`),
+  remove: (id: number) => del(`/test-cases/${id}${projectQuery()}`),
   previewTestData: (value: string, projectId?: number | null) =>
     post<TestDataPreview>('/test-cases/preview-test-data', { value, projectId }),
-  batchRemove: (ids: number[]) => post<BatchDeleteResult>('/test-cases/batch-delete', { ids }),
+  batchRemove: (ids: number[]) => post<BatchDeleteResult>('/test-cases/batch-delete', { ids, projectId: getRequestProjectId() }),
   execute: (id: number, body: Record<string, unknown>) => post(`/test-cases/${id}/execute`, body),
   runInterface: (id: number, body: Record<string, unknown> = {}) =>
     postLong<InterfaceExecution>(`/test-cases/${id}/interface-run`, body, runTimeout(body)),
@@ -665,8 +693,8 @@ export const bugApi = {
   get: (id: number) => get<Bug>(`/bugs/${id}`),
   create: (body: Record<string, unknown>) => post<Bug>('/bugs', body),
   update: (id: number, body: Record<string, unknown>) => put<Bug>(`/bugs/${id}`, body),
-  remove: (id: number) => del(`/bugs/${id}`),
-  batchRemove: (ids: number[]) => post<BatchDeleteResult>('/bugs/batch-delete', { ids }),
+  remove: (id: number) => del(`/bugs/${id}${projectQuery()}`),
+  batchRemove: (ids: number[]) => post<BatchDeleteResult>('/bugs/batch-delete', { ids, projectId: getRequestProjectId() }),
   transition: (id: number, body: Record<string, unknown>) => post(`/bugs/${id}/transition`, body),
   logs: (id: number) => get<BugLog[]>(`/bugs/${id}/logs`),
   /** GAP-35 缺陷下钻执行证据：直挂本缺陷的快照 + 来源轮次用例的快照合并成一份清单。 */
@@ -822,7 +850,7 @@ export const reportApi = {
   get: (id: number) => get<Report>(`/reports/${id}`),
   create: (body: Record<string, unknown>) => post<Report>('/reports', body),
   update: (id: number, body: Record<string, unknown>) => put<Report>(`/reports/${id}`, body),
-  remove: (id: number) => del(`/reports/${id}`),
+  remove: (id: number) => del(`/reports/${id}${projectQuery()}`),
   items: (id: number) => get<ReportItem[]>(`/reports/${id}/items`),
   /** GAP-35 失败样本下钻：本报告统计范围内真实失败的轮次用例，每条带证据摘要。 */
   failureSamples: (id: number, runCaseIds: number[] = []) =>
@@ -1415,9 +1443,12 @@ export const insightApi = {
   }) => post<ImpactResult>('/insights/impact', body),
 }
 
-/** 导航未读角标：AI 产出一键添加到资产后累加，进入对应页面后清零。 */
+/** 导航角标：普通未读数进入页面清零，知识库与任务中心为实时状态。 */
 export const badgeApi = {
-  list: () => get<{ items: Record<string, number> }>('/badges'),
+  list: () => get<{
+    items: Record<string, number>
+    overdue?: Record<string, boolean>
+  }>('/badges'),
   clear: (section: string) =>
     post<{ section: string; cleared: number }>(`/badges/${section}/clear`),
   increase: (section: string, count = 1) =>

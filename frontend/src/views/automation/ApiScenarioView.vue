@@ -63,7 +63,17 @@
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button link type="warning" @click="copy(row)">复制</el-button>
-            <el-button link type="success" :loading="runningId === row.id" @click="run(row)">执行</el-button>
+            <el-tooltip :disabled="row.status !== 'disabled'" content="场景已停用，请先启用后再执行" placement="top">
+              <span>
+                <el-button
+                  link
+                  type="success"
+                  :disabled="row.status === 'disabled'"
+                  :loading="runningId === row.id"
+                  @click="run(row)"
+                >执行</el-button>
+              </span>
+            </el-tooltip>
             <el-button link type="danger" @click="remove(row)">删除</el-button>
           </template>
         </el-table-column>
@@ -613,6 +623,10 @@ async function save(): Promise<void> {
 }
 
 async function run(row: ApiScenario): Promise<void> {
+  if (row.status === 'disabled') {
+    ElMessage.warning('场景已停用，请先启用后再执行')
+    return
+  }
   runningId.value = row.id
   runScenarioId.value = row.id
   try {

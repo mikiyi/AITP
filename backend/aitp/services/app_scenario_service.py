@@ -72,7 +72,7 @@ def _run_adb(config: dict[str, Any], args: list[str], text: bool = True) -> tupl
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
-            f"未找到 App 执行命令「{config['adbCommand']}」，请在「场景自动化 · App 执行配置」里指向 adb"
+            f"未找到 App 执行命令「{config['adbCommand']}」，请在「自动化脚本 → 场景自动化 → App 场景 → App 执行配置」里指向 adb"
         ) from exc
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"adb 命令超时（>{config['timeout']}s）：{' '.join(args[:2])}") from exc

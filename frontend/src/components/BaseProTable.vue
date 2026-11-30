@@ -58,12 +58,14 @@
         @row-click="onRowClick"
         @selection-change="onSelectionChange"
         @scroll="onTableScroll"
+        @sort-change="onSortChange"
       >
         <el-table-column
           v-if="selectable"
           type="selection"
           width="46"
           align="center"
+          fixed="left"
           :selectable="rowSelectable"
         />
         <el-table-column
@@ -75,6 +77,7 @@
           :min-width="column.minWidth"
           :align="column.align || 'left'"
           :fixed="column.fixed || false"
+          :sortable="column.sortable ? 'custom' : false"
           show-overflow-tooltip
         >
           <template #default="scope">
@@ -143,6 +146,10 @@ export interface ColumnDef<T = Record<string, any>> {
   fixed?: boolean | 'left' | 'right'
   slot?: string
   formatter?: (row: T) => string
+  /** 允许点表头做服务端排序（对应接口需支持 orderBy）。 */
+  sortable?: boolean
+  /** 排序用的数据库列名；驼峰字段需显式给出 snake_case 列名，缺省用 prop。 */
+  sortProp?: string
 }
 
 export interface SearchField {
@@ -222,6 +229,9 @@ const loading = ref(false)
 /** 取数失败的原因留在组件里，空态才能给出口而不是假报「暂无数据」。 */
 const loadError = ref('')
 const filters = reactive<Record<string, string | number | undefined>>({})
+/** 服务端排序状态：列 → 数据库列名 + 方向，随分页/筛选一起下发。 */
+const sortProp = ref('')
+const sortDir = ref<'asc' | 'desc' | ''>('')
 const hasActiveFilters = computed(() =>
   Object.values(filters).some((value) => value !== '' && value !== undefined && value !== null),
 )
@@ -429,6 +439,9 @@ async function load(): Promise<void> {
       pageSize: pageSize.value,
       ...props.extraQuery,
       ...filters,
+      ...(sortProp.value && sortDir.value
+        ? { orderBy: sortProp.value, orderDir: sortDir.value }
+        : {}),
     })
     // 连续切换筛选/翻页时只认最后一次请求，避免慢请求把新结果覆盖回去
     if (my !== loadSeq) {
@@ -478,6 +491,19 @@ function resetScrollToTop(): void {
 function reload(): void {
   pageNum.value = 1
   void load()
+}
+
+/** 表头排序：映射到数据库列名后回到第一页重新取数（服务端排序）。 */
+function onSortChange(payload: { prop: string; order: 'ascending' | 'descending' | null }): void {
+  const column = props.columns.find((item) => item.prop === payload.prop)
+  if (!payload.order) {
+    sortProp.value = ''
+    sortDir.value = ''
+  } else {
+    sortProp.value = column?.sortProp || payload.prop
+    sortDir.value = payload.order === 'ascending' ? 'asc' : 'desc'
+  }
+  reload()
 }
 
 /*

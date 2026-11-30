@@ -2,7 +2,7 @@
   <div class="page">
     <div class="page-header">
       <h2 class="page-title">数据备份与还原设置</h2>
-      <el-button :icon="Back" @click="router.push('/settings')">返回设置</el-button>
+      <el-button :icon="Back" @click="router.back()">返回</el-button>
     </div>
 
     <div class="panel panel-pad settings-block">
@@ -97,7 +97,7 @@
       </el-descriptions>
       <p class="muted settings-block__hint">
         备份用 SQLite 快照生成单文件，包含项目、需求、用例、缺陷、知识、报告、AI 记录与配置；
-        API Key 存在系统密钥库，不随数据库备份。换机迁移请用下方「整包备份」。
+        API Key 存在系统密钥库，不随数据库备份。换机迁移请用下方「整包备份」，恢复后到「设置 → AI 设置 → 设置 Key」重新配置。
       </p>
     </div>
 

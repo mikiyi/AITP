@@ -80,7 +80,7 @@ class AIRecordRepository(BaseRepository):
         offset = (max(1, int(page_num or 1)) - 1) * limit
         rows = self.conn.execute(
             f"SELECT * FROM {self.table} WHERE {where} ORDER BY {self.default_order}"
-            f" {self.default_order_dir.upper()} LIMIT ? OFFSET ?",
+            f" {self.default_order_dir.upper()}, id {self.default_order_dir.upper()} LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ).fetchall()
         return build_page([dict(row) for row in rows], total, page_num, limit)

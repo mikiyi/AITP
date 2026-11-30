@@ -298,7 +298,8 @@ def test_routes_and_auth() -> None:
         str(rule.rule) for rule in app.url_map.iter_rules()
         if str(rule.rule).startswith("/api/v1/evals")
     )
-    assert len(paths) == 34, f"设计要 34 条 eval 路由，实际 {len(paths)}: {paths}"
+    assert len(paths) == 34, f"AI 评测共 34 条路由，实际 {len(paths)}: {paths}"
+    assert not any(path.startswith("/api/v1/evals/ai-cards") for path in paths), paths
     assert not (set(paths) & set(middleware._AUTH_OPEN_PATHS)), "eval 路由不得进免登录白名单"
     for path in paths:
         assert path.startswith("/api/v1/evals/"), f"eval 路由必须在 /api/v1 前缀下: {path}"

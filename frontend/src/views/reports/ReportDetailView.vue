@@ -26,6 +26,29 @@
       </div>
     </div>
 
+    <el-skeleton v-if="loading" :rows="8" animated />
+
+    <el-alert
+      v-else-if="loadError"
+      class="report-load-error"
+      type="error"
+      show-icon
+      :closable="false"
+      :title="loadError"
+      description="加载失败不代表报告不存在，请检查网络或后端服务后重试。"
+    >
+      <el-button size="small" @click="retryLoad">重试</el-button>
+    </el-alert>
+
+    <DetailNotFound
+      v-else-if="notFound"
+      title="报告不存在或不属于当前项目"
+      message="报告可能已删除，或属于另一个项目。确认当前项目，或切换项目后重试。"
+      @back="router.push('/reports')"
+      @retry="retryLoad"
+    />
+
+    <template v-else>
     <div class="report-toc panel panel-pad">
       <span class="muted">目录</span>
       <el-button link type="primary" @click="scrollTo('report-metrics')">指标概览</el-button>
@@ -245,6 +268,7 @@
     </div>
 
     <EvidenceDrawer v-model="evidenceVisible" :locator="evidenceLocator" title="失败样本执行证据" />
+    </template>
 
     <el-dialog v-model="fragmentInsertVisible" title="插入复用片段" width="820px">
       <el-input
@@ -325,7 +349,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="editVisible" title="编辑报告" width="720px">
+    <el-dialog v-model="editVisible" title="编辑报告" width="720px" :before-close="beforeClose">
       <el-form label-width="90px">
         <el-form-item label="标题">
           <el-input v-model="editForm.title" />
@@ -341,7 +365,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="editVisible = false">取消</el-button>
+        <el-button @click="cancelEdit">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -349,7 +373,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back, Box, Edit, Promotion, Refresh } from '@element-plus/icons-vue'
@@ -358,7 +382,10 @@ import MetricCard from '@/components/MetricCard.vue'
 import EvidenceDrawer from '@/components/EvidenceDrawer.vue'
 import ReportCharts from '@/components/ReportCharts.vue'
 import ReportTrendPanel from '@/components/ReportTrendPanel.vue'
+import DetailNotFound from '@/components/DetailNotFound.vue'
 import { reportApi } from '@/api'
+import { ApiError, ErrorCode } from '@/api/request'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
 import { dateTimeText } from '@/utils/format'
 import type {
   Report,
@@ -371,8 +398,16 @@ import type {
 
 const route = useRoute()
 const router = useRouter()
+const reportId = computed(() => {
+  const id = Number(route.params.id)
+  return Number.isInteger(id) && id > 0 ? id : 0
+})
+let loadSequence = 0
+let statsSequence = 0
 
 const loading = ref(false)
+const loadError = ref('')
+const notFound = ref(false)
 const saving = ref(false)
 const savingItems = ref(false)
 const statsLoading = ref(false)
@@ -494,6 +529,19 @@ function openEvidence(row: ReportFailureSample): void {
 
 const editVisible = ref(false)
 const editForm = reactive({ title: '', periodStart: '', periodEnd: '', content: '' })
+let editBaseline = ''
+const { confirmDiscard } = useDirtyGuard(
+  () => editVisible.value && JSON.stringify(editForm) !== editBaseline,
+)
+
+async function beforeClose(done: (close: boolean) => void): Promise<void> {
+  if (await confirmDiscard()) done(true)
+}
+
+async function cancelEdit(): Promise<void> {
+  if (await confirmDiscard()) editVisible.value = false
+}
+
 const changingStatus = ref(false)
 
 const TYPE_LABELS: Record<string, string> = {
@@ -569,9 +617,24 @@ function scrollTo(id: string): void {
 }
 
 async function load(): Promise<void> {
+  const sequence = ++loadSequence
+  statsSequence += 1
+  const id = reportId.value
   loading.value = true
+  loadError.value = ''
+  notFound.value = false
+  report.value = null
+  items.value = []
+  fragments.value = []
+  samples.value = []
+  stats.value = null
+  if (!id) {
+    loading.value = false
+    return
+  }
   try {
-    const detail = (await reportApi.get(Number(route.params.id))) as Report & { items?: ReportItem[] }
+    const detail = (await reportApi.get(id)) as Report & { items?: ReportItem[] }
+    if (sequence !== loadSequence || reportId.value !== id) return
     report.value = detail
     items.value = detail.items ?? []
     fragments.value = detail.fragments ?? []
@@ -581,10 +644,20 @@ async function load(): Promise<void> {
     }))
     void loadSamples()
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载报告失败')
+    if (sequence !== loadSequence || reportId.value !== id) return
+    report.value = null
+    if (err instanceof ApiError && err.code === ErrorCode.RESOURCE_NOT_FOUND) {
+      notFound.value = true
+    } else {
+      loadError.value = err instanceof Error ? err.message : '加载报告失败'
+    }
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) loading.value = false
   }
+}
+
+async function retryLoad(): Promise<void> {
+  await Promise.all([load(), loadStats()])
 }
 
 async function loadAvailableFragments(): Promise<void> {
@@ -690,13 +763,22 @@ async function saveFragment(): Promise<void> {
 }
 
 async function loadStats(): Promise<void> {
+  const sequence = ++statsSequence
+  const id = reportId.value
+  if (!id) {
+    stats.value = null
+    statsLoading.value = false
+    return
+  }
   statsLoading.value = true
   try {
-    stats.value = await reportApi.stats(Number(route.params.id))
+    const next = await reportApi.stats(id)
+    if (sequence === statsSequence && reportId.value === id) stats.value = next
   } catch (err) {
+    if (sequence !== statsSequence || reportId.value !== id) return
     ElMessage.error(err instanceof Error ? err.message : '加载图表数据失败')
   } finally {
-    statsLoading.value = false
+    if (sequence === statsSequence) statsLoading.value = false
   }
 }
 
@@ -722,6 +804,7 @@ function openEdit(): void {
     periodEnd: report.value.periodEnd ?? '',
     content: report.value.content ?? '',
   })
+  editBaseline = JSON.stringify(editForm)
   editVisible.value = true
 }
 
@@ -816,6 +899,11 @@ async function openExport(format: 'md' | 'html' | 'pdf' | 'print'): Promise<void
   }
 }
 
+watch(() => route.params.id, () => {
+  void load()
+  void loadStats()
+})
+
 onMounted(() => {
   void load()
   void loadStats()
@@ -823,6 +911,10 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.report-load-error {
+  margin-bottom: 16px;
+}
+
 .report-toc {
   display: flex;
   align-items: center;

@@ -86,7 +86,12 @@
       </BaseProTable>
     </div>
 
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑缺陷' : '新建缺陷'" width="680px">
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editing ? '编辑缺陷' : '新建缺陷'"
+      width="680px"
+      :before-close="beforeClose"
+    >
       <el-form :model="form" label-width="90px">
         <el-form-item label="标题" required>
           <el-input v-model="form.title" />
@@ -116,11 +121,8 @@
             <el-option v-for="item in BUG_SEVERITY_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </el-form-item>
-        <!-- 新建时后端强制 status=open（bugs.py create_bug），表单里选了也不生效，只在编辑态显示 -->
-        <el-form-item v-if="editing" label="状态">
-          <el-select v-model="form.status">
-            <el-option v-for="item in bugStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
-          </el-select>
+        <el-form-item v-if="suggestionId" label="来源">
+          <el-input :model-value="`修复建议 #${suggestionId}`" readonly />
         </el-form-item>
         <el-form-item label="缺陷类型">
           <el-select v-model="form.bugType">
@@ -157,7 +159,7 @@
         />
       </div>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="cancelEdit">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -176,7 +178,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import BaseProTable, { type ColumnDef, type SearchField, type TableExpose } from '@/components/BaseProTable.vue'
@@ -188,6 +190,7 @@ import { BUG_SEVERITY_OPTIONS } from '@/constants/enums'
 import { bugApi, moduleApi, projectVersionApi } from '@/api'
 import type { Bug, BugDraft, ModuleOption } from '@/api/types'
 import { useProjectScope } from '@/composables/useProjectScope'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
 import {
   useProjectExtraQuery,
   useProjectModuleOptions,
@@ -196,6 +199,7 @@ import {
 import { useAppStore } from '@/stores/app'
 
 const router = useRouter()
+const route = useRoute()
 
 const knowledgeVisible = ref(false)
 const knowledgePayload = reactive({
@@ -329,11 +333,11 @@ const { moduleOptions, loadModuleOptions } = useProjectModuleOptions()
 const { versionOptions, loadVersionOptions } = useProjectVersionOptions()
 
 const columns: ColumnDef[] = [
-  { prop: 'bugNo', label: '编号', width: 100 },
-  { prop: 'title', label: '标题', minWidth: 220 },
-  { prop: 'severity', label: '严重度', width: 90, slot: 'severity' },
-  { prop: 'status', label: '状态', width: 100, slot: 'status' },
-  { prop: 'assignee', label: '指派', width: 100 },
+  { prop: 'bugNo', label: '编号', width: 100, sortable: true, sortProp: 'bug_no' },
+  { prop: 'title', label: '标题', minWidth: 220, sortable: true, sortProp: 'title' },
+  { prop: 'severity', label: '严重度', width: 90, slot: 'severity', sortable: true, sortProp: 'severity' },
+  { prop: 'status', label: '状态', width: 100, slot: 'status', sortable: true, sortProp: 'status' },
+  { prop: 'assignee', label: '指派', width: 100, sortable: true, sortProp: 'assignee' },
   { prop: 'moduleId', label: '功能点', minWidth: 140, slot: 'moduleId' },
   { prop: 'versionCode', label: '版本号', width: 110 },
   { prop: 'versionName', label: '版本名称', width: 120 },
@@ -410,7 +414,6 @@ const form = reactive({
   versionId: null as number | null,
   severity: 'P2',
   priority: 'P2',
-  status: 'open',
   bugType: 'functional',
   assignee: '',
   version: '',
@@ -419,20 +422,52 @@ const form = reactive({
   actualResult: '',
   expectedResult: '',
   description: '',
+  sourceRef: '',
 })
+
+const suggestionId = ref<number | null>(null)
+let formBaseline = ''
+const { confirmDiscard } = useDirtyGuard(
+  () => dialogVisible.value && JSON.stringify(form) !== formBaseline,
+)
+
+function markFormBaseline(): void {
+  formBaseline = JSON.stringify(form)
+}
+
+async function beforeClose(done: (close: boolean) => void): Promise<void> {
+  if (await confirmDiscard()) done(true)
+}
+
+async function cancelEdit(): Promise<void> {
+  if (await confirmDiscard()) dialogVisible.value = false
+}
+
+function clearSuggestionPrefill(): void {
+  if (route.query.create || route.query.title || route.query.suggestionId) {
+    const query = { ...route.query }
+    delete query.create
+    delete query.title
+    delete query.suggestionId
+    void router.replace({ query })
+  }
+}
 
 function openCreate(): void {
   editing.value = null
   const fq = tableRef.value?.filterQuery() ?? {}
+  const requestedSuggestionId = Number(route.query.suggestionId)
+  suggestionId.value = Number.isInteger(requestedSuggestionId) && requestedSuggestionId > 0
+    ? requestedSuggestionId
+    : null
   Object.assign(form, {
-    title: '',
+    title: suggestionId.value ? String(route.query.title ?? '') : '',
     projectId: appStore.currentProjectId,
     moduleId: null,
     // 列表正按版本筛选时，新建的缺陷直接挂到该版本下，保存后不会从列表里消失。
     versionId: fq.versionId ? Number(fq.versionId) : null,
     severity: 'P2',
     priority: 'P2',
-    status: 'open',
     bugType: 'functional',
     assignee: '',
     version: '',
@@ -441,12 +476,24 @@ function openCreate(): void {
     actualResult: '',
     expectedResult: '',
     description: '',
+    sourceRef: suggestionId.value ? `fix-suggestion:${suggestionId.value}` : '',
   })
+  markFormBaseline()
   dialogVisible.value = true
+  clearSuggestionPrefill()
   void nextTick(() => attachmentRef.value?.reset())
 }
 
+watch(
+  () => [route.query.create, route.query.title, route.query.suggestionId],
+  () => {
+    if (route.query.create === '1') openCreate()
+  },
+  { immediate: true },
+)
+
 async function openEdit(row: Bug): Promise<void> {
+  suggestionId.value = null
   try {
     const detail = await bugApi.get(row.id)
     editing.value = detail
@@ -457,7 +504,6 @@ async function openEdit(row: Bug): Promise<void> {
       versionId: detail.versionId ?? null,
       severity: detail.severity ?? 'P2',
       priority: detail.priority ?? 'P2',
-      status: detail.status ?? 'open',
       bugType: detail.bugType ?? 'functional',
       assignee: detail.assignee ?? '',
       version: detail.version ?? '',
@@ -466,7 +512,9 @@ async function openEdit(row: Bug): Promise<void> {
       actualResult: detail.actualResult ?? '',
       expectedResult: detail.expectedResult ?? '',
       description: detail.description ?? '',
+      sourceRef: detail.sourceRef ?? '',
     })
+    markFormBaseline()
     dialogVisible.value = true
     void nextTick(() => attachmentRef.value?.reset())
   } catch (err) {

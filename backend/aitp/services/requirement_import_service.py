@@ -38,7 +38,7 @@ MAX_DOC_CHARS = 200_000
 Runner = Callable[[sqlite3.Connection, int, str, int | None, int], dict[str, Any]]
 
 _NO_MODEL_MESSAGE = (
-    "无可用 AI 模型，已跳过自动拆分。可先到「设置 → AI 配置」启用模型后重试，"
+    "无可用 AI 模型，已跳过自动拆分。可先到「设置 → AI 设置」点「新增AI档案」启用模型后重试，"
     "也可以手工逐条新建需求。"
 )
 
@@ -202,7 +202,12 @@ def split(
     message = str(result.get("message") or "")
     if generated and batch is not None:
         adopted = int(batch["adopted_count"] or 0)
-        message = f"该文档已导入过（已采纳 {adopted} 条），重复条目在采纳时会自动跳过"
+        # 已拆分过的文档再次点击拆分：按当前页面参数重新计算，这里明确给出本次条数，
+        # 避免把“重新拆分”误读成“没重新拆 / 只提示重复”。
+        message = (
+            f"已按当前参数重新拆出 {len(items)} 条；该文档此前已采纳 {adopted} 条，"
+            "重复条目在采纳时会自动跳过"
+        )
 
     return {
         "generated": generated,
@@ -291,6 +296,7 @@ def adopt(
     import_id: int | None = None,
     fingerprint_value: str = "",
     file_name: str = "",
+    version_id: int | None = None,
 ) -> dict[str, Any]:
     """把勾选的需求批量落库为草稿；重复条目按外部键跳过。"""
     _require_project(conn, project_id)
@@ -328,7 +334,7 @@ def adopt(
             "status": "draft",
             "priority": str(raw.get("priority") or "P2")[:20],
             "tags": str(raw.get("modulePath") or "").strip()[:500],
-            "version_id": None,
+            "version_id": version_id,
             "module_id": _resolve_module(conn, project_id, str(raw.get("modulePath") or "")),
             "external_platform": IMPORT_PLATFORM,
             "external_id": external_id,

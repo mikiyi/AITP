@@ -1,4 +1,4 @@
-"""评测 API：/api/v1/evals（设计 §四：32 个接口条目 / 34 条路由）。
+"""评测 API：/api/v1/evals（34 条路由）。
 
 P1：评测集/用例 CRUD 与导入、配置、跑批（幂等/续跑/取消/人评）、门禁求值、导出、
 字典；P2：复制评测集、badcase 回流、质量指标、消融对比、趋势、判定器校准、门禁管理。
@@ -6,8 +6,11 @@ P1：评测集/用例 CRUD 与导入、配置、跑批（幂等/续跑/取消/�
 
 from __future__ import annotations
 
+from typing import Any
+
 from flask import Blueprint, Response, request
 
+from ..common.validators import optional_int
 from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..repositories.eval_case_repo import EvalCaseRepository, case_detail, case_summary
@@ -23,14 +26,42 @@ from .helpers import (
     body,
     db,
     download_response,
+    guard_project_scope,
     keyword_of,
     page_args,
     page_payload,
     path_int,
     query_filters,
+    scope_arg,
 )
 
 bp = Blueprint("evals", __name__)
+
+
+def _eval_scope_pid() -> int | None:
+    """优先取 query 的 projectId，其次取请求体；都没有则不做跨项目校验（向后兼容）。"""
+    pid = scope_arg()
+    if pid is not None:
+        return pid
+    return optional_int(body().get("projectId"), "projectId")
+
+
+def _suite_owner(conn: Any, pk: int) -> Any:
+    return conn.execute(
+        "SELECT project_id FROM biz_eval_suite WHERE id = ? AND is_deleted = 0", (int(pk),)
+    ).fetchone()
+
+
+def _case_owner(conn: Any, pk: int) -> Any:
+    return conn.execute(
+        "SELECT project_id FROM biz_eval_case WHERE id = ? AND is_deleted = 0", (int(pk),)
+    ).fetchone()
+
+
+def _guard_eval(owner_row: Any, project_id: int | None, label: str) -> None:
+    if owner_row is None or project_id is None:
+        return
+    guard_project_scope({"project_id": owner_row["project_id"]}, project_id, label)
 
 SUITE_FILTERS = {
     "projectId": "project_id",
@@ -110,6 +141,7 @@ def get_suite(pk: int) -> Response:
 @bp.put("/suites/<int:pk>")
 def update_suite(pk: int) -> Response:
     conn = db()
+    _guard_eval(_suite_owner(conn, pk), _eval_scope_pid(), "评测集")
     detail = eval_service.update_suite(conn, pk, body())
     audit(conn, "eval.suite.update", "eval_suite", pk, resource_label=str(detail.get("name") or ""))
     return ok(suite_summary(detail) | {"caseCount": detail["caseCount"]})
@@ -118,6 +150,7 @@ def update_suite(pk: int) -> Response:
 @bp.delete("/suites/<int:pk>")
 def delete_suite(pk: int) -> Response:
     conn = db()
+    _guard_eval(_suite_owner(conn, pk), _eval_scope_pid(), "评测集")
     result = eval_service.delete_suite(conn, pk)
     audit(conn, "eval.suite.delete", "eval_suite", pk)
     return ok(result)
@@ -126,6 +159,7 @@ def delete_suite(pk: int) -> Response:
 @bp.post("/suites/<int:pk>/duplicate")
 def duplicate_suite(pk: int) -> Response:
     conn = db()
+    _guard_eval(_suite_owner(conn, pk), _eval_scope_pid(), "评测集")
     result = eval_service.duplicate_suite(conn, pk, body())
     audit(conn, "eval.suite.duplicate", "eval_suite", int(result["id"]), detail={"sourceSuiteId": pk})
     return ok(result)
@@ -167,6 +201,7 @@ def create_case(pk: int) -> Response:
 @bp.put("/cases/<int:pk>")
 def update_case(pk: int) -> Response:
     conn = db()
+    _guard_eval(_case_owner(conn, pk), _eval_scope_pid(), "评测用例")
     result = eval_service.update_case(conn, pk, body())
     audit(conn, "eval.case.update", "eval_case", pk, resource_label=str(result.get("caseNo") or ""))
     return ok(result)
@@ -175,6 +210,7 @@ def update_case(pk: int) -> Response:
 @bp.delete("/cases/<int:pk>")
 def delete_case(pk: int) -> Response:
     conn = db()
+    _guard_eval(_case_owner(conn, pk), _eval_scope_pid(), "评测用例")
     result = eval_service.delete_case(conn, pk)
     audit(conn, "eval.case.delete", "eval_case", pk)
     return ok(result)

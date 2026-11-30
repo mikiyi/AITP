@@ -24,7 +24,12 @@
               <el-icon><component :is="node.icon" /></el-icon>
               <template #title>
                 {{ node.title }}
-                <span v-if="badgeStore.countOf(node.path)" class="menu-badge">
+                <span
+                  v-if="badgeStore.countOf(node.path)"
+                  class="menu-badge"
+                  :class="badgeClass(node.path)"
+                  :data-badge-section="SECTION_BY_PATH[node.path]"
+                >
                   {{ badgeStore.countOf(node.path) }}
                 </span>
               </template>
@@ -33,11 +38,26 @@
               <template #title>
                 <el-icon><component :is="node.icon" /></el-icon>
                 <span :class="{ 'is-active-group': isGroupActive(node, activePath) }">{{ node.title }}</span>
+                <span
+                  v-if="appStore.sidebarCollapsed && groupBadgeCount(node)"
+                  class="menu-badge menu-badge--group"
+                  :class="badgeClass(groupBadgePath(node))"
+                  data-badge-section="todos"
+                  :aria-label="`${groupBadgeCount(node)} 条未完成任务`"
+                >
+                  {{ groupBadgeCount(node) }}
+                </span>
               </template>
               <el-menu-item v-for="child in node.children" :key="child.path" :index="child.path">
                 <el-icon><component :is="child.icon" /></el-icon>
                 <span class="menu-item-text">{{ child.title }}</span>
-                <span v-if="badgeStore.countOf(child.path)" class="menu-badge">
+                <span
+                  v-if="badgeStore.countOf(child.path)"
+                  class="menu-badge"
+                  :class="badgeClass(child.path)"
+                  :data-badge-section="SECTION_BY_PATH[child.path]"
+                  :aria-label="child.path === '/todos' ? `${badgeStore.countOf(child.path)} 条未完成任务` : undefined"
+                >
                   {{ badgeStore.countOf(child.path) }}
                 </span>
               </el-menu-item>
@@ -80,17 +100,17 @@
                   <BrandName size="small" :gradient="appStore.sidebarCollapsed" />
                 </RouterLink>
               </span>
-              <span class="el-breadcrumb__separator" role="presentation">/</span>
+              <span class="el-breadcrumb__separator" role="presentation">-&gt;</span>
             </span>
             <span v-if="groupTitle" class="el-breadcrumb__item">
               <span class="el-breadcrumb__inner">
                 <RouterLink :to="groupPath">{{ groupTitle }}</RouterLink>
               </span>
-              <span class="el-breadcrumb__separator" role="presentation">/</span>
+              <span class="el-breadcrumb__separator" role="presentation">-&gt;</span>
             </span>
             <span v-if="pageTitle" class="el-breadcrumb__item" aria-current="page">
               <span class="el-breadcrumb__inner">{{ pageTitle }}</span>
-              <span class="el-breadcrumb__separator" role="presentation">/</span>
+              <span class="el-breadcrumb__separator" role="presentation">-&gt;</span>
             </span>
           </nav>
         </div>
@@ -169,8 +189,15 @@ import OnboardingTour from '@/components/OnboardingTour.vue'
 import BrandName from '@/components/BrandName.vue'
 import { useAppStore } from '@/stores/app'
 import { useThemeStore, type ThemeKey } from '@/stores/theme'
-import { useBadgeStore } from '@/stores/badges'
-import { MENU_NODES, isGroupActive, groupKeyOf, isMenuGroupKey, matchMenu } from '@/router/menu'
+import { useBadgeStore, SECTION_BY_PATH } from '@/stores/badges'
+import {
+  MENU_NODES,
+  isGroupActive,
+  groupKeyOf,
+  isMenuGroupKey,
+  matchMenu,
+  type MenuGroupNode,
+} from '@/router/menu'
 
 const route = useRoute()
 const appStore = useAppStore()
@@ -250,6 +277,25 @@ function updateVisibleSize(): void {
 }
 
 const menuNodes = MENU_NODES
+
+function groupBadgePath(node: MenuGroupNode): string {
+  return node.key === 'task' ? '/todos' : ''
+}
+
+function groupBadgeCount(node: MenuGroupNode): number {
+  const path = groupBadgePath(node)
+  return path ? badgeStore.countOf(path) : 0
+}
+
+function badgeClass(path: string): Record<string, boolean> {
+  if (!badgeStore.countOf(path)) return {}
+  if (SECTION_BY_PATH[path] === 'todos') {
+    return badgeStore.isOverdue(path)
+      ? { 'menu-badge--overdue': true }
+      : { 'menu-badge--active': true }
+  }
+  return {}
+}
 
 // 进入资产页面即视为已查看，清掉该分区未读角标
 watch(
@@ -728,6 +774,14 @@ function setupPopperObserver(): void {
   popperObserver.observe(document.body, { childList: true })
 }
 
+// 切换当前项目后立即刷新角标（todos 角标按当前项目 + 顶层口径，随项目变）
+watch(
+  () => appStore.currentProjectId,
+  () => {
+    void badgeStore.load()
+  },
+)
+
 onMounted(async () => {
   void appStore.ensureProjects()
   void badgeStore.load()
@@ -739,6 +793,7 @@ onMounted(async () => {
   timer = window.setInterval(() => {
     void ping()
     void loadAiStatus()
+    void badgeStore.load()
     // 窗口被拖动时不会触发 resize，定期复查一次可见范围
     updateVisibleSize()
   }, 15000)
@@ -887,6 +942,10 @@ onUnmounted(() => {
   --el-menu-level-padding: 28px;
 }
 
+.aitp-menu :deep(.el-sub-menu__title) {
+  position: relative;
+}
+
 /* 滚动条做得明显一点，菜单长的时候一眼能看出可以往下滚 */
 .aitp-menu::-webkit-scrollbar {
   width: 8px;
@@ -1006,7 +1065,7 @@ onUnmounted(() => {
   font-size: 13px;
 }
 
-/* 未读角标：红底白字，数字超过 99 显示 99+ */
+/* 导航角标：与知识库同尺寸，任务中心按实时状态使用深红或深蓝。 */
 .menu-badge {
   display: inline-flex;
   align-items: center;
@@ -1021,6 +1080,32 @@ onUnmounted(() => {
   color: #fff;
   background: var(--el-color-danger);
   border-radius: 9px;
+}
+
+.menu-badge--overdue {
+  background: #b42318;
+}
+
+.menu-badge--active {
+  background: #175cd3;
+}
+
+.menu-badge--group {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  margin: 0;
+  transform: translateY(-50%);
+  pointer-events: none;
+  box-shadow: 0 0 0 2px var(--aitp-panel);
+}
+
+:deep(.aitp-aside .el-menu--collapse > .el-sub-menu > .el-sub-menu__title > .menu-badge--group) {
+  display: inline-flex;
+  visibility: visible;
+  width: auto;
+  height: 18px;
+  overflow: visible;
 }
 
 /* 皮肤切换：方形调色板图标，右下角小圆点显示当前皮肤主色 */

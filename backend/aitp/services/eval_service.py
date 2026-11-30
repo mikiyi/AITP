@@ -1,7 +1,7 @@
 """Eval 服务：评测集/用例、配置/判定器/门禁、跑批、指标、对比、导出与字典。
 
 设计对照（docs/AITP_Eval子包设计.md）：
-  §四 32 个接口条目 / 34 条路由由 api/evals.py 暴露，本模块承载业务语义；
+  §四 32 个接口条目 / 34 条路由由 api/evals.py 暴露；
   §五 18 指标与 Wilson 区间在 eval/metrics.py，门禁在 eval/gate.py；
   §六 判定链与校准在 eval_runner.py / eval_calibration.py；
   §八 防污染：holdout 评测集禁止导出（160107）；
@@ -874,7 +874,7 @@ def _run_key(
 
 
 def _config_snapshot(row: dict[str, Any]) -> dict[str, Any]:
-    return {
+    snapshot = {
         "configId": int(row["id"]),
         "name": row["name"],
         "provider": row["provider"],
@@ -888,6 +888,7 @@ def _config_snapshot(row: dict[str, Any]) -> dict[str, Any]:
         "retrieval": loads(row.get("retrieval_json"), {}) or {},
         "tools": loads(row.get("tools_json"), []) or [],
     }
+    return snapshot
 
 
 def _judge_snapshot(row: dict[str, Any]) -> dict[str, Any]:
@@ -925,6 +926,7 @@ def create_run(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, A
         if int(stored["project_id"]) != int(suite["project_id"]):
             raise AppError(ErrorCode.ILLEGAL_OPERATION, "评测配置不属于该评测集所在项目")
         config = {**_config_snapshot(stored), **config}
+    config = {key: value for key, value in config.items() if not str(key).startswith("aiEval")}
     if judge_id not in (None, ""):
         stored_judge = _judge_or_404(conn, _int(judge_id, "judgeId"))
         if int(stored_judge["project_id"]) != int(suite["project_id"]):

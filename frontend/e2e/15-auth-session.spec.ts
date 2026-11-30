@@ -4,6 +4,7 @@
  */
 import { expect, test } from '@playwright/test'
 import { api, assertHealthy, data, getSeed, open } from './helpers'
+import { E2E_BACKEND_URL } from './isolation'
 
 const HOUR = 3600
 
@@ -21,7 +22,7 @@ function storageState(expiresIn: number, withExpiredJwt = false): Record<string,
       expires: now + expiresIn, httpOnly: true, secure: false, sameSite: 'Lax',
     }],
     origins: [{
-      origin: 'http://127.0.0.1:8762',
+      origin: E2E_BACKEND_URL,
       localStorage: [{
         name: 'token',
         value: jwt(withExpiredJwt ? now - 60 : now + HOUR),

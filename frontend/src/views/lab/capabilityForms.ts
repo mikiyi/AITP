@@ -287,6 +287,24 @@ export function primaryFieldOf(capability: string): string {
   return textarea ? textarea.name : (fields[0]?.name ?? '')
 }
 
+export function buildPreflightVariables(
+  capabilities: string[],
+  text: string,
+  projectName = '',
+): Record<string, string> {
+  const variables: Record<string, string> = {}
+  const value = text.trim()
+  const project = projectName.trim()
+  if (project) variables.projectName = project
+  if (value) {
+    capabilities.forEach((capability) => {
+      const field = primaryFieldOf(capability)
+      if (field) variables[field] = value
+    })
+  }
+  return variables
+}
+
 /** 当前取值下需要展示的字段：带 dependsOn 的字段按依赖字段的取值决定是否出现。 */
 export function visibleFields(
   capability: string,

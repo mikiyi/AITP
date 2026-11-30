@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any, Iterator
 
 from flask import Blueprint, Response, request
@@ -63,10 +64,11 @@ FILTERS = {
     "source": "source",
     "versionId": "version_id",
 }
+# 只保留「纯标量」可写列；项目/需求/功能点/版本等带归属语义的引用一律走
+# 驼峰 + check_ref 显式校验，避免 snake_case 直塞进 payload 绕过归属校验。
 WRITE_FIELDS = {
-    "project_id", "requirement_id", "module_id", "title", "case_type", "priority",
-    "status", "preconditions", "expected_result", "actual_result", "tags", "source", "creator",
-    "version_id",
+    "title", "case_type", "priority",
+    "preconditions", "expected_result", "actual_result", "tags", "source", "creator",
 }
 
 
@@ -207,7 +209,11 @@ def list_cases() -> Response:
     repo = TestCaseRepository(conn)
     filters = query_filters(FILTERS)
     _expand_module_scope(filters)
-    page = repo.list_detail(filters, keyword_of() or None, page_num=page_num, page_size=page_size)
+    page = repo.list_detail(
+        filters, keyword_of() or None, page_num=page_num, page_size=page_size,
+        order_by=request.args.get("orderBy"),
+        order=request.args.get("orderDir") or "desc",
+    )
     payload = page_payload(page)
     payload["list"] = attach_version_codes(conn, [_to_public(row) for row in payload["list"]])
     return ok(payload)
@@ -778,6 +784,25 @@ def list_import_batches() -> Response:
     return ok({"items": case_import_service.list_batches(conn, project_id=project_id, limit=limit)})
 
 
+def _with_ref_names(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+    """详情把项目/功能点/需求补成可读名称，避免页面只显示裸数字 ID。"""
+    pid = payload.get("projectId")
+    if pid:
+        r = conn.execute("SELECT name FROM biz_project WHERE id = ?", (int(pid),)).fetchone()
+        payload["projectName"] = r["name"] if r else None
+    mid = payload.get("moduleId")
+    if mid:
+        from ..repositories.module_repo import ModuleRepository
+        payload["modulePath"] = ModuleRepository(conn).path_text(int(mid))
+    rid = payload.get("requirementId")
+    if rid:
+        r = conn.execute(
+            "SELECT title FROM biz_requirement WHERE id = ? AND is_deleted = 0", (int(rid),)
+        ).fetchone()
+        payload["requirementTitle"] = r["title"] if r else None
+    return payload
+
+
 @bp.get("/<pk>")
 def get_case(pk: str) -> Response:
     conn = db()
@@ -785,7 +810,7 @@ def get_case(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "测试用例不存在")
     guard_project_scope(row, scope_arg(), "测试用例")
-    return ok(_to_public(row))
+    return ok(_with_ref_names(conn, _to_public(row)))
 
 
 @bp.post("")
@@ -838,6 +863,11 @@ def update_case(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "测试用例不存在")
     data = body()
+    if "status" in data:
+        raise AppError(
+            ErrorCode.PARAM_ERROR,
+            "执行状态不能通过用例编辑修改，请通过测试轮次记录执行结果",
+        )
     payload = {k: v for k, v in data.items() if k in WRITE_FIELDS}
     reject_project_move(data, row.get("project_id"), "用例")
     payload.pop("project_id", None)
@@ -861,8 +891,6 @@ def update_case(pk: str) -> Response:
         payload["case_type"] = check_choice(payload["case_type"], CASE_TYPE, "case_type", row["case_type"])
     if "priority" in payload:
         payload["priority"] = check_choice(payload["priority"], CASE_PRIORITY, "priority", row["priority"])
-    if "status" in payload:
-        payload["status"] = check_choice(payload["status"], CASE_STATUS, "status", row["status"])
     if "steps" in data:
         payload["steps_json"] = dumps(data.get("steps") or [])
     if "extra" in data:
@@ -883,6 +911,10 @@ def delete_case(pk: str) -> Response:
     row = repo.get(target)
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "测试用例不存在")
+    # 带了 projectId 就必须同项目才能删，堵住「切错项目误删」；不带保持兼容
+    project_id = scope_arg()
+    if project_id is not None:
+        guard_project_scope(row, project_id, "用例")
     repo.soft_delete(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_TEST_CASE, target,
@@ -894,8 +926,12 @@ def delete_case(pk: str) -> Response:
 def batch_delete_cases() -> Response:
     """批量删除用例；已删除或不存在的 id 归入 skipped。"""
     conn = db()
-    ids = ids_of(body())
-    return ok(batch_soft_delete(conn, TestCaseRepository(conn), ids, audit_service.RESOURCE_TEST_CASE))
+    data = body()
+    ids = ids_of(data)
+    return ok(batch_soft_delete(
+        conn, TestCaseRepository(conn), ids, audit_service.RESOURCE_TEST_CASE,
+        project_id=optional_int(data.get("projectId"), "projectId"),
+    ))
 
 
 @bp.post("/adopt")

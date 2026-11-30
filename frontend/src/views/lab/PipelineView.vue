@@ -101,6 +101,16 @@
             </el-button>
           </h3>
 
+          <el-alert
+            v-if="preflightText"
+            class="pipeline-task-brief"
+            type="info"
+            :closable="false"
+            show-icon
+            title="本次任务"
+            :description="preflightText"
+          />
+
           <div v-if="preflight || steps.length" class="preflight-box">
             <div class="preflight-box__head">
               <span>预检结论</span>
@@ -201,6 +211,18 @@
           <el-tag v-if="result" size="small" effect="plain">{{ statusText(result.status) }}</el-tag>
         </h3>
 
+        <el-alert
+          v-if="runError"
+          type="error"
+          show-icon
+          :closable="false"
+          class="pipeline-run-error"
+          :title="`本次执行失败：${runError}`"
+          description="上次执行轨迹已清空，下方不会混入历史结果。修正参数后可点击重试。"
+        >
+          <el-button type="primary" size="small" :disabled="running" @click="run">重试本次执行</el-button>
+        </el-alert>
+
         <el-table v-if="result" :data="result.steps" border size="small">
           <el-table-column prop="order" label="#" width="52" align="center" />
           <el-table-column prop="stepName" label="步骤" min-width="150" />
@@ -225,6 +247,20 @@
               <span class="muted">{{ scope.row.errorMessage || scope.row.summary || '-' }}</span>
             </template>
           </el-table-column>
+          <el-table-column label="下一步" width="120" fixed="right">
+            <template #default="scope">
+              <el-button
+                v-if="scope.row.recordId && scope.row.status === 'success'"
+                link
+                type="primary"
+                :icon="View"
+                @click="openStepResult(scope.row)"
+              >
+                处理产出
+              </el-button>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
         </el-table>
         <el-empty v-else description="尚未执行" :image-size="80" />
 
@@ -241,6 +277,15 @@
             :closable="false"
             :title="result.errorMessage"
           />
+          <el-button
+            v-if="moduleSettingsModuleId"
+            class="pipeline-module-settings"
+            type="primary"
+            :icon="Setting"
+            @click="openModuleSettings"
+          >
+            马上去模块管理做设置
+          </el-button>
         </div>
       </div>
     </div>
@@ -309,6 +354,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Bottom,
@@ -321,13 +367,15 @@ import {
   Plus,
   Promotion,
   RefreshLeft,
+  Setting,
   Top,
+  View,
 } from '@element-plus/icons-vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { labApi, workbenchApi } from '@/api'
 import { percentText } from '@/utils/format'
 import { textareaHint } from '@/utils/inputHints'
-import { variableLabel } from './capabilityForms'
+import { buildPreflightVariables, CAPABILITY_FORMS, variableLabel } from './capabilityForms'
 import { useAiGuardStore } from '@/stores/aiGuard'
 import type { PipelineResult, PreflightResult, WorkbenchEntry } from '@/api/types'
 import { usePromptTemplates } from '@/composables/usePromptTemplates'
@@ -343,12 +391,15 @@ interface StepForm {
 }
 
 const labStore = useLabStore()
+const route = useRoute()
+const router = useRouter()
 const aiGuard = useAiGuardStore()
 const appStore = useAppStore()
 const { variablesOf, loadMany } = usePromptTemplates()
 
 const steps = ref<StepForm[]>([])
 const result = ref<PipelineResult | null>(null)
+const runError = ref('')
 const running = ref(false)
 const stopping = ref(false)
 const continueOnError = ref(false)
@@ -372,6 +423,15 @@ const filteredEntries = computed(() => {
   })
 })
 const entriesLoading = ref(false)
+const moduleSettingsModuleId = computed(() => {
+  const failedStep = result.value?.steps.find((step) => step.status === 'failed')
+  const message = failedStep?.errorMessage || result.value?.errorMessage || ''
+  if (!/功能点.*(?:未启用|已停用).*能力/.test(message)) return null
+  const stepModuleId = failedStep ? steps.value[failedStep.order - 1]?.moduleId : null
+  const queryModuleId = Number(route.query.moduleId ?? 0)
+  const moduleId = stepModuleId || (queryModuleId > 0 ? queryModuleId : labStore.currentModuleId)
+  return moduleId || null
+})
 const loadedEntry = ref<WorkbenchEntry | null>(null)
 const saveVisible = ref(false)
 const savingEntry = ref(false)
@@ -473,6 +533,7 @@ async function onCapabilityChange(step: StepForm): Promise<void> {
 function resetSteps(): void {
   steps.value = []
   result.value = null
+  runError.value = ''
   preflight.value = null
   loadedEntry.value = null
 }
@@ -574,6 +635,7 @@ async function loadEntry(entry: WorkbenchEntry): Promise<void> {
     return
   }
   result.value = null
+  runError.value = ''
   preflight.value = null
   steps.value = (entry.workflow ?? []).map((item) => ({
     key: `step-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -587,11 +649,12 @@ async function loadEntry(entry: WorkbenchEntry): Promise<void> {
   await Promise.all(steps.value.map((step) => refreshVars(step.capability)))
   steps.value.forEach(ensureVariables)
   loadedEntry.value = entry
-  ElMessage.success(`已载入「${entry.name}」，可直接执行`)
+  ElMessage.success(`已载入「${entry.name}」，请先执行前预检`)
 }
 
 async function copyEntry(entry: WorkbenchEntry): Promise<void> {
   result.value = null
+  runError.value = ''
   preflight.value = null
   steps.value = (entry.workflow ?? []).map((item) => ({
     key: `step-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -655,18 +718,35 @@ async function confirmPreflight(): Promise<void> {
   }
   preflighting.value = true
   try {
+    const moduleQuery = Number(route.query.moduleId ?? 0)
     const data = await labApi.preflight({
       text,
+      moduleId: moduleQuery > 0 ? moduleQuery : null,
       projectId: appStore.currentProjectId ?? undefined,
       topK: 3,
     })
     preflight.value = data
     preflightVisible.value = false
+    // AI 实验室「执行前预检」里取消勾选的步骤不再进入本次执行
+    const wanted = String(route.query.capabilities ?? '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean)
+    if (wanted.length) {
+      const keep = new Set(wanted)
+      data.tasks = data.tasks.filter((task) => keep.has(task.capability))
+      data.order = data.order.filter((code) => keep.has(code))
+      if (!data.tasks.length) {
+        ElMessage.warning('所选步骤不在当前计划中，请回到能力总览重新勾选')
+        return
+      }
+    }
     if (!data.tasks.length) {
       ElMessage.warning('没有匹配到候选能力')
       return
     }
     steps.value = []
+    const projectName = appStore.currentProject?.name ?? ''
     for (const task of data.tasks) {
       addStep(task.capability)
     }
@@ -674,13 +754,35 @@ async function confirmPreflight(): Promise<void> {
     steps.value.forEach((step) => {
       const task = data.tasks.find((item) => item.capability === step.capability)
       step.name = task?.label ?? step.name
+      step.moduleId = moduleQuery > 0 ? moduleQuery : null
       syncVariables(step)
+      ;(CAPABILITY_FORMS[step.capability] ?? []).forEach((field) => {
+        if (field.defaultValue != null && !step.variables[field.name]) {
+          step.variables[field.name] = field.defaultValue
+        }
+      })
+      const taskVariables = buildPreflightVariables([step.capability], text, projectName)
+      Object.entries(taskVariables).forEach(([name, value]) => {
+        if (!String(step.variables[name] ?? '').trim()) step.variables[name] = value
+      })
       const missing = task?.missing ?? []
       missing.forEach((name) => {
-        step.variables[name] = ''
+        if (!step.variables[name]) step.variables[name] = ''
       })
     })
-    ElMessage.success(`预检完成：主任务 ${data.primary || '无'}，完整度 ${percentText(data.overallCompleteness * 100)}`)
+    const variables: Record<string, string> = {}
+    steps.value.forEach((step) => {
+      Object.entries(step.variables).forEach(([name, value]) => {
+        if (String(value ?? '').trim()) variables[name] = String(value)
+      })
+    })
+    preflight.value = await labApi.preflight({
+      capabilities: data.order,
+      variables,
+      moduleId: moduleQuery > 0 ? moduleQuery : null,
+      projectId: appStore.currentProjectId ?? undefined,
+    })
+    ElMessage.success(`预检完成：主任务 ${data.primary || '无'}，完整度 ${percentText(preflight.value.overallCompleteness * 100)}`)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '预检失败')
   } finally {
@@ -776,6 +878,9 @@ async function run(): Promise<void> {
   if (!(await aiGuard.ensureExternalConfirmed())) {
     return
   }
+  // 每次执行都只展示本次轨迹；请求失败时由 runError 就地说明并提供重试。
+  result.value = null
+  runError.value = ''
   running.value = true
   try {
     const payload = steps.value.map((step) => ({
@@ -806,7 +911,8 @@ async function run(): Promise<void> {
       )
     }
   } catch (err) {
-    ElMessage.error(runErrorText(err))
+    runError.value = runErrorText(err)
+    ElMessage.error(runError.value)
   } finally {
     running.value = false
   }
@@ -823,6 +929,17 @@ function runErrorText(err: unknown): string {
   return err instanceof Error ? err.message : '执行失败'
 }
 
+function openModuleSettings(): void {
+  if (!moduleSettingsModuleId.value) return
+  void router.push({
+    path: '/settings/modules',
+    query: {
+      moduleId: String(moduleSettingsModuleId.value),
+      ...(appStore.currentProjectId ? { projectId: String(appStore.currentProjectId) } : {}),
+    },
+  })
+}
+
 function copyOutput(): void {
   const text = result.value?.output ?? ''
   if (!text) {
@@ -835,7 +952,13 @@ function copyOutput(): void {
   )
 }
 
+function openStepResult(step: PipelineResult['steps'][number]): void {
+  if (!step.recordId) return
+  void router.push({ path: `/lab/${step.capability}`, query: { recordId: String(step.recordId) } })
+}
+
 onMounted(async () => {
+  await appStore.ensureProjects()
   await labStore.loadCapabilities()
   await labStore.loadModuleOptions(appStore.currentProjectId ?? undefined)
   const codes = labStore.capabilities
@@ -851,11 +974,19 @@ onMounted(async () => {
     })
   })
   await loadEntries()
+  preflightText.value = String(route.query.text ?? '')
+  if (route.query.auto === '1' && preflightText.value.trim()) {
+    await confirmPreflight()
+  }
 })
 </script>
 
 <style scoped>
 .pipeline-alert {
+  margin-bottom: 12px;
+}
+
+.pipeline-task-brief {
   margin-bottom: 12px;
 }
 
@@ -1035,8 +1166,27 @@ onMounted(async () => {
   min-height: 120px;
 }
 
+.pipeline-run-error {
+  margin-bottom: 12px;
+}
+
+.pipeline-run-error :deep(.el-alert__content) {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pipeline-run-error :deep(.el-alert__description) {
+  margin-top: 4px;
+}
+
 .pipeline-output {
   margin-top: 14px;
+}
+
+.pipeline-module-settings {
+  margin-top: 10px;
 }
 
 .pipeline-output__head {

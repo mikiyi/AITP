@@ -114,7 +114,7 @@ FRAMEWORKS: tuple[AutomationFramework, ...] = (
         code="jmeter",
         label="JMeter",
         targets=(TARGET_PERFORMANCE,),
-        setup_hint="在「设置 → 性能测试管理设置」填写 JMeter 安装根目录",
+        setup_hint="在「执行与探索 → 执行环境 → 性能」填写 JMeter 安装根目录",
     ),
 )
 

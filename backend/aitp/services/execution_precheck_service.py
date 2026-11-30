@@ -89,7 +89,7 @@ def check(
         if not base_url:
             items.append(_item("env", "执行环境", STATUS_BLOCK,
                                f"环境「{env.get('name')}」未配置应用地址",
-                               fix="在「设置 → 测试环境」补全应用地址"))
+                               fix="在「执行与探索 → 执行环境 → 测试环境」补全应用地址"))
         elif not base_url.lower().startswith(("http://", "https://")):
             items.append(_item("env", "执行环境", STATUS_BLOCK,
                                "应用地址必须以 http:// 或 https:// 开头",
@@ -114,11 +114,11 @@ def check(
     if session is None:
         items.append(_item("auth", "登录态", STATUS_WARN,
                            "未找到该环境的登录态档案；需要登录的接口会返回 401/403",
-                           fix="在「设置 → 测试环境 → 登录态档案」导入 storageState"))
+                           fix="在「执行与探索 → 执行环境 → 测试环境」页面下方的「登录态档案」区块点「导入登录态」"))
     elif session.get("expired"):
         items.append(_item("auth", "登录态", STATUS_WARN,
                            "登录态已过期，执行前请重新导入",
-                           fix="重新导入 storageState 后预检"))
+                           fix="在「执行与探索 → 执行环境 → 测试环境」页面下方的「登录态档案」重新「导入登录态」后预检"))
     else:
         items.append(_item("auth", "登录态", STATUS_PASS,
                            f"角色 {session.get('role')} · 可用"))

@@ -207,7 +207,7 @@ def preflight(
     model_ready = bool(lab_service.available_candidates(None))
     if not model_ready:
         for task in tasks:
-            task.blockers.append("没有可用的 AI 模型，请先在「工作台配置 → AI配置」中设置")
+            task.blockers.append("没有可用的 AI 模型，请先在「设置 → AI 设置」点「新增AI档案」")
 
     overall = 0.0
     if tasks:

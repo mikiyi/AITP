@@ -77,7 +77,7 @@ test('同一文档重复导入被识别，已采纳条目自动跳过', async ({
     text: doc,
   }))
   expect(again.duplicated, '同一文档应标记为重复导入').toBe(true)
-  expect(again.message).toContain('已导入过')
+  expect(again.message).toContain('已按当前参数重新拆出')
 
   const second = data(await api('POST', '/requirements/import/adopt', {
     projectId: seed.projectId,

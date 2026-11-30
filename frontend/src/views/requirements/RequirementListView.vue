@@ -22,6 +22,36 @@
         @row-click="openEdit"
       >
         <template #batch="{ rows }">
+          <el-dropdown trigger="click" @command="(v: unknown) => batchUpdate(rows, { priority: v })">
+            <el-button size="small" :loading="batchUpdating">改优先级</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="p in CASE_PRIORITY_OPTIONS" :key="p.value" :command="p.value">
+                  {{ p.label }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <el-dropdown trigger="click" @command="(v: unknown) => batchUpdate(rows, { status: v })">
+            <el-button size="small" :loading="batchUpdating">改状态</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="item in requirementStatusOptions" :key="item.value" :command="item.value">
+                  {{ item.label }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <el-dropdown trigger="click" @command="(v: unknown) => batchUpdate(rows, { versionId: v })">
+            <el-button size="small" :loading="batchUpdating">改版本</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="opt in versionOptions" :key="opt.value" :command="opt.value">
+                  {{ opt.label }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-button size="small" type="danger" plain :loading="batchRemoving" @click="batchRemove(rows)">
             批量删除
           </el-button>
@@ -122,12 +152,17 @@
         <el-form-item label="最多拆几条">
           <el-input-number v-model="importForm.maxItems" :min="1" :max="50" />
         </el-form-item>
+        <el-form-item label="版本">
+          <el-select v-model="importForm.versionId" clearable placeholder="采纳时写入该版本（可选）" style="width: 100%">
+            <el-option v-for="opt in versionOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+          </el-select>
+        </el-form-item>
       </el-form>
 
       <el-alert
         v-if="importMessage"
         class="req-import-msg"
-        :type="importResult && !importResult.generated ? 'warning' : 'success'"
+        :type="importError ? 'error' : importResult && !importResult.generated ? 'warning' : 'success'"
         :closable="false"
         :title="importMessage"
       />
@@ -148,11 +183,13 @@
 
       <template #footer>
         <el-button @click="importVisible = false">取消</el-button>
-        <el-button type="primary" :loading="importSplitting" @click="runSplit">开始拆分</el-button>
+        <el-button type="primary" :loading="importSplitting" @click="runSplit">
+          {{ importRows.length || importResult ? '重新拆分' : '开始拆分' }}
+        </el-button>
         <el-button
           type="success"
           :loading="importAdopting"
-          :disabled="!importSelection.length"
+          :disabled="!canAdopt"
           @click="confirmImportAdopt"
         >
           采纳 {{ importSelection.length }} 条
@@ -221,14 +258,14 @@ const requirementStatusOptions = [
 ]
 
 const columns: ColumnDef[] = [
-  { prop: 'reqNo', label: '编号', width: 110 },
-  { prop: 'title', label: '标题', minWidth: 180 },
-  { prop: 'priority', label: '优先级', width: 90, slot: 'priority' },
-  { prop: 'status', label: '状态', width: 100, slot: 'status' },
+  { prop: 'reqNo', label: '编号', width: 110, sortable: true, sortProp: 'req_no' },
+  { prop: 'title', label: '标题', minWidth: 180, sortable: true, sortProp: 'title' },
+  { prop: 'priority', label: '优先级', width: 90, slot: 'priority', sortable: true, sortProp: 'priority' },
+  { prop: 'status', label: '状态', width: 100, slot: 'status', sortable: true, sortProp: 'status' },
   { prop: 'versionCode', label: '版本号', width: 110 },
   { prop: 'versionName', label: '版本名称', width: 130 },
   { prop: 'source', label: '来源', width: 120 },
-  { prop: 'updatedAt', label: '更新时间', width: 170 },
+  { prop: 'updatedAt', label: '更新时间', width: 170, sortable: true, sortProp: 'updated_at' },
   { prop: 'id', label: '操作', width: 210, slot: 'actions' },
 ]
 
@@ -392,6 +429,27 @@ async function remove(row: Requirement): Promise<void> {
 }
 
 const batchRemoving = ref(false)
+const batchUpdating = ref(false)
+
+/** 批量改优先级 / 状态 / 版本号；版本名称由版本号联动，无需单独改。 */
+async function batchUpdate(rows: Record<string, any>[], patch: Record<string, unknown>): Promise<void> {
+  const ids = rows.map((row) => Number(row.id)).filter((id) => Number.isInteger(id) && id > 0)
+  if (!ids.length) {
+    return
+  }
+  batchUpdating.value = true
+  try {
+    const result = await requirementApi.batchUpdate(ids, patch)
+    const skipped = result.skipped?.length ? `，跳过 ${result.skipped.length} 条` : ''
+    ElMessage.success(`已修改 ${result.count} 条需求${skipped}`)
+    tableRef.value?.clearSelection()
+    tableRef.value?.reload()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '批量修改失败')
+  } finally {
+    batchUpdating.value = false
+  }
+}
 
 async function batchRemove(rows: Record<string, any>[]): Promise<void> {
   const ids = rows.map((row) => Number(row.id)).filter((id) => Number.isInteger(id) && id > 0)
@@ -429,18 +487,22 @@ const importAdopting = ref(false)
 const importRows = ref<RequirementImportItem[]>([])
 const importSelection = ref<RequirementImportItem[]>([])
 const importMessage = ref('')
+const importError = ref(false)
 const importResult = ref<RequirementImportSplit | null>(null)
-const importForm = reactive({ text: '', fileName: '', maxItems: 30 })
+const canAdopt = computed(() => !importError.value && Boolean(importResult.value?.generated) && importSelection.value.length > 0)
+const importForm = reactive({ text: '', fileName: '', maxItems: 30, versionId: null as number | null })
 const importAttachmentIds = ref<string[]>([])
 const importAttachmentRef = ref<InstanceType<typeof AiAttachmentInput> | null>(null)
 
 function openImport(): void {
-  Object.assign(importForm, { text: '', fileName: '', maxItems: 30 })
+  Object.assign(importForm, { text: '', fileName: '', maxItems: 30, versionId: null })
+  void loadVersionOptions()
   importAttachmentIds.value = []
   importAttachmentRef.value?.reset()
   importRows.value = []
   importSelection.value = []
   importMessage.value = ''
+  importError.value = false
   importResult.value = null
   importVisible.value = true
 }
@@ -465,6 +527,12 @@ async function runSplit(): Promise<void> {
     ElMessage.warning('请先在顶部选择项目')
     return
   }
+  // 每轮先清空上一文档的结果，避免 B 拆分失败后误采纳 A 的勾选项。
+  importResult.value = null
+  importRows.value = []
+  importSelection.value = []
+  importMessage.value = ''
+  importError.value = false
   importSplitting.value = true
   try {
     const result = await requirementApi.splitImport({
@@ -484,7 +552,11 @@ async function runSplit(): Promise<void> {
       ? result.message
       : `已拆出 ${result.items.length} 条需求，勾选后批量采纳`
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '拆分失败')
+    importResult.value = null
+    importRows.value = []
+    importSelection.value = []
+    importError.value = true
+    importMessage.value = `拆分失败：${err instanceof Error ? err.message : '未知错误'}。请调整文档后重试，旧文档结果已清空，不可采纳。`
   } finally {
     importSplitting.value = false
   }
@@ -495,7 +567,7 @@ function onImportSelection(rows: RequirementImportItem[]): void {
 }
 
 async function confirmImportAdopt(): Promise<void> {
-  if (!importSelection.value.length || !appStore.currentProjectId) {
+  if (!canAdopt.value || !appStore.currentProjectId) {
     return
   }
   importAdopting.value = true
@@ -506,6 +578,7 @@ async function confirmImportAdopt(): Promise<void> {
       importId: importResult.value?.importId ?? undefined,
       fingerprint: importResult.value?.fingerprint || undefined,
       fileName: importForm.fileName || undefined,
+      versionId: importForm.versionId ?? undefined,
     })
     ElMessage.success(result.message)
     importVisible.value = false

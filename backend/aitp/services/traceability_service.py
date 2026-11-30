@@ -41,8 +41,10 @@ def build_traceability(
     requirements = [dict(row) for row in conn.execute(req_sql, req_params).fetchall()]
 
     if run_id is not None:
+        # 轮次追溯必须使用建轮时冻结的需求归属；用例后续改需求或被软删后，
+        # 历史覆盖与执行结论仍应留在原需求下。
         case_sql = (
-            "SELECT c.requirement_id AS req_id, COUNT(*) AS case_count,"
+            "SELECT rc.requirement_id AS req_id, COUNT(*) AS case_count,"
             " SUM(CASE WHEN rc.result = 'passed' THEN 1 ELSE 0 END) AS passed,"
             " SUM(CASE WHEN rc.result = 'failed' THEN 1 ELSE 0 END) AS failed,"
             " SUM(CASE WHEN rc.result = 'blocked' THEN 1 ELSE 0 END) AS blocked,"
@@ -50,11 +52,11 @@ def build_traceability(
             " SUM(CASE WHEN rc.result = 'not_executed' THEN 1 ELSE 0 END) AS not_executed,"
             " MAX(rc.executed_at) AS last_executed_at"
             " FROM biz_test_run_case rc"
-            " JOIN biz_test_case c ON c.id = rc.case_id AND c.is_deleted = 0"
-            " WHERE rc.run_id = ? AND rc.is_deleted = 0"
-            " GROUP BY c.requirement_id"
+            " JOIN biz_test_run r ON r.id = rc.run_id AND r.is_deleted = 0"
+            " WHERE rc.run_id = ? AND r.project_id = ? AND rc.is_deleted = 0"
+            " GROUP BY rc.requirement_id"
         )
-        case_params: list[Any] = [run_id]
+        case_params: list[Any] = [run_id, project_id]
     else:
         case_sql = (
             "SELECT c.requirement_id AS req_id, COUNT(*) AS case_count,"
@@ -78,19 +80,33 @@ def build_traceability(
     }
 
     bug_placeholders = ",".join("?" for _ in BUG_OPEN_STATUSES)
-    bug_sql = (
-        "SELECT c.requirement_id AS req_id, COUNT(DISTINCT b.id) AS open_bugs"
-        " FROM biz_case_bug_rel rel"
-        " JOIN biz_test_case c ON c.id = rel.case_id AND c.is_deleted = 0"
-        " JOIN biz_bug b ON b.id = rel.bug_id AND b.is_deleted = 0"
-        f" AND b.status IN ({bug_placeholders})"
-        " WHERE c.project_id = ?"
-    )
-    bug_params: list[Any] = list(BUG_OPEN_STATUSES) + [project_id]
-    if version_id is not None:
-        bug_sql += " AND c.version_id = ?"
-        bug_params.append(version_id)
-    bug_sql += " GROUP BY c.requirement_id"
+    if run_id is not None:
+        bug_sql = (
+            "SELECT rc.requirement_id AS req_id, COUNT(DISTINCT b.id) AS open_bugs"
+            " FROM biz_case_bug_rel rel"
+            " JOIN biz_test_run_case rc ON rc.case_id = rel.case_id"
+            " AND rc.run_id = ? AND rc.is_deleted = 0"
+            " JOIN biz_test_run r ON r.id = rc.run_id AND r.is_deleted = 0"
+            " JOIN biz_bug b ON b.id = rel.bug_id AND b.is_deleted = 0"
+            f" AND b.status IN ({bug_placeholders})"
+            " WHERE r.project_id = ?"
+            " GROUP BY rc.requirement_id"
+        )
+        bug_params: list[Any] = [run_id, *BUG_OPEN_STATUSES, project_id]
+    else:
+        bug_sql = (
+            "SELECT c.requirement_id AS req_id, COUNT(DISTINCT b.id) AS open_bugs"
+            " FROM biz_case_bug_rel rel"
+            " JOIN biz_test_case c ON c.id = rel.case_id AND c.is_deleted = 0"
+            " JOIN biz_bug b ON b.id = rel.bug_id AND b.is_deleted = 0"
+            f" AND b.status IN ({bug_placeholders})"
+            " WHERE c.project_id = ?"
+        )
+        bug_params = list(BUG_OPEN_STATUSES) + [project_id]
+        if version_id is not None:
+            bug_sql += " AND c.version_id = ?"
+            bug_params.append(version_id)
+        bug_sql += " GROUP BY c.requirement_id"
     open_bugs = {
         int(row["req_id"]): int(row["open_bugs"])
         for row in conn.execute(bug_sql, bug_params).fetchall()

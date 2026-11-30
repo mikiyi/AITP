@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import io
+import os
 import pathlib
 import re
 import sys
@@ -200,11 +201,16 @@ def main() -> int:
     # 6) 仓库临时文件
     junk: list[str] = []
     skip_dirs = {"node_modules", ".venv", ".git", "data", "logs", "build", "dist", "static"}
-    for path in ROOT.rglob("*"):
-        if any(part in skip_dirs for part in path.parts):
+    # os.walk + onerror：rglob 在目录被并发删除（如 Playwright 清 test-results）时会抛
+    # FileNotFoundError 把整个门禁打崩；这里静默跳过读不到的目录即可
+    for current, dirs, files in os.walk(ROOT, onerror=lambda _exc: None):
+        dirs[:] = [item for item in dirs if item not in skip_dirs]
+        current_path = pathlib.Path(current)
+        if any(part in skip_dirs for part in current_path.parts):
             continue
-        if path.is_file() and path.name.endswith(NOISE_FILE_SUFFIXES):
-            junk.append(str(path.relative_to(ROOT)))
+        for name in files:
+            if name.endswith(NOISE_FILE_SUFFIXES):
+                junk.append(str((current_path / name).relative_to(ROOT)))
     check("仓库无 .tmp/.bak/.orig 临时文件", not junk, "; ".join(junk[:8]))
 
     print(f"\n噪声门禁：PASS={passed} FAIL={failed}")

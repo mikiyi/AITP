@@ -9,7 +9,13 @@
       </div>
     </div>
 
-    <SmartEntry class="lab-entry" />
+    <SmartEntry
+      :key="`${route.query.text ?? ''}:${route.query.auto ?? ''}`"
+      class="lab-entry"
+      :initial-text="String(route.query.text ?? '')"
+      :auto-run="route.query.auto === '1'"
+      persist
+    />
 
     <div class="toolbar lab-filter">
       <el-input
@@ -138,7 +144,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ChatDotRound, Notebook } from '@element-plus/icons-vue'
 import SmartEntry from '@/components/SmartEntry.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
@@ -146,6 +152,7 @@ import { useLabStore } from '@/stores/lab'
 import type { CapabilitySpec } from '@/api/types'
 import { variableLabel } from './capabilityForms'
 
+const route = useRoute()
 const router = useRouter()
 const labStore = useLabStore()
 

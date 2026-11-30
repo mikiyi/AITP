@@ -5,6 +5,11 @@
       <el-button type="primary" :icon="Plus" @click="openCreate">新建项目</el-button>
     </div>
 
+    <el-tabs :model-value="'projects'" class="ia-page-tabs" @tab-change="onTopTab">
+      <el-tab-pane label="项目" name="projects" />
+      <el-tab-pane label="版本" name="versions" />
+    </el-tabs>
+
     <div class="panel panel-pad">
       <BaseProTable
         ref="tableRef"
@@ -15,17 +20,22 @@
         @row-click="onRowClick"
       >
         <template #status="{ row }">
-          <el-tag :type="row.status === 'active' ? 'success' : 'info'" size="small" effect="plain">
-            {{ row.status === 'archived' ? '归档' : '启用' }}
+          <el-tag :type="row.deleted ? 'danger' : row.status === 'active' ? 'success' : 'info'" size="small" effect="plain">
+            {{ row.deleted ? '已删除' : row.status === 'archived' ? '归档' : '启用' }}
           </el-tag>
         </template>
         <template #actions="{ row }">
-          <el-button link type="primary" @click.stop="openEdit(row)">编辑</el-button>
-          <el-button link type="danger" @click.stop="remove(row)">删除</el-button>
+          <template v-if="row.deleted">
+            <el-button link type="primary" @click.stop="restore(row)">恢复</el-button>
+          </template>
+          <template v-else>
+            <el-button link type="primary" @click.stop="openEdit(row)">编辑</el-button>
+            <el-button link type="danger" @click.stop="remove(row)">删除</el-button>
+          </template>
         </template>
         <template #empty>
           <div class="project-empty">
-            <p class="muted">还没有项目。新建一个，或载入内置示例项目快速体验主链路。</p>
+            <p class="muted">当前列表还没有项目。可新建项目、载入示例，或在状态筛选选择「已删除（可恢复）」找回误删项目。</p>
             <el-button type="primary" size="small" @click="openCreate">新建项目</el-button>
             <el-button size="small" :loading="injectingDemo" @click="injectDemo">载入示例项目</el-button>
           </div>
@@ -74,14 +84,37 @@
 
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import BaseProTable, { type ColumnDef, type SearchField, type TableExpose } from '@/components/BaseProTable.vue'
 import { onboardingApi, projectApi } from '@/api'
+import { get } from '@/api/request'
 import type { Project } from '@/api/types'
+import { useAppStore } from '@/stores/app'
+
+interface ProjectAssetImpact {
+  key: string
+  label: string
+  count: number
+}
+interface ProjectImpact {
+  projectId: number
+  assets: ProjectAssetImpact[]
+  total: number
+}
 
 const tableRef = ref<TableExpose | null>(null)
+const router = useRouter()
+
+/** 「项目与版本」页签：项目/版本共用入口，切 tab 走各自路由。 */
+function onTopTab(name: string | number): void {
+  if (String(name) === 'versions') {
+    void router.push('/settings/versions')
+  }
+}
 const injectingDemo = ref(false)
+const appStore = useAppStore()
 
 async function injectDemo(): Promise<void> {
   injectingDemo.value = true
@@ -105,7 +138,17 @@ const columns: ColumnDef[] = [
   { prop: 'id', label: '操作', width: 130, slot: 'actions' },
 ]
 
-const searchFields: SearchField[] = [{ prop: 'keyword', label: '名称 / 编号' }]
+const searchFields: SearchField[] = [
+  { prop: 'keyword', label: '名称 / 编号' },
+  {
+    prop: 'status', label: '状态', type: 'select',
+    options: [
+      { label: '启用', value: 'active' },
+      { label: '归档', value: 'archived' },
+      { label: '已删除（可恢复）', value: 'deleted' },
+    ],
+  },
+]
 
 function fetcher(query: Record<string, unknown>) {
   return projectApi.list(query)
@@ -163,26 +206,111 @@ async function save(): Promise<void> {
 }
 
 async function remove(row: Project): Promise<void> {
+  if (row.status === 'archived') {
+    try {
+      await ElMessageBox.confirm(
+        `「${row.name}」已归档，历史资产仍保留在项目列表中，可继续查看。确定还要软删除吗？`,
+        '已归档项目',
+        { type: 'warning', confirmButtonText: '继续删除', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+  }
+  let impact: ProjectImpact
   try {
-    await ElMessageBox.confirm(`确认删除项目「${row.name}」？`, '删除确认', { type: 'warning' })
+    impact = await get<ProjectImpact>(`/projects/${row.id}/impact`, { projectId: row.id })
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '无法读取项目资产影响')
+    return
+  }
+  const assetText = impact.assets.length
+    ? impact.assets.map((item) => `${item.label} ${item.count}`).join('、')
+    : '无业务资产'
+  const message = `项目「${row.name}」共有 ${impact.total} 项资产：${assetText}。\n\n`
+    + '删除是软删除：历史资产不会物理清除，但项目会立即从项目选项与默认列表隐藏。'
+    + '删除后可在项目列表的状态筛选中选择「已删除（可恢复）」，随时恢复。\n\n'
+    + '建议先归档：资产与历史记录全部保留，项目仍可在列表查看和导出。'
+  let chooseArchive = 'confirm'
+  try {
+    chooseArchive = await ElMessageBox.confirm(message, '删除影响确认', {
+      type: 'warning',
+      confirmButtonText: '优先归档',
+      cancelButtonText: '仍要删除',
+      distinguishCancelAndClose: true,
+      customClass: 'project-delete-message',
+    })
+  } catch (action) {
+    if (action !== 'cancel') return
+    chooseArchive = 'cancel'
+  }
+  if (chooseArchive !== 'cancel') {
+    await archive(row)
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `已了解：项目「${row.name}」及其 ${impact.total} 项资产将从项目选项隐藏。确定仍要软删除？`,
+      '再次确认删除',
+      { type: 'warning', confirmButtonText: '仍然删除', cancelButtonText: '取消', customClass: 'project-delete-message' },
+    )
   } catch {
     return
   }
   try {
     await projectApi.remove(row.id)
-    ElMessage.success('已删除')
+    ElMessage.success('项目已软删除，历史资产仍保留；可在「已删除（可恢复）」筛选中找回')
     tableRef.value?.reload()
+    await appStore.loadProjects()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '删除失败')
   }
 }
 
+async function restore(row: Project): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `恢复后项目「${row.name}」会重新出现在项目选项中，历史资产一并恢复可用。`,
+      '恢复已删除项目',
+      { type: 'warning', confirmButtonText: '恢复项目' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await projectApi.restore(row.id)
+    ElMessage.success('项目及历史资产已恢复')
+    tableRef.value?.reload()
+    await appStore.loadProjects()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '恢复失败')
+  }
+}
+
+async function archive(row: Project): Promise<void> {
+  try {
+    await projectApi.update(row.id, { status: 'archived' })
+    ElMessage.success('项目已归档，历史资产保留且仍可在项目列表查看')
+    tableRef.value?.reload()
+    await appStore.loadProjects()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '归档失败')
+  }
+}
+
 function onRowClick(row: Project): void {
-  openEdit(row)
+  if (!row.deleted) openEdit(row)
 }
 </script>
 
 <style scoped>
+:global(.project-delete-message .el-message-box__message) {
+  white-space: pre-wrap;
+  max-height: 320px;
+  overflow: auto;
+  line-height: 1.6;
+}
+
 .status-option {
   display: flex;
   flex-direction: column;

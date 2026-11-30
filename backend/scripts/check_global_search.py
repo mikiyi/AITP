@@ -177,6 +177,62 @@ def seed(conn: sqlite3.Connection) -> None:
         " VALUES (901, ?, ?, '批量数据', '', ?, ?, 0)",
         [(f"BULK-{i}", f"ZQXBULK 批量需求 {i}", T0, f"2026-06-01T00:{i // 60:02d}:{i % 60:02d}Z") for i in range(55)],
     )
+    # 扩展类型（功能点/报告/回归/SQL/待办/项目/自动化脚本/场景）也各补一条
+    # 「ZQXALL 全类型」——使「全类型命中」断言覆盖到全部 SEARCH_TYPES（断言只增不减）。
+    conn.execute(
+        "INSERT INTO biz_module (project_id, node_type, name, sort_order, status,"
+        " created_at, updated_at, is_deleted)"
+        " VALUES (901, 'feature', 'ZQXALL 全类型功能点', 999, 'active', ?, ?, 0)",
+        (T0, T0),
+    )
+    conn.execute(
+        "INSERT INTO biz_report (project_id, report_no, title, report_type, summary,"
+        " content, status, source_type, source_label, created_at, updated_at, is_deleted)"
+        " VALUES (901, 'RPT-ZQXALL', 'ZQXALL 全类型测试报告', 'summary', 'ZQXALL 摘要',"
+        " '普通正文', 'draft', 'manual', 'ZQXALL', ?, ?, 0)",
+        (T0, T0),
+    )
+    conn.execute(
+        "INSERT INTO biz_regression (project_id, title, change_scope, affected_modules,"
+        " risk_level, status, source, content, created_at, updated_at, is_deleted)"
+        " VALUES (901, 'ZQXALL 全类型回归清单', 'ZQXALL 变更范围', 'ZQXALL 模块', 'low',"
+        " 'draft', 'manual', 'ZQXALL 回归正文', ?, ?, 0)",
+        (T0, T0),
+    )
+    conn.execute(
+        "INSERT INTO biz_sql_analysis (project_id, sql_no, title, sql_text, analysis,"
+        " risk_level, source, tags, created_at, updated_at, is_deleted)"
+        " VALUES (901, 'SQL-ZQXALL', 'ZQXALL 全类型 SQL 分析', 'select 1',"
+        " 'ZQXALL 分析结论', 'low', 'manual', 'ZQXALL 全类型', ?, ?, 0)",
+        (T0, T0),
+    )
+    conn.execute(
+        "INSERT INTO biz_todo (todo_no, title, status, priority, progress, sort_order,"
+        " created_at, updated_at, is_deleted)"
+        " VALUES ('TODO-ZQXALL', 'ZQXALL 全类型待办', 'open', 'medium', 0, 999, ?, ?, 0)",
+        (T0, T0),
+    )
+    conn.execute(
+        "INSERT INTO biz_project (code, name, description, status, created_at,"
+        " updated_at, is_deleted)"
+        " VALUES ('ZQXALL', 'ZQXALL 全类型项目', 'ZQXALL 项目描述', 'active', ?, ?, 0)",
+        (T0, T0),
+    )
+    conn.execute(
+        "INSERT INTO biz_automation_script (script_no, name, category, file_name, source,"
+        " run_mode, status, case_match_mode, case_match_value, pre_db_refs, post_db_refs,"
+        " db_assert_refs, project_id, content, created_at, updated_at, is_deleted)"
+        " VALUES ('AUTO-ZQXALL', 'ZQXALL 全类型自动化脚本', 'web', 'zqxall.py', 'manual',"
+        " 'local', 'draft', '', '', '', '', '', 901, 'print(\"ok\")', ?, ?, 0)",
+        (T0, T0),
+    )
+    conn.execute(
+        "INSERT INTO biz_api_scenario (scenario_no, project_id, name, description,"
+        " data_source, steps_json, status, created_at, updated_at, is_deleted, scenario_type)"
+        " VALUES ('SCN-ZQXALL', 901, 'ZQXALL 全类型场景自动化', 'ZQXALL 场景描述', 'manual',"
+        " '[]', 'draft', ?, ?, 0, 'web')",
+        (T0, T0),
+    )
     conn.commit()
 
 
@@ -225,7 +281,7 @@ def main() -> int:
         _, body = api.call("/api/v1/search", q="ZQXALL", types=",,,")
         check("types 全为空项时回落全类型", set(groups_of(body["data"])) == set(search_service.SEARCH_TYPES))
 
-        _, body = api.call("/api/v1/search", q="ZQXALL", types="todo")
+        _, body = api.call("/api/v1/search", q="ZQXALL", types="nope")
         check("未知 types 报参数错误", body.get("code") == ErrorCode.PARAM_ERROR, str(body.get("message")))
 
         # ---------- 2. limit 边界 ----------
@@ -457,7 +513,11 @@ def main() -> int:
             result = search_service.search_all(direct, "   ")
             check("service 层空白关键词直接返回空", result["total"] == 0 and result["groups"] == [])
             result = search_service.search_all(direct, "ZQXALL", types=("bad-type",))
-            check("service 层未知类型回落全类型", len(result["groups"]) == 4, str(len(result["groups"])))
+            check(
+                "service 层未知类型回落全类型",
+                len(result["groups"]) == len(search_service.SEARCH_TYPES),
+                str(len(result["groups"])),
+            )
         finally:
             direct.close()
 

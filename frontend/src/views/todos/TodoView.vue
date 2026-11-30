@@ -363,6 +363,7 @@ import { projectVersionApi, todoApi } from '@/api'
 import { percentText } from '@/utils/format'
 import type { Todo, TodoSummary } from '@/api/types'
 import { useAppStore } from '@/stores/app'
+import { useBadgeStore } from '@/stores/badges'
 import { useAutoQuery } from '@/composables/useAutoQuery'
 
 interface Option {
@@ -379,6 +380,7 @@ interface ViewItem {
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
+const badgeStore = useBadgeStore()
 
 const VIEWS: ViewItem[] = [
   { key: 'all', label: '全部任务', icon: 'List' },
@@ -549,6 +551,7 @@ async function load(): Promise<void> {
     ElMessage.error(err instanceof Error ? err.message : '加载失败')
   } finally {
     loading.value = false
+    void badgeStore.load()
   }
 }
 
@@ -846,19 +849,28 @@ async function addSubtask(): Promise<void> {
 }
 
 async function remove(todo: Todo): Promise<void> {
+  const childCount = Number(todo.childTotal ?? todo.children?.length ?? 0)
+  const impact = childCount > 0
+    ? `该任务还会连带删除 ${childCount} 条子任务，共 ${childCount + 1} 条，且无法恢复。`
+    : '该任务没有子任务，删除后无法恢复。'
   try {
-    await ElMessageBox.confirm(`确认删除「${todo.title}」？`, '删除确认', { type: 'warning' })
+    await ElMessageBox.confirm(`确认删除「${todo.title}」？${impact}`, '删除确认', {
+      type: 'warning',
+      confirmButtonText: '确认删除',
+      cancelButtonText: '取消',
+    })
   } catch {
     return
   }
   const selectedId = current.value?.id
   const selectedParentId = current.value?.parentId
   try {
-    await todoApi.remove(todo.id)
+    const deleted = await todoApi.remove(todo.id) as { removed?: number[] }
+    const deletedCount = Array.isArray(deleted.removed) ? deleted.removed.length : 1
     if (selectedId === todo.id || selectedParentId === todo.id) {
       current.value = null
     }
-    ElMessage.success('已删除')
+    ElMessage.success(`已删除 ${deletedCount} 条任务${deletedCount > 1 ? '（含子任务）' : ''}`)
     await load()
     if (current.value && selectedId === todo.parentId) {
       await refreshCurrent()
@@ -881,10 +893,14 @@ async function onCommand(raw: string | number | object, todo: Todo): Promise<voi
     return
   }
   if (command === 'pin') {
-    await todoApi.update(todo.id, { isPinned: !todo.isPinned })
-    await load()
-    if (current.value?.id === todo.id) {
-      await refreshCurrent()
+    try {
+      await todoApi.update(todo.id, { isPinned: !todo.isPinned })
+      await load()
+      if (current.value?.id === todo.id) {
+        await refreshCurrent()
+      }
+    } catch (err) {
+      ElMessage.error(err instanceof Error ? err.message : '置顶操作失败')
     }
     return
   }

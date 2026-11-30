@@ -41,8 +41,8 @@
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="scope">
-            <el-tag size="small" :type="statusTagType(scope.row.status)" effect="plain">
-              {{ scope.row.statusLabel }}
+            <el-tag size="small" :type="statusTagType(matrixQuality(scope.row))" effect="plain">
+              {{ matrixQualityLabel(scope.row) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -147,7 +147,8 @@ const router = useRouter()
 const appStore = useAppStore()
 
 const loading = ref(false)
-const rows = ref<ExecutionMatrix[]>([])
+type MatrixWithQuality = ExecutionMatrix & { quality?: string; qualityLabel?: string }
+const rows = ref<MatrixWithQuality[]>([])
 const page = reactive({ pageNum: 1, pageSize: 20, total: 0 })
 const filters = reactive({ keyword: '', status: '' })
 
@@ -160,11 +161,24 @@ const statusOptions = [
   { value: 'cancelled', label: '已取消' },
 ]
 
-function statusTagType(status: string): 'info' | 'warning' | 'success' | 'danger' | 'primary' {
-  if (status === 'done') return 'success'
-  if (status === 'failed') return 'danger'
-  if (status === 'running' || status === 'queued') return 'warning'
-  if (status === 'cancelled') return 'info'
+function matrixQuality(matrix: MatrixWithQuality): string {
+  if (matrix.quality) return matrix.quality
+  if (matrix.status === 'done') return matrix.errorMessage ? 'failed' : 'passed'
+  return matrix.status
+}
+
+function matrixQualityLabel(matrix: MatrixWithQuality): string {
+  if (matrix.quality === 'failed') return '执行结束·有失败'
+  if (matrix.quality === 'passed') return '执行结束·通过'
+  if (matrix.quality === 'unknown') return '执行结束·无结论'
+  return matrix.qualityLabel || matrix.statusLabel
+}
+
+function statusTagType(quality: string): 'info' | 'warning' | 'success' | 'danger' | 'primary' {
+  if (quality === 'passed') return 'success'
+  if (quality === 'failed') return 'danger'
+  if (quality === 'running' || quality === 'queued') return 'warning'
+  if (quality === 'cancelled') return 'info'
   return 'primary'
 }
 

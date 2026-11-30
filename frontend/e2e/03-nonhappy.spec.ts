@@ -16,6 +16,44 @@ test('刷新与浏览器后退不丢状态/不白屏', async ({ page }) => {
   assertHealthy(h)
 })
 
+test('详情返回列表不发送无效 id 请求', async ({ page }) => {
+  test.setTimeout(180_000)
+  const seed = await getSeed()
+  const targets = [
+    { resource: 'test-cases', id: seed.caseId, back: '返回' },
+    { resource: 'bugs', id: seed.bugId, back: '返回' },
+    { resource: 'reports', id: seed.reportId, back: '返回列表' },
+  ]
+
+  for (const target of targets) {
+    test.skip(!target.id, `隔离库缺少 ${target.resource} 种子数据`)
+    const invalidRequests: string[] = []
+    const invalidId = new RegExp(`^/api/v1/${target.resource}/(?:NaN|undefined|null)(?:/|$)`)
+    page.on('request', (request) => {
+      const pathname = new URL(request.url()).pathname
+      if (invalidId.test(pathname)) invalidRequests.push(pathname)
+    })
+    const h = attachHealth(page)
+    await page.goto(`/${target.resource}`, { waitUntil: 'commit' })
+    await expect(page.locator('.page, .page-header').first()).toBeVisible({ timeout: 60_000 })
+
+    await page.goto(`/${target.resource}/${target.id}`, { waitUntil: 'commit', timeout: 60_000 })
+    await page.locator('.el-skeleton').first().waitFor({ state: 'hidden' })
+    const listLoaded = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === `/api/v1/${target.resource}` && response.request().method() === 'GET' && response.ok()
+    }, { timeout: 30_000 })
+    await page.getByRole('button', { name: target.back, exact: true }).click()
+    await listLoaded
+    await expect(page).toHaveURL(new RegExp(`/${target.resource}$`))
+    await expect(page.locator('.page, .page-header').first()).toBeVisible()
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+
+    expect(invalidRequests, `${target.resource} 返回列表时仍请求了无效详情`).toEqual([])
+    assertHealthy(h)
+  }
+})
+
 test('空数据项目显示空态而非报错', async ({ page }) => {
   data(await api('POST', '/projects', { code: `EMPTY${Date.now()}`, name: '空项目' }))
   const h = attachHealth(page)

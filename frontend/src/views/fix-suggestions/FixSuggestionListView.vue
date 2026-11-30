@@ -10,6 +10,7 @@
 
     <div class="panel panel-pad">
       <div class="filter-row">
+        <el-alert v-if="actionError" type="error" show-icon :closable="false" :title="actionError" class="fix-suggestion__error" />
         <el-radio-group v-model="status" size="small" @change="load">
           <el-radio-button value="">全部</el-radio-button>
           <el-radio-button v-for="item in statuses" :key="item.value" :value="item.value">
@@ -49,7 +50,7 @@
               link
               type="success"
               @click.stop="adopt(row)"
-            >采纳</el-button>
+            >{{ row.targetType === 'bug' ? '新建缺陷' : '采纳' }}</el-button>
             <el-button
               v-if="row.status === 'pending'"
               link
@@ -61,7 +62,11 @@
       </el-table>
     </div>
 
-    <el-drawer v-model="drawerVisible" title="修复建议详情" size="560px">
+    <el-drawer v-model="drawerVisible" title="修复建议详情" size="560px" @close="closeDetail">
+      <el-alert v-if="detailError" type="error" show-icon :closable="false" :title="detailError">
+        <el-button size="small" @click="retryDetail">重试</el-button>
+      </el-alert>
+      <el-alert v-if="actionError" type="error" show-icon :closable="false" :title="actionError" class="detail-error" />
       <div v-if="current" class="detail">
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="建议编号">{{ current.suggestionNo }}</el-descriptions-item>
@@ -83,7 +88,9 @@
 
         <div v-if="current.status === 'pending'" class="drawer-actions">
           <el-button @click="dismiss(current)">忽略</el-button>
-          <el-button type="primary" :loading="acting" @click="adopt(current)">采纳并更新用例</el-button>
+          <el-button type="primary" :loading="acting" @click="adopt(current)">
+            {{ current.targetType === 'bug' ? '新建缺陷' : '采纳并更新用例' }}
+          </el-button>
         </div>
       </div>
     </el-drawer>
@@ -91,7 +98,8 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
@@ -100,6 +108,8 @@ import type { FixSuggestion } from '@/api/types'
 import { useAppStore } from '@/stores/app'
 
 const appStore = useAppStore()
+const route = useRoute()
+const router = useRouter()
 
 const loading = ref(false)
 const acting = ref(false)
@@ -109,6 +119,68 @@ const counts = ref<Record<string, number>>({})
 const status = ref('')
 const drawerVisible = ref(false)
 const current = ref<FixSuggestion | null>(null)
+const detailError = ref('')
+const actionError = ref('')
+
+function detailIdFromRoute(): number | null {
+  const id = Number(route.params.id)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+async function loadDetail(id: number): Promise<void> {
+  detailError.value = ''
+  actionError.value = ''
+  drawerVisible.value = true
+  try {
+    const loaded = await fixSuggestionApi.get(id)
+    if (detailIdFromRoute() === id) current.value = loaded
+  } catch (err) {
+    if (detailIdFromRoute() === id) {
+      current.value = null
+      detailError.value = err instanceof Error ? err.message : '加载详情失败'
+    }
+  }
+}
+
+function openDetail(row: FixSuggestion): void {
+  actionError.value = ''
+  const id = Number(row.id)
+  if (detailIdFromRoute() === id) {
+    current.value = row
+    drawerVisible.value = true
+    return
+  }
+  void router.push({ path: `/fix-suggestions/${id}` })
+}
+
+function retryDetail(): void {
+  const id = detailIdFromRoute()
+  if (id) void loadDetail(id)
+}
+
+function closeDetail(): void {
+  if (detailIdFromRoute()) {
+    void router.push({ path: '/fix-suggestions' })
+  } else {
+    drawerVisible.value = false
+  }
+}
+
+watch(
+  () => route.params.id,
+  (value) => {
+    const id = Number(value)
+    if (Number.isInteger(id) && id > 0) {
+      void loadDetail(id)
+    } else {
+      drawerVisible.value = false
+      current.value = null
+      detailError.value = ''
+      actionError.value = ''
+    }
+  },
+  { immediate: true },
+)
 
 function statusTag(value: string): 'success' | 'info' | 'warning' {
   if (value === 'applied') return 'success'
@@ -137,16 +209,19 @@ async function load(): Promise<void> {
   }
 }
 
-function openDetail(row: FixSuggestion): void {
-  current.value = row
-  drawerVisible.value = true
-}
-
 async function adopt(row: FixSuggestion): Promise<void> {
+  actionError.value = ''
   const projectId = appStore.currentProjectId
   if (!projectId) return
   if (row.targetType === 'bug') {
-    ElMessage.warning('该建议判定为接口缺陷，请到缺陷页手工建单')
+    await router.push({
+      path: '/bugs',
+      query: {
+        create: '1',
+        title: row.summary || row.suggestionNo,
+        suggestionId: String(row.id),
+      },
+    })
     return
   }
   try {
@@ -164,12 +239,15 @@ async function adopt(row: FixSuggestion): Promise<void> {
     ElMessage.success(`已采纳，用例字段「${result.field}」已更新`)
     drawerVisible.value = false
     await load()
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : '采纳修复建议失败'
   } finally {
     acting.value = false
   }
 }
 
 async function dismiss(row: FixSuggestion): Promise<void> {
+  actionError.value = ''
   const projectId = appStore.currentProjectId
   if (!projectId) return
   acting.value = true
@@ -178,6 +256,8 @@ async function dismiss(row: FixSuggestion): Promise<void> {
     ElMessage.success('已忽略')
     drawerVisible.value = false
     await load()
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : '忽略修复建议失败'
   } finally {
     acting.value = false
   }
@@ -187,6 +267,10 @@ onMounted(load)
 </script>
 
 <style scoped>
+.fix-suggestion__error,
+.detail-error {
+  margin-bottom: 12px;
+}
 .filter-row {
   display: flex;
   align-items: center;

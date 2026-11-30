@@ -34,7 +34,7 @@ from ..errors import AppError, ErrorCode
 from ..repositories.ai_profile_repo import AIProfileRepository
 
 SOURCE_LABELS: dict[str, str] = {
-    SOURCE_DB: "工作台配置",
+    SOURCE_DB: "AI 设置（数据库）",
     SOURCE_ENV: "环境变量",
     SOURCE_DEFAULT: "内置默认",
     SOURCE_NONE: "未配置",
@@ -152,7 +152,7 @@ def _hint_of(exc: Exception, config: ResolvedAIConfig) -> str:
         message = str(exc)
         if "环境变量" in message:
             return f"未读取到本地 Key：{message}"
-        return "未配置 AI 凭证：请在「AI 配置」里设置 API Key，或设置环境变量后再试。"
+        return "未配置 AI 凭证：请在「设置 → AI 设置 → LLM设置 → 编辑档案」里设置 API Key，或设置环境变量后再试。"
     if isinstance(exc, AIAuthFailed):
         return "鉴权失败：API Key 无效或没有该模型的权限，请重新设置 Key。"
     if isinstance(exc, AIModelNotFound):

@@ -2,7 +2,7 @@
   <div class="page">
     <div class="page-header">
       <h2 class="page-title">探索性测试设置</h2>
-      <el-button :icon="Back" @click="router.push('/settings')">返回设置</el-button>
+      <el-button :icon="Back" @click="router.back()">返回</el-button>
     </div>
 
     <RouteSubNav :items="EXEC_TABS" />

@@ -654,7 +654,7 @@ def prepare_run(
     if not candidates:
         raise AppError(
             ErrorCode.AI_CREDENTIAL_MISSING,
-            "没有可用的 AI 模型，请先在「工作台配置 → AI配置」中设置，或配置环境变量。",
+            "没有可用的 AI 模型，请先在「设置 → AI 设置」点「新增AI档案」，或配置环境变量。",
         )
     # 视觉能力：没有支持图片的模型时跳过图片并说明，文本与文档照常执行
     resolved_images = list(images or [])
@@ -747,7 +747,7 @@ def execute_run(
         outcome.degrade.to_config = chosen.result.model or outcome.config.model
         outcome.degrade.message = (
             "模型没有返回正文（推理内容可能已占满输出额度）。"
-            "请在「AI 配置」里调大该档案的「单次最大 Token」后重试。"
+            "请在「设置 → AI 设置 → LLM设置 → 编辑档案 → 高级设置 → 最大 Token」里调大该档案的单次最大 Token 后重试。"
         )
     schema_payload = schema_payload_of(finalization)
     dedup_payload = dedup_payload_of(finalization, plan)

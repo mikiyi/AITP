@@ -24,14 +24,34 @@ from ..common.knowledge_lexicon import expand_synonyms
 TYPE_REQUIREMENT = "requirement"
 TYPE_CASE = "case"
 TYPE_BUG = "bug"
+TYPE_MODULE = "module"
+TYPE_REPORT = "report"
+TYPE_REGRESSION = "regression"
+TYPE_SQL_ANALYSIS = "sql_analysis"
+TYPE_TODO = "todo"
+TYPE_PROJECT = "project"
+TYPE_AUTOMATION_SCRIPT = "automation_script"
+TYPE_API_SCENARIO = "api_scenario"
 TYPE_KNOWLEDGE = "knowledge"
 
-SEARCH_TYPES: tuple[str, ...] = (TYPE_REQUIREMENT, TYPE_CASE, TYPE_BUG, TYPE_KNOWLEDGE)
+SEARCH_TYPES: tuple[str, ...] = (
+    TYPE_REQUIREMENT, TYPE_CASE, TYPE_BUG, TYPE_MODULE, TYPE_REPORT,
+    TYPE_REGRESSION, TYPE_SQL_ANALYSIS, TYPE_TODO, TYPE_PROJECT,
+    TYPE_AUTOMATION_SCRIPT, TYPE_API_SCENARIO, TYPE_KNOWLEDGE,
+)
 
 TYPE_LABELS: dict[str, str] = {
     TYPE_REQUIREMENT: "需求",
     TYPE_CASE: "测试用例",
     TYPE_BUG: "缺陷",
+    TYPE_MODULE: "功能点",
+    TYPE_REPORT: "测试报告",
+    TYPE_REGRESSION: "回归清单",
+    TYPE_SQL_ANALYSIS: "SQL 分析",
+    TYPE_TODO: "待办",
+    TYPE_PROJECT: "项目",
+    TYPE_AUTOMATION_SCRIPT: "自动化脚本",
+    TYPE_API_SCENARIO: "场景自动化",
     TYPE_KNOWLEDGE: "知识",
 }
 
@@ -40,6 +60,14 @@ TYPE_ROUTES: dict[str, str] = {
     TYPE_REQUIREMENT: "/requirements",
     TYPE_CASE: "/test-cases",
     TYPE_BUG: "/bugs",
+    TYPE_MODULE: "/settings/modules",
+    TYPE_REPORT: "/reports",
+    TYPE_REGRESSION: "/regressions",
+    TYPE_SQL_ANALYSIS: "/sql-analyses",
+    TYPE_TODO: "/todos",
+    TYPE_PROJECT: "/projects",
+    TYPE_AUTOMATION_SCRIPT: "/automation/web",
+    TYPE_API_SCENARIO: "/automation/scenario",
     TYPE_KNOWLEDGE: "/knowledge",
 }
 
@@ -86,6 +114,12 @@ def _count(conn: sqlite3.Connection, table: str, where: str, params: list[Any]) 
 def _order_by(tokens: Sequence[str]) -> tuple[str, list[Any]]:
     """标题命中排前面，组内再按更新时间倒序。"""
     title_match, params = _match_sql(["title"], tokens)
+    return f"CASE WHEN {title_match} THEN 0 ELSE 1 END, updated_at DESC", params
+
+
+def _order_by_col(tokens: Sequence[str], title_col: str) -> tuple[str, list[Any]]:
+    """同 _order_by，但标题列可指定（module/project 用 name）。"""
+    title_match, params = _match_sql([title_col], tokens)
     return f"CASE WHEN {title_match} THEN 0 ELSE 1 END, updated_at DESC", params
 
 
@@ -316,6 +350,100 @@ def search_bugs(
     return items, total
 
 
+#: 新增的简单实体：结构相近（id / project_id / 标题 / 编号 / 正文 / updated_at），
+#: 用同一套查询拼装；subject=True 表示查的是项目表本身（无 project_id 列）。
+_SIMPLE_TYPES: dict[str, dict[str, Any]] = {
+    TYPE_MODULE: {
+        "table": "biz_module", "title_col": "name", "no_col": "code",
+        "match": ["name", "code", "description"], "snippet": ["description"],
+    },
+    TYPE_REPORT: {
+        "table": "biz_report", "title_col": "title", "no_col": "report_no",
+        "match": ["title", "summary", "content", "report_no"], "snippet": ["summary", "content"],
+    },
+    TYPE_REGRESSION: {
+        "table": "biz_regression", "title_col": "title", "no_col": "''",
+        "match": ["title", "change_scope", "affected_modules", "content"],
+        "snippet": ["change_scope", "affected_modules", "content"],
+    },
+    TYPE_SQL_ANALYSIS: {
+        "table": "biz_sql_analysis", "title_col": "title", "no_col": "sql_no",
+        "match": ["title", "sql_text", "analysis", "tags", "sql_no"],
+        "snippet": ["analysis", "sql_text", "tags"],
+    },
+    TYPE_TODO: {
+        "table": "biz_todo", "title_col": "title", "no_col": "todo_no",
+        "match": ["title", "description", "tags", "todo_no"],
+        "snippet": ["description", "tags"], "nullable": True,
+    },
+    TYPE_PROJECT: {
+        "table": "biz_project", "title_col": "name", "no_col": "code",
+        "match": ["name", "code", "description"], "snippet": ["description"], "subject": True,
+    },
+    TYPE_AUTOMATION_SCRIPT: {
+        "table": "biz_automation_script", "title_col": "name", "no_col": "script_no",
+        "match": ["name", "script_no", "description", "remark"],
+        "snippet": ["description", "remark"], "nullable": True,
+    },
+    TYPE_API_SCENARIO: {
+        "table": "biz_api_scenario", "title_col": "name", "no_col": "scenario_no",
+        "match": ["name", "scenario_no", "description"], "snippet": ["description"],
+    },
+}
+
+
+def _search_simple(
+    conn: sqlite3.Connection, kind: str, keyword: str, project_id: int | None, limit: int,
+) -> tuple[list[dict[str, Any]], int]:
+    cfg = _SIMPLE_TYPES[kind]
+    tokens = _tokens(keyword)
+    subject = bool(cfg.get("subject"))
+    nullable = bool(cfg.get("nullable"))
+    extra: list[str] = []
+    params: list[Any] = []
+    if subject:
+        pass  # 查项目表本身：只按 is_deleted 过滤
+    elif nullable:
+        if project_id is not None:
+            extra.append("project_id = ?")
+            params.append(project_id)
+        else:
+            extra.append("(project_id IS NULL OR " + _LIVE_PROJECT + ")")
+    else:
+        extra.append(_LIVE_PROJECT)
+        if project_id is not None:
+            extra.append("project_id = ?")
+            params.append(project_id)
+    where, match_params = _where(extra, cfg["match"], tokens)
+    total = _count(conn, cfg["table"], where, params + match_params)
+    order, order_params = _order_by_col(tokens, cfg["title_col"])
+    project_expr = "NULL AS project_id" if subject else "project_id"
+    snippet_cols: list[str] = cfg["snippet"]
+    snippet_select = ", ".join(
+        f"COALESCE({col}, '') AS s{idx}" for idx, col in enumerate(snippet_cols)
+    ) or "'' AS s0"
+    sql = (
+        f"SELECT id, {project_expr}, {cfg['title_col']} AS title, {cfg['no_col']} AS no,"
+        f" {snippet_select}, updated_at FROM {cfg['table']} WHERE {where}"
+        f" ORDER BY {order} LIMIT ?"
+    )
+    rows = _rows(conn, sql, params + match_params + order_params + [limit])
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        candidates = tuple(
+            ("", row[f"s{idx}"]) for idx in range(len(snippet_cols))
+        ) or (("", ""),)
+        items.append({
+            "id": row["id"],
+            "projectId": None if subject else row["project_id"],
+            "title": row["title"],
+            "no": row["no"] or "",
+            "snippet": _snippet(candidates, tokens),
+            "updatedAt": row["updated_at"],
+        })
+    return items, total
+
+
 def search_knowledge(
     conn: sqlite3.Connection, keyword: str, limit: int, project_id: int | None = None
 ) -> tuple[list[dict[str, Any]], int]:
@@ -424,8 +552,10 @@ def search_all(
             items, type_total = search_cases(conn, text, project_id, per_type)
         elif kind == TYPE_BUG:
             items, type_total = search_bugs(conn, text, project_id, per_type)
-        else:
+        elif kind == TYPE_KNOWLEDGE:
             items, type_total = search_knowledge(conn, text, per_type, project_id)
+        else:
+            items, type_total = _search_simple(conn, kind, text, project_id, per_type)
         if not items:
             continue
         for item in items:

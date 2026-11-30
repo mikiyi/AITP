@@ -249,6 +249,9 @@ def _start_task_queue(app: Flask, cfg: AppConfig) -> None:
     backup_schedule.start_scheduler(cfg.db_path)
     from .services import test_schedule_service
     test_schedule_service.start_scheduler(cfg.db_path)
+    # 评测僵尸跑批回收：worker 崩掉后把心跳超时的 running run 收成 failed
+    from .services import eval_reaper
+    eval_reaper.start_scheduler(cfg.db_path)
 
 
 def _start_env_health_sampler(cfg: AppConfig) -> None:

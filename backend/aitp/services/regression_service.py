@@ -14,18 +14,40 @@ from ..ai.capability_codes import CAP_REGRESSION_GENERATION
 from ..common.time_utils import utcnow_iso
 from ..common.validators import require_int
 from ..errors import AppError, ErrorCode
+from ..repositories.bug_repo import BugRepository
 from ..repositories.project_repo import ProjectRepository
 from ..repositories.regression_repo import (
+    ITEM_NOT_EXECUTED,
     ITEM_RESULTS,
     REGRESSION_DRAFT,
     RISK_LEVELS,
     RegressionItemRepository,
     RegressionRepository,
+    attach_evidence_summaries,
     item_summary,
 )
 from ..repositories.test_case_repo import TestCaseRepository
 from ..repositories.test_env_repo import TestEnvRepository
 from . import execution_protocol, interface_runner, lab_service
+
+
+def _one_item(raw: Any) -> dict[str, Any] | None:
+    """把一条模型产出的回归点整理成入库用的字段表；不合格返回 None。"""
+    if not isinstance(raw, dict):
+        return None
+    title = str(raw.get("title") or "").strip()
+    if not title:
+        return None
+    priority = str(raw.get("priority") or "P1").strip().upper()
+    if priority not in ("P0", "P1", "P2"):
+        priority = "P1"
+    return {
+        "title": title[:200],
+        "module": str(raw.get("module") or "").strip()[:100],
+        "priority": priority,
+        "reason": str(raw.get("reason") or "").strip()[:1000],
+        "verifyTarget": str(raw.get("verifyTarget") or raw.get("verify_target") or "").strip()[:1000],
+    }
 
 
 def _items_from_output(parsed: Any) -> list[dict[str, Any]]:
@@ -42,24 +64,7 @@ def _items_from_output(parsed: Any) -> list[dict[str, Any]]:
                 break
     if not isinstance(parsed, list):
         return []
-    items: list[dict[str, Any]] = []
-    for raw in parsed:
-        if not isinstance(raw, dict):
-            continue
-        title = str(raw.get("title") or "").strip()
-        if not title:
-            continue
-        priority = str(raw.get("priority") or "P1").strip().upper()
-        if priority not in ("P0", "P1", "P2"):
-            priority = "P1"
-        items.append({
-            "title": title,
-            "module": str(raw.get("module") or "").strip(),
-            "priority": priority,
-            "reason": str(raw.get("reason") or "").strip(),
-            "verifyTarget": str(raw.get("verifyTarget") or raw.get("verify_target") or "").strip(),
-        })
-    return items
+    return [item for item in (_one_item(raw) for raw in parsed) if item is not None]
 
 
 def _guard_scope(
@@ -125,6 +130,13 @@ def create_regression(
         "source": source,
         "content": str(content or ""),
     })
+
+
+def _item_out(conn: sqlite3.Connection, row: dict[str, Any] | None) -> dict[str, Any]:
+    """单条明细出参：把证据摘要一起带上，前端存完能立刻回显，不用重拉整张清单。"""
+    if not row:
+        return item_summary({})
+    return item_summary(attach_evidence_summaries(conn, [row])[0])
 
 
 def update_regression(conn: sqlite3.Connection, pk: int, data: dict[str, Any]) -> dict[str, Any]:
@@ -215,10 +227,226 @@ def generate_items(
     return {
         "id": pk,
         "created": created,
-        "items": [item_summary(row) for row in item_repo.list_by_regression(pk)],
+        "items": [item_summary(row) for row in
+                  attach_evidence_summaries(conn, item_repo.list_by_regression(pk))],
         "output": result.output,
         "model": result.model,
         "reviewRequired": result.review_required,
+    }
+
+
+#: 变更范围草稿最多列几条需求/模块，避免把整版需求原文塞进提示词
+SCOPE_REQ_LIMIT = 12
+SCOPE_MODULE_LIMIT = 8
+
+#: AI 产出与现有清单的采纳方式
+ADOPT_APPEND = "append"
+ADOPT_REPLACE = "replace"
+ADOPT_MODES = (ADOPT_APPEND, ADOPT_REPLACE)
+
+
+def _scope_draft(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, Any]:
+    """按清单挂的项目版本，把「该回归什么」的项目内事实汇总成可编辑草稿。
+
+    界面里最卡手的是「变更范围」：小白测试工程师写不出这句话，
+    而 AI 生成又强依赖它。这里全程读库、零模型调用，产出的是草稿不是结论，
+    用户改两个字就能用。
+    """
+    project_id = int(row.get("project_id") or 0)
+    version_id = row.get("version_id")
+    where = ["is_deleted = 0", "project_id = ?"]
+    params: list[Any] = [project_id]
+    if version_id:
+        where.append("version_id = ?")
+        params.append(int(version_id))
+    req_sql = (
+        f"SELECT req_no, title, priority FROM biz_requirement WHERE {' AND '.join(where)}"
+        " ORDER BY id DESC LIMIT ?"
+    )
+    reqs = [dict(r) for r in conn.execute(req_sql, (*params, SCOPE_REQ_LIMIT)).fetchall()]
+    module_where = ["c.is_deleted = 0", "m.is_deleted = 0", "c.project_id = ?"]
+    module_params: list[Any] = [project_id]
+    if version_id:
+        module_where.append("c.version_id = ?")
+        module_params.append(int(version_id))
+    module_sql = (
+        "SELECT DISTINCT m.name AS name FROM biz_test_case c"
+        " JOIN biz_module m ON m.id = c.module_id"
+        f" WHERE {' AND '.join(module_where)} ORDER BY m.name LIMIT ?"
+    )
+    modules = [str(r["name"]) for r in
+               conn.execute(module_sql, (*module_params, SCOPE_MODULE_LIMIT)).fetchall()]
+    open_bugs = BugRepository(conn).open_bug_count(
+        project_id, int(version_id) if version_id else None,
+    )
+    p0_reqs = sum(1 for req in reqs if str(req.get("priority") or "").upper() == "P0")
+
+    reasons: list[str] = []
+    if reqs:
+        reasons.append(f"本版本有 {len(reqs)} 条需求（含 P0 {p0_reqs} 条）")
+    if modules:
+        reasons.append(f"有用例覆盖的功能点 {len(modules)} 个")
+    if open_bugs:
+        reasons.append(f"未闭环缺陷 {open_bugs} 个")
+    if not reasons:
+        reasons.append("本项目/版本还没有需求与缺陷记录，建议先手工描述本次改动")
+
+    if version_id:
+        change_lines = [f"- {req.get('req_no') or ''} {req.get('title') or ''}".strip(" -")
+                        for req in reqs]
+    else:
+        change_lines = [f"- {req.get('title') or ''}".strip(" -") for req in reqs]
+
+    if open_bugs >= 3 or p0_reqs >= 3:
+        risk = "high"
+    elif open_bugs or p0_reqs or reqs:
+        risk = "medium"
+    else:
+        risk = "low"
+
+    return {
+        "changeScope": "\n".join(change_lines),
+        "affectedModules": "、".join(modules),
+        "riskLevel": risk,
+        "reasons": reasons,
+        "hasVersion": bool(version_id),
+        "requirementCount": len(reqs),
+        "openBugCount": open_bugs,
+    }
+
+
+def suggest_scope(conn: sqlite3.Connection, pk: int) -> dict[str, Any]:
+    repo = RegressionRepository(conn)
+    row = repo.get(pk)
+    if row is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "回归清单不存在")
+    draft = _scope_draft(conn, row)
+    draft["id"] = pk
+    # 已填过内容时不覆盖，只把草稿回给界面让用户对照，避免把人工写的冲掉
+    draft["filled"] = {
+        "changeScope": str(row.get("change_scope") or ""),
+        "affectedModules": str(row.get("affected_modules") or ""),
+        "riskLevel": str(row.get("risk_level") or "low"),
+    }
+    return draft
+
+
+def draft_items(
+    conn: sqlite3.Connection,
+    pk: int,
+    *,
+    profile_id: int | None = None,
+    change_scope: str | None = None,
+    affected_modules: str | None = None,
+) -> dict[str, Any]:
+    """跑「回归清单」能力产出草稿，**不落库**。
+
+    旧口径是一键生成即覆盖全部明细（含已填证据），点错一下不可回退；
+    现在拆成草稿 + 采纳两步，界面能先看清单再决定追加还是替换。
+    """
+    repo = RegressionRepository(conn)
+    row = repo.get(pk)
+    if row is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "回归清单不存在")
+    auto_filled: list[str] = []
+    scope = str(change_scope if change_scope is not None else row.get("change_scope") or "").strip()
+    modules = str(
+        affected_modules if affected_modules is not None else row.get("affected_modules") or ""
+    ).strip()
+    if not scope:
+        draft = _scope_draft(conn, row)
+        scope = str(draft.get("changeScope") or "").strip()
+        modules = modules or str(draft.get("affectedModules") or "").strip()
+        if scope:
+            # 补齐的内容落库：既让审计看得见「发出去的是什么」，也让用户能改
+            repo.update(pk, {"change_scope": scope, "affected_modules": modules})
+            row = repo.get(pk) or row
+            auto_filled.append("变更范围")
+    if not scope:
+        raise AppError(
+            ErrorCode.PARAM_ERROR,
+            "还没有可用于生成的「变更范围」：这个版本下没有需求记录，也没手填改动内容。"
+            "请先在概览里写一句本次改了什么（例如「支付回调增加重试」），或先给版本挂上需求。",
+        )
+    variables = {
+        "projectName": _project_name(conn, row.get("project_id"), str(row.get("title") or "")),
+        "changeScope": scope,
+        "affectedModules": modules,
+    }
+    result = lab_service.run_capability(
+        conn, CAP_REGRESSION_GENERATION, variables, profile_id=profile_id,
+    )
+    item_repo = RegressionItemRepository(conn)
+    existing = item_repo.list_by_regression(pk)
+    return {
+        "id": pk,
+        "items": _items_from_output(result.parsed),
+        "output": result.output,
+        "model": result.model,
+        "reviewRequired": result.review_required,
+        "changeScope": scope,
+        "affectedModules": modules,
+        "autoFilled": auto_filled,
+        "existing": {
+            "total": len(existing),
+            "evidenced": sum(1 for item in existing if item.get("evidence_id")),
+            "executed": sum(1 for item in existing
+                            if str(item.get("result") or "not_executed") != "not_executed"),
+        },
+    }
+
+
+def adopt_items(
+    conn: sqlite3.Connection,
+    pk: int,
+    items: list[Any],
+    *,
+    mode: str = ADOPT_APPEND,
+    output: str = "",
+) -> dict[str, Any]:
+    """把草稿写进明细：`append` 只追加，`replace` 才覆盖旧清单。"""
+    repo = RegressionRepository(conn)
+    row = repo.get(pk)
+    if row is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "回归清单不存在")
+    if mode not in ADOPT_MODES:
+        raise AppError(ErrorCode.PARAM_ERROR, "采纳方式只能是 append（追加）或 replace（替换）")
+    normalized = [item for item in (_one_item(raw) for raw in items) if item is not None]
+    if not normalized:
+        raise AppError(ErrorCode.PARAM_ERROR, "没有可采纳的回归点：草稿里每条都要有标题")
+    item_repo = RegressionItemRepository(conn)
+    if mode == ADOPT_REPLACE:
+        item_repo.replace_all(pk, normalized)
+    else:
+        seq = item_repo.next_seq(pk)
+        for item in normalized:
+            item_repo.insert({
+                "regression_id": pk,
+                "seq": seq,
+                "title": item["title"],
+                "module": item["module"],
+                "priority": item["priority"],
+                "reason": item["reason"],
+                "verify_target": item["verifyTarget"],
+                "result": ITEM_NOT_EXECUTED,
+                "remark": "",
+            })
+            seq += 1
+    payload: dict[str, Any] = {"source": "ai"}
+    if output:
+        payload["content"] = str(output)[:20000]
+    repo.update(pk, payload)
+    status = repo.sync_status(pk)
+    stats = repo.stats_of(pk)
+    return {
+        "id": pk,
+        "mode": mode,
+        "created": len(normalized),
+        "status": status,
+        "items": [item_summary(row) for row in
+                  attach_evidence_summaries(conn, item_repo.list_by_regression(pk))],
+        "stats": stats,
+        "coverage": coverage(stats),
     }
 
 
@@ -246,7 +474,7 @@ def add_item(conn: sqlite3.Connection, pk: int, data: dict[str, Any]) -> dict[st
         **_mode_payload(conn, data),
     })
     repo.sync_status(pk)
-    return item_summary(item_repo.get(new_id) or {})
+    return _item_out(conn, item_repo.get(new_id))
 
 
 def _mode_payload(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
@@ -293,7 +521,8 @@ def _check_interface_case(conn: sqlite3.Connection, case_id: int) -> dict[str, A
 
 def update_item(conn: sqlite3.Connection, pk: int, item_id: int, data: dict[str, Any]) -> dict[str, Any]:
     repo = RegressionRepository(conn)
-    if repo.get(pk) is None:
+    regression = repo.get(pk)
+    if regression is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "回归清单不存在")
     item_repo = RegressionItemRepository(conn)
     row = item_repo.get(item_id)
@@ -317,6 +546,18 @@ def update_item(conn: sqlite3.Connection, pk: int, item_id: int, data: dict[str,
         payload["priority"] = priority
     if "remark" in data:
         payload["remark"] = str(data["remark"] or "")
+    evidence = _manual_evidence(data, str(payload.get("remark") or row.get("remark") or ""))
+    if not evidence and exec_mode == EXEC_MANUAL and row.get("evidence_id"):
+        # 先填证据、再改结论是清单页的常规顺序：库里那份摘要要算「已附证据」，
+        # 否则用户按提示补完证据再标通过，仍会被「没有证据」挡回去，等于死循环。
+        stored = attach_evidence_summaries(conn, [dict(row)])[0]
+        carried = {
+            "request_summary": str(stored.get("request_summary") or ""),
+            "response_summary": str(stored.get("response_summary") or ""),
+            "log_summary": str(stored.get("log_summary") or ""),
+        }
+        if any(carried.values()):
+            evidence = {"attachment_ids": [], **carried}
     if "result" in data:
         result = str(data["result"])
         if result not in ITEM_RESULTS:
@@ -332,23 +573,31 @@ def update_item(conn: sqlite3.Connection, pk: int, item_id: int, data: dict[str,
                 "本接口仍可改标题、优先级、绑定用例与环境。"
                 "确实要人工判结论，请把执行方式改为 manual 并按要求附证据。",
             )
-        evidence = _manual_evidence(data, str(payload.get("remark") or row.get("remark") or ""))
         if result == "passed" and not evidence:
             _reject_without_evidence([f"{item_id}（{str(row.get('title') or '')[:30]}）"])
         payload["result"] = result
         payload["executed_at"] = utcnow_iso()
         payload["executed_by"] = str(data.get("executedBy") or "local")
-        if evidence:
-            payload["evidence_id"] = execution_protocol.capture_regression_item(
-                conn, item=row, regression=repo.get(pk) or {}, result=result,
-                exec_mode=exec_mode,
-                remark=str(payload.get("remark") or row.get("remark") or ""),
-                executed_by=str(data.get("executedBy") or "local"),
-                duration_ms=data.get("durationMs"), **evidence,
-            )
+    elif evidence and exec_mode == EXEC_AUTO:
+        raise AppError(
+            ErrorCode.ILLEGAL_OPERATION,
+            f"回归点「{str(row.get('title') or '')[:30]}」是自动执行项，证据由服务端真跑生成，"
+            "不能手工补写；要人工判定请先标为 manual。",
+        )
+    if evidence:
+        # 「只补证据、不改结论」也要落证据号：界面先填证据再标通过是常见顺序，
+        # 早先这条路径会被静默丢掉，用户看到「已填证据」刷新一下就没了。
+        payload["evidence_id"] = execution_protocol.capture_regression_item(
+            conn, item=row, regression=regression,
+            result=str(payload.get("result") or row.get("result") or ITEM_NOT_EXECUTED),
+            exec_mode=exec_mode,
+            remark=str(payload.get("remark") or row.get("remark") or ""),
+            executed_by=str(data.get("executedBy") or "local"),
+            duration_ms=data.get("durationMs"), **evidence,
+        )
     item_repo.update(item_id, payload)
     repo.sync_status(pk)
-    return item_summary(item_repo.get(item_id) or {})
+    return _item_out(conn, item_repo.get(item_id))
 
 
 def delete_item(conn: sqlite3.Connection, pk: int, item_id: int) -> dict[str, Any]:

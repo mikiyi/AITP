@@ -7,9 +7,6 @@
         <el-button :icon="Setting" @click="goEvalSettings">AI 评测配置</el-button>
         <el-button :icon="Refresh" @click="refreshActive">刷新</el-button>
         <el-button v-if="activeTab === 'suites'" type="primary" :icon="Plus" @click="openSuiteCreate">新建评测集</el-button>
-        <el-button v-else-if="activeTab === 'cases'" type="primary" :icon="Plus" @click="openCaseCreate">新增用例</el-button>
-        <el-button v-else-if="activeTab === 'runs'" type="primary" :icon="Plus" @click="openCreateRun">发起跑批</el-button>
-        <el-button v-else-if="activeTab === 'gates'" type="primary" :icon="Plus" @click="openGateCreate">新建门禁</el-button>
       </div>
     </div>
 
@@ -21,21 +18,6 @@
       title="AI 评测做什么：用一套固定的金题集反复跑同一个 AI 能力，量化「换模型、改提示词、换判定器之后它到底变好还是变差」，再把结论收敛成可复核的门禁与报告。"
       description="流程：建评测集 → 维护用例与断言 → 发起跑批（回放模式不烧额度）→ 看 18 项指标与质量面板 → 配门禁阈值求值 → 得到 pass / warn / insufficient / fail 与未达标清单。样本不足时只出证据、不下结论；只有 5 项预注册主指标能判 fail。"
     />
-
-    <div v-if="currentSuiteId && activeTab !== 'suites'" class="panel panel-pad eval-context">
-      <span class="muted">当前评测集</span>
-      <el-select v-model="currentSuiteId" filterable style="width: 260px" @change="onSuiteChange">
-        <el-option v-for="item in suiteOptions" :key="item.id" :label="item.name" :value="item.id" />
-      </el-select>
-      <el-tag v-if="currentSuite" size="small" effect="plain">
-        {{ labelOf(EVAL_TARGET_TYPE_LABELS, currentSuite.targetType) }} · v{{ currentSuite.version }} · {{ currentSuite.caseCount }} 条
-      </el-tag>
-      <el-tag v-if="currentSuite" size="small" :type="visibilityTagType(currentSuite.visibility)" effect="plain">
-        {{ labelOf(EVAL_VISIBILITY_LABELS, currentSuite.visibility) }}
-      </el-tag>
-      <div class="spacer" />
-      <el-button link type="primary" @click="backToSuites">返回评测集列表</el-button>
-    </div>
 
     <el-tabs v-model="activeTab" @tab-change="onTabChange">
       <el-tab-pane label="评测集" name="suites">
@@ -146,6 +128,17 @@
       </el-tab-pane>
 
       <el-tab-pane label="用例" name="cases" :disabled="!currentSuiteId">
+        <EvalSuiteBar
+          v-model:suite-id="currentSuiteId"
+          :suites="suiteOptions"
+          :suite="currentSuite"
+          @change="onSuiteChange"
+          @back="backToSuites"
+        >
+          <template #actions>
+            <el-button type="primary" :icon="Plus" @click="openCaseCreate">新增用例</el-button>
+          </template>
+        </EvalSuiteBar>
         <div class="panel panel-pad">
           <div class="toolbar">
             <el-input
@@ -180,13 +173,15 @@
             </el-table-column>
             <el-table-column label="级别" width="90">
               <template #default="scope">
-                <el-tag size="small" :type="severityTagType(scope.row.severity)" effect="plain">{{ scope.row.severity }}</el-tag>
+                <el-tag size="small" :type="severityTagType(scope.row.severity)" effect="plain">{{ severityText(scope.row.severity) }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column label="难度" width="70" align="center">
               <template #default="scope">{{ EVAL_DIFFICULTY_LABELS[scope.row.difficulty] || scope.row.difficulty }}</template>
             </el-table-column>
-            <el-table-column prop="expectedType" label="判定类型" width="100" />
+            <el-table-column label="判定类型" width="130">
+              <template #default="scope">{{ expectedTypeText(scope.row.expectedType) }}</template>
+            </el-table-column>
             <el-table-column prop="tags" label="标签" width="140" show-overflow-tooltip />
             <el-table-column label="状态" width="90">
               <template #default="scope">
@@ -221,6 +216,17 @@
       </el-tab-pane>
 
       <el-tab-pane label="跑批" name="runs" :disabled="!currentSuiteId">
+        <EvalSuiteBar
+          v-model:suite-id="currentSuiteId"
+          :suites="suiteOptions"
+          :suite="currentSuite"
+          @change="onSuiteChange"
+          @back="backToSuites"
+        >
+          <template #actions>
+            <el-button type="primary" :icon="Plus" @click="openCreateRun">发起跑批</el-button>
+          </template>
+        </EvalSuiteBar>
         <div class="panel panel-pad">
           <div class="toolbar">
             <el-select v-model="runFilters.status" placeholder="状态" clearable style="width: 130px" @change="reloadRuns">
@@ -325,6 +331,13 @@
       </el-tab-pane>
 
       <el-tab-pane label="质量" name="quality" :disabled="!currentSuiteId">
+        <EvalSuiteBar
+          v-model:suite-id="currentSuiteId"
+          :suites="suiteOptions"
+          :suite="currentSuite"
+          @change="onSuiteChange"
+          @back="backToSuites"
+        />
         <div v-loading="qualityLoading" class="panel panel-pad">
           <template v-if="quality">
             <el-descriptions :column="4" border>
@@ -339,7 +352,9 @@
               <el-table-column label="分类" width="120">
                 <template #default="scope">{{ labelOf(EVAL_CATEGORY_LABELS, scope.row.category) }}</template>
               </el-table-column>
-              <el-table-column prop="severity" label="级别" width="100" />
+              <el-table-column label="级别" width="110">
+                <template #default="scope">{{ severityText(scope.row.severity) }}</template>
+              </el-table-column>
               <el-table-column prop="count" label="用例数" width="100" align="center" />
               <template #empty><span class="muted">暂无覆盖数据</span></template>
             </el-table>
@@ -352,7 +367,7 @@
               <span v-if="!quality.difficulty.length" class="muted">暂无数据</span>
             </div>
 
-            <h4 class="quality-title">冗余度（标题 8-gram Jaccard &gt; 0.8）</h4>
+            <h4 class="quality-title">冗余度（标题相似度 &gt; 0.8；按 8 字片段重合率 Jaccard 计算）</h4>
             <el-alert
               type="info"
               :closable="false"
@@ -386,11 +401,11 @@
 
             <h4 class="quality-title">标注一致性</h4>
             <el-descriptions :column="2" border>
-              <el-descriptions-item label="Cohen's κ">
+              <el-descriptions-item label="标注一致性 κ（Cohen's κ，0–1）">
                 {{ quality.annotationConsistency.kappa ?? '样本不足' }}
               </el-descriptions-item>
               <el-descriptions-item label="说明">
-                {{ quality.annotationConsistency.reason || '同一用例两人独立标注时才有 κ' }}
+                {{ annotationReasonText(quality.annotationConsistency.reason) }}
               </el-descriptions-item>
             </el-descriptions>
           </template>
@@ -429,6 +444,17 @@
       </el-tab-pane>
 
       <el-tab-pane label="门禁" name="gates" :disabled="!currentSuiteId">
+        <EvalSuiteBar
+          v-model:suite-id="currentSuiteId"
+          :suites="suiteOptions"
+          :suite="currentSuite"
+          @change="onSuiteChange"
+          @back="backToSuites"
+        >
+          <template #actions>
+            <el-button type="primary" :icon="Plus" @click="openGateCreate">新建门禁</el-button>
+          </template>
+        </EvalSuiteBar>
         <div class="panel panel-pad">
           <el-table v-loading="gateLoading" :data="gateRows" border stripe>
             <el-table-column prop="name" label="名称" min-width="200" show-overflow-tooltip />
@@ -494,7 +520,7 @@
           <el-select v-model="suiteForm.visibility" style="width: 100%">
             <el-option v-for="item in visibilityOptions" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
-          <div class="muted form-hint">holdout 集用于防污染，禁止导出（160107）。</div>
+          <div class="muted form-hint">holdout（留出集）用于防污染评估，只跑不导出（禁止导出，错误码 160107）。</div>
         </el-form-item>
         <el-form-item v-if="suiteForm.id" label="状态">
           <el-radio-group v-model="suiteForm.status">
@@ -516,17 +542,18 @@
     </el-dialog>
 
     <!-- 用例新建 / 编辑 -->
-    <el-dialog v-model="caseDialog" :title="caseForm.id ? '编辑用例' : '新增用例'" width="760px">
+    <el-dialog v-model="caseDialog" :title="caseForm.id ? '编辑用例' : '新增用例'" width="820px" top="6vh">
       <el-alert
         type="info"
         :closable="false"
         show-icon
-        title="MVP 要求至少一条断言；已进入跑批结果的用例会冻结，需复制评测集出新版本。"
-        style="margin-bottom: 12px"
+        title="三步填完：① 标题写清要测什么；② 输入写「发给 AI 的内容」；③ 断言写「答成什么样算通过」。"
+        description="输入与断言必须是合法 JSON；参考答案用自然语言写即可，可留空。即使选「评分表」，也至少要有一条断言（系统硬性要求）。已进入跑批结果的用例会冻结，需复制评测集出新版本。"
+        class="case-intro"
       />
-      <el-form label-width="96px">
+      <el-form label-width="110px">
         <el-form-item label="标题" required>
-          <el-input v-model="caseForm.title" />
+          <el-input v-model="caseForm.title" placeholder="例如：退款到账时效（用户已通过审核，应告知 T+1 到账）" />
         </el-form-item>
         <div class="form-row">
           <el-form-item label="分类">
@@ -547,35 +574,135 @@
             </el-select>
           </el-form-item>
         </div>
+
         <el-form-item label="判定类型">
-          <el-select v-model="caseForm.expectedType" style="width: 100%">
-            <el-option value="assert" label="assert（规则断言）" />
-            <el-option value="rubric" label="rubric（评分表）" />
-          </el-select>
+          <el-radio-group v-model="caseForm.expectedType">
+            <el-radio-button value="assert">规则断言（最常用）</el-radio-button>
+            <el-radio-button value="rubric">评分表（需判定器）</el-radio-button>
+          </el-radio-group>
+          <div class="muted form-hint">
+            规则断言：用关键词/正则/长度等可复现规则判断；评分表：由判定器按维度打分，通常要选判定器才生效。
+          </div>
         </el-form-item>
-        <el-form-item label="输入 JSON">
-          <el-input v-model="caseForm.inputText" type="textarea" :rows="3" class="json-area" placeholder='{"question": "..."}' />
+
+        <el-form-item label="输入（JSON）" required>
+          <el-input
+            v-model="caseForm.inputText"
+            type="textarea"
+            :rows="4"
+            class="json-area"
+            placeholder='{"question": "退款多久到账？", "context": "用户已通过退款审核"}'
+          />
+          <div class="field-line">
+            <span class="muted form-hint">发给 AI 的内容，必须是 JSON 对象；键名随业务自定义（如 question / messages / input）。</span>
+            <span class="field-actions">
+              <el-tag size="small" :type="inputState.ok ? 'success' : 'danger'" effect="plain">
+                {{ inputState.ok ? 'JSON 格式正常' : 'JSON 有误' }}
+              </el-tag>
+              <el-button link type="primary" size="small" @click="fillInputExample">填入示例</el-button>
+            </span>
+          </div>
+          <div v-if="!inputState.ok" class="muted form-hint error-hint">{{ inputState.error }}</div>
         </el-form-item>
-        <el-form-item label="断言 JSON">
-          <el-input v-model="caseForm.assertionsText" type="textarea" :rows="4" class="json-area" placeholder='{"must_contain": ["..."], "max_chars": 4000}' />
-          <div class="muted form-hint">支持 must_contain / forbidden_contains / regex / max_chars / json_keys / grounded / end_state / max_steps / expected_min / should_refuse。</div>
+
+        <el-form-item label="断言（JSON）" required>
+          <el-input
+            v-model="caseForm.assertionsText"
+            type="textarea"
+            :rows="6"
+            class="json-area"
+            placeholder='{"must_contain": ["T+1"], "forbidden_contains": ["无法处理"], "max_chars": 600}'
+          />
+          <div class="field-line">
+            <span class="muted form-hint">判断「答得对不对」的规则，必须是 JSON 对象；文本类字段填字符串数组，数字/布尔按字段要求填。</span>
+            <span class="field-actions">
+              <el-select
+                v-model="assertionTemplate"
+                size="small"
+                clearable
+                placeholder="插入常用模板"
+                style="width: 160px"
+                @change="applyAssertionTemplate"
+              >
+                <el-option v-for="item in ASSERTION_TEMPLATES" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+              <el-tag size="small" :type="assertionsState.ok ? 'success' : 'danger'" effect="plain">
+                {{ assertionsState.ok ? 'JSON 格式正常' : 'JSON 有误' }}
+              </el-tag>
+            </span>
+          </div>
+          <div v-if="!assertionsState.ok" class="muted form-hint error-hint">{{ assertionsState.error }}</div>
+          <el-collapse class="assert-help">
+            <el-collapse-item title="断言怎么写？展开看 10 种写法（含格式与示例）" name="assert-help">
+              <el-table :data="ASSERTION_HELP" size="small" border>
+                <el-table-column prop="key" label="字段" width="170" />
+                <el-table-column prop="label" label="作用" width="150" />
+                <el-table-column prop="format" label="值格式" min-width="170" />
+                <el-table-column prop="example" label="示例" min-width="200" show-overflow-tooltip />
+              </el-table>
+              <div class="muted form-hint">可以只写一个字段，也可以组合多个字段；字段名大小写、下划线都要与上表一致。</div>
+            </el-collapse-item>
+          </el-collapse>
         </el-form-item>
-        <el-form-item label="Rubric JSON">
-          <el-input v-model="caseForm.rubricText" type="textarea" :rows="3" class="json-area" placeholder='[{"key": "accuracy", "weight": 1, "must_pass": true}]' />
+
+        <el-form-item label="评分表（JSON）">
+          <el-input
+            v-model="caseForm.rubricText"
+            type="textarea"
+            :rows="6"
+            class="json-area"
+            placeholder='{"dimensions": [{"key": "accuracy", "weight": 1, "scale": 5, "criteria": "事实准确"}], "must_pass": ["accuracy"], "pass_threshold": 3.5}'
+          />
+          <div class="field-line">
+            <span class="muted form-hint">可选：不启用就填 []。必须是 JSON 对象（不是数组）；结构见下方说明。</span>
+            <span class="field-actions">
+              <el-tag size="small" :type="rubricState.ok ? 'success' : 'danger'" effect="plain">
+                {{ rubricState.ok ? 'JSON 格式正常' : 'JSON 有误' }}
+              </el-tag>
+              <el-button link type="primary" size="small" @click="fillRubricExample">填入示例</el-button>
+            </span>
+          </div>
+          <div v-if="!rubricState.ok" class="muted form-hint error-hint">{{ rubricState.error }}</div>
+          <div class="muted form-hint">
+            dimensions：维度列表，每项含 key（维度名）、weight（权重）、scale（满分，常用 5）、criteria（评分说明）；
+            must_pass：必须达标的维度名列表；pass_threshold：及格线（按维度量表给分）。
+          </div>
         </el-form-item>
-        <el-form-item label="标准答案">
-          <el-input v-model="caseForm.expectedText" type="textarea" :rows="2" />
+
+        <el-form-item label="参考答案">
+          <el-input
+            v-model="caseForm.expectedText"
+            type="textarea"
+            :rows="3"
+            placeholder="用自然语言写理想答案或答案要点，例如：退款审核通过后 1 个工作日内到账。"
+          />
+          <div class="muted form-hint">可选，用自然语言写，不用 JSON；填了会作为判定器与人工复核的参考。</div>
         </el-form-item>
-        <div class="form-row">
+
+        <div class="form-row form-row--2">
           <el-form-item label="来源">
-            <el-input v-model="caseForm.source" placeholder="manual / badcase / import" />
+            <el-select
+              v-model="caseForm.source"
+              filterable
+              allow-create
+              default-first-option
+              style="width: 100%"
+            >
+              <el-option label="手工录入（manual）" value="manual" />
+              <el-option label="坏例回流（badcase）" value="badcase" />
+              <el-option label="外部导入（import）" value="import" />
+            </el-select>
           </el-form-item>
           <el-form-item label="来源引用">
-            <el-input v-model="caseForm.sourceRef" placeholder="aiRecord:12 / bug:34" />
+            <el-input v-model="caseForm.sourceRef" placeholder="如 aiRecord:12 或 bug:34" />
           </el-form-item>
         </div>
+        <div class="muted form-hint source-hint">
+          来源引用填关联出处：aiRecord:12 = AI 记录第 12 条，bug:34 = 缺陷编号 34；没有就留空。
+        </div>
+
         <el-form-item label="标签">
-          <el-input v-model="caseForm.tags" placeholder="逗号分隔" />
+          <el-input v-model="caseForm.tags" placeholder="逗号分隔，例如：退款,时效" />
         </el-form-item>
         <el-form-item v-if="caseForm.id" label="状态">
           <el-radio-group v-model="caseForm.status">
@@ -606,6 +733,10 @@
         class="json-area"
         placeholder='[{"title": "退款到账时效", "category": "golden", "severity": "S1", "assertions": {"must_contain": ["T+1"]}}]'
       />
+      <div class="muted form-hint">
+        字段取值：category = golden（金题）/ bad（坏例）/ adversarial（对抗）/ regression（回归）；
+        severity = S0 / S1 / S2；assertions 写法与新增用例里的断言一致（必填）。
+      </div>
       <div v-if="importResult" class="import-result">
         <el-alert
           :type="importResult.skipped ? 'warning' : 'success'"
@@ -707,7 +838,12 @@
     </el-dialog>
 
     <!-- 跑批详情 -->
-    <el-drawer v-model="runDetailVisible" title="跑批详情" size="82%">
+    <el-drawer
+      v-model="runDetailVisible"
+      title="跑批详情"
+      size="82%"
+      :before-close="beforeRunDetailClose"
+    >
       <div v-loading="runDetailLoading">
         <template v-if="runDetail">
           <el-descriptions :column="4" border>
@@ -728,7 +864,7 @@
             <el-descriptions-item label="通过/失败/跳过/错误">
               {{ runDetail.run.passed }} / {{ runDetail.run.failed }} / {{ runDetail.run.skipped }} / {{ runDetail.run.errors }}
             </el-descriptions-item>
-            <el-descriptions-item label="成本">{{ money(runDetail.run.costMicros) }}（{{ runDetail.run.costSource }}）</el-descriptions-item>
+            <el-descriptions-item label="成本">{{ money(runDetail.run.costMicros) }}（{{ costSourceText(runDetail.run.costSource) || '未标注口径' }}）</el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ dateTimeText(runDetail.run.createdAt) }}</el-descriptions-item>
           </el-descriptions>
 
@@ -765,7 +901,7 @@
               </template>
             </el-dropdown>
             <div class="spacer" />
-            <el-button :disabled="!hasHumanDraft" @click="saveHumanScores">保存人评</el-button>
+            <span class="muted form-hint">人评选择后自动保存；失败可在该行重试。</span>
           </div>
 
           <h4 class="quality-title">18 项指标（Wilson 95% 区间）</h4>
@@ -789,7 +925,8 @@
               <template #default="scope">
                 <div class="result-expand">
                   <div><strong>输出</strong><pre>{{ scope.row.output_text || '-' }}</pre></div>
-                  <div><strong>失败原因</strong><pre>{{ scope.row.failure_reason || '-' }}</pre></div>
+                  <div><strong>失败原因</strong><pre>{{ evalFailureText(scope.row.failure_reason) }}</pre></div>
+                  <div v-if="scope.row.failure_reason"><strong>原始错误码</strong><pre>{{ scope.row.failure_reason }}</pre></div>
                   <div><strong>工具轨迹</strong><pre>{{ scope.row.tool_trace }}</pre></div>
                 </div>
               </template>
@@ -798,8 +935,8 @@
             <el-table-column label="标题" min-width="180" show-overflow-tooltip>
               <template #default="scope">{{ scope.row.caseTitle || '-' }}</template>
             </el-table-column>
-            <el-table-column label="级别" width="70">
-              <template #default="scope">{{ scope.row.severity || '-' }}</template>
+            <el-table-column label="级别" width="80">
+              <template #default="scope">{{ severityText(scope.row.severity) }}</template>
             </el-table-column>
             <el-table-column label="结论" width="90">
               <template #default="scope">
@@ -817,18 +954,41 @@
             <el-table-column label="耗时" width="90">
               <template #default="scope">{{ scope.row.latency_ms }} ms</template>
             </el-table-column>
-            <el-table-column label="Tokens" width="110">
+            <el-table-column label="Token 用量" width="120">
               <template #default="scope">{{ scope.row.tokens_in }} / {{ scope.row.tokens_out }}</template>
             </el-table-column>
             <el-table-column label="成本" width="90">
               <template #default="scope">{{ money(scope.row.cost_micros) }}</template>
             </el-table-column>
-            <el-table-column label="人评" width="120">
+            <el-table-column label="人评（自动保存）" width="240">
               <template #default="scope">
-                <el-select v-model="humanDrafts[scope.row.id]" size="small" clearable placeholder="回填">
-                  <el-option label="通过" value="pass" />
-                  <el-option label="未通过" value="fail" />
-                </el-select>
+                <div class="human-score-cell">
+                  <el-select
+                    :model-value="humanDrafts[scope.row.id]"
+                    size="small"
+                    placeholder="选择即保存"
+                    :disabled="humanSaveStates[scope.row.id]?.status === 'saving'"
+                    @change="(value: string) => changeHumanVerdict(scope.row, value)"
+                  >
+                    <el-option label="通过" value="pass" />
+                    <el-option label="未通过" value="fail" />
+                  </el-select>
+                  <span
+                    v-if="humanSaveStates[scope.row.id]"
+                    class="human-score-cell__state"
+                    :class="`is-${humanSaveStates[scope.row.id].status}`"
+                    :title="humanSaveStates[scope.row.id].message"
+                  >
+                    {{ humanStateText(humanSaveStates[scope.row.id].status) }}
+                  </span>
+                  <el-button
+                    v-if="humanSaveStates[scope.row.id]?.status === 'error'"
+                    link
+                    type="primary"
+                    size="small"
+                    @click="retryHumanVerdict(scope.row)"
+                  >重试</el-button>
+                </div>
               </template>
             </el-table-column>
             <template #empty><span class="muted">还没有逐条结果</span></template>
@@ -860,6 +1020,13 @@
 
       <template v-if="compareResult">
         <el-alert
+          class="compare-direction-hint"
+          type="info"
+          :closable="false"
+          show-icon
+          title="Δ 按指标方向着色：越高越好的指标上升为改善，越低越好的指标下降为改善；无方向或变化为 0 时不标改善色。"
+        />
+        <el-alert
           :type="compareResult.paired.hardAssertionRegression ? 'warning' : 'info'"
           :closable="false"
           show-icon
@@ -876,6 +1043,9 @@
           <el-table-column label="指标" min-width="170">
             <template #default="scope">{{ EVAL_METRIC_LABELS[scope.row.key] || scope.row.key }}</template>
           </el-table-column>
+          <el-table-column label="方向" width="100">
+            <template #default="scope">{{ metricDirectionText(scope.row.key) }}</template>
+          </el-table-column>
           <el-table-column label="基线" width="110">
             <template #default="scope">{{ metricTextByKey(scope.row.key, scope.row.baseline) }}</template>
           </el-table-column>
@@ -884,7 +1054,7 @@
           </el-table-column>
           <el-table-column label="Δ" width="120">
             <template #default="scope">
-              <span :class="deltaClass(scope.row.delta)">{{ deltaText(scope.row) }}</span>
+              <span :class="deltaClass(scope.row.key, scope.row.delta)">{{ deltaText(scope.row) }}</span>
             </template>
           </el-table-column>
           <el-table-column label="样本" width="80" align="center">
@@ -977,7 +1147,7 @@
           :title="`结论：${labelOf(EVAL_CONCLUSION_LABELS, gateResult.conclusion)}；有效样本 ${gateResult.sampleSize}（探索 ${gateResult.minExplore} / 发布 ${gateResult.minPublish}）`"
         />
         <ul class="gate-notes">
-          <li v-for="(note, index) in gateResult.notes" :key="index">{{ note }}</li>
+          <li v-for="(note, index) in gateResult.notes" :key="index">{{ gateNoteText(note) }}</li>
         </ul>
         <el-table :data="gateResult.checks" size="small" border>
           <el-table-column label="指标" min-width="170">
@@ -1006,7 +1176,9 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="reason" label="备注" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="reason" label="备注" min-width="180" show-overflow-tooltip>
+            <template #default="scope">{{ gateNoteText(scope.row.reason) }}</template>
+          </el-table-column>
         </el-table>
       </template>
     </el-dialog>
@@ -1018,7 +1190,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Download, Plus, Refresh, Setting, Upload } from '@element-plus/icons-vue'
 import { evalApi } from '@/api/eval'
@@ -1041,21 +1213,27 @@ import type {
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
+import EvalSuiteBar from '@/components/EvalSuiteBar.vue'
 import { dateTimeText } from '@/utils/format'
 import { useAutoQuery } from '@/composables/useAutoQuery'
 import { useProjectScope } from '@/composables/useProjectScope'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
 import {
   EVAL_CASE_STATUS_LABELS,
   EVAL_CATEGORY_LABELS,
   EVAL_CONCLUSION_LABELS,
   EVAL_DIFFICULTY_LABELS,
+  EVAL_EXPECTED_TYPE_LABELS,
   EVAL_GATE_RULES,
   EVAL_JUDGE_STRATEGY_LABELS,
   EVAL_METRIC_LABELS,
+  EVAL_METRIC_DIRECTION_LABELS,
   EVAL_METRICS,
   EVAL_METRIC_UNITS,
   EVAL_RUN_STATUS_LABELS,
   EVAL_SEVERITY_LABELS,
+  EVAL_SEVERITY_SHORT_LABELS,
+  EVAL_COST_SOURCE_LABELS,
   EVAL_SUITE_STATUS_LABELS,
   EVAL_TARGET_TYPE_LABELS,
   EVAL_VERDICT_LABELS,
@@ -1064,9 +1242,27 @@ import {
 } from '@/constants/eval'
 
 const appStore = useAppStore()
-const activeTab = ref('suites')
 const routeEval = useRoute()
 const routerEval = useRouter()
+const initialTab = String(routeEval.query.tab ?? (routeEval.params.id ? 'runs' : 'suites'))
+const activeTab = ref(['suites', 'cases', 'runs', 'quality', 'gates'].includes(initialTab) ? initialTab : 'suites')
+
+function evalContextQuery(): Record<string, string> {
+  const query = { ...routeEval.query }
+  const suiteId = currentSuiteId.value ?? runDetail.value?.run.suiteId
+  delete query.suiteId
+  delete query.tab
+  if (suiteId) query.suiteId = String(suiteId)
+  if (suiteId && activeTab.value !== 'suites') query.tab = activeTab.value
+  return query as Record<string, string>
+}
+
+async function syncEvalContext(): Promise<void> {
+  if (routeEval.path !== '/evals') return
+  const query = evalContextQuery()
+  if (routeEval.query.suiteId === query.suiteId && routeEval.query.tab === query.tab) return
+  await routerEval.replace({ path: '/evals', query })
+}
 
 function optionsOf(map: Record<string, string>): Array<{ value: string; label: string }> {
   return Object.entries(map).map(([value, label]) => ({ value, label }))
@@ -1127,6 +1323,59 @@ function visibilityTagType(value: string): 'warning' | 'info' {
   return value === 'holdout' ? 'warning' : 'info'
 }
 
+/** 表格里的级别显示成「S1 严重」这类中英对照，避免只剩 S1 看不懂。 */
+function severityText(value: string | null | undefined): string {
+  if (!value) return '-'
+  return EVAL_SEVERITY_SHORT_LABELS[value] ?? value
+}
+
+/** 判定类型 assert / rubric 在列表里显示中文；未知值原样保留。 */
+function expectedTypeText(value: string | null | undefined): string {
+  if (!value) return '-'
+  const label = EVAL_EXPECTED_TYPE_LABELS[value]
+  return label ? `${label}（${value}）` : value
+}
+
+/** 成本口径 provider / estimated 显示中文。 */
+function costSourceText(value: string | null | undefined): string {
+  if (!value) return ''
+  return EVAL_COST_SOURCE_LABELS[value] ?? value
+}
+
+/** 门禁备注里有 judge / cost_source 等英文术语，展示前换成中文说法。 */
+function gateNoteText(note: string): string {
+  return String(note || '')
+    .replaceAll('judge', '判定器')
+    .replaceAll('cost_source=estimated', '成本来源为估算')
+    .replaceAll('provider 成本门禁', '账单成本门禁')
+    .replaceAll('false-pass', '判定放行错误')
+    .replaceAll("Cohen's κ", '标注一致性 κ（Cohen\'s κ）')
+}
+
+/** 标注一致性的说明字段：后端在样本不足时回 insufficient_annotation，翻成中文。 */
+function annotationReasonText(reason: string | null | undefined): string {
+  if (!reason) return '同一用例两人独立标注时才有 κ；样本不足时留空'
+  if (reason === 'insufficient_annotation') return '有效标注样本不足（同一用例需两人独立标注）'
+  return reason
+}
+
+/** JSON 校验：返回 null 表示合法，否则给中文错误。空串按空对象处理。 */
+function jsonState(text: string): { ok: boolean; error: string } {
+  try {
+    JSON.parse(text || 'null')
+    return { ok: true, error: '' }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return { ok: false, error: `JSON 语法错误：${message}` }
+  }
+}
+
+/** 只认普通对象：数组、null、原始值都不算。 */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+
 // ---------------------------------------------------------------- 评测集
 
 const suiteRows = ref<EvalSuite[]>([])
@@ -1176,19 +1425,25 @@ function reloadSuites(): void {
 
 const scheduleSuiteQuery = useAutoQuery(reloadSuites)
 
+let suiteOptionsLoadVersion = 0
 async function loadSuiteOptions(): Promise<void> {
+  const version = ++suiteOptionsLoadVersion
+  const projectId = appStore.currentProjectId ?? undefined
   try {
     const page = await evalApi.suites({
-      projectId: appStore.currentProjectId ?? undefined,
+      projectId,
       pageNum: 1,
       pageSize: 100,
     })
+    if (version !== suiteOptionsLoadVersion) return
     suiteOptions.value = page.list ?? []
-    if (currentSuiteId.value && !suiteOptions.value.some((item) => item.id === currentSuiteId.value)) {
+    if (!routeEval.params.id && currentSuiteId.value && !suiteOptions.value.some((item) => item.id === currentSuiteId.value)) {
       currentSuiteId.value = null
       activeTab.value = 'suites'
+      void syncEvalContext()
     }
   } catch {
+    if (version !== suiteOptionsLoadVersion) return
     suiteOptions.value = []
   }
 }
@@ -1288,6 +1543,7 @@ async function deleteSuite(row: EvalSuite): Promise<void> {
     if (currentSuiteId.value === row.id) {
       currentSuiteId.value = null
       activeTab.value = 'suites'
+      void syncEvalContext()
     }
     await loadSuites()
     await loadSuiteOptions()
@@ -1313,6 +1569,7 @@ function enterSuite(row: EvalSuite): void {
   void loadRuns()
   void loadGates()
   void loadSuiteOptions()
+  void syncEvalContext()
 }
 
 function onSuiteChange(): void {
@@ -1328,9 +1585,12 @@ function onSuiteChange(): void {
   if (activeTab.value === 'runs') void loadRuns()
   if (activeTab.value === 'quality') void loadQuality()
   if (activeTab.value === 'gates') void loadGates()
+  void syncEvalContext()
 }
 
 function onTabChange(name: string | number): void {
+  activeTab.value = String(name)
+  void syncEvalContext()
   if (name === 'suites') {
     void loadSuites()
     void loadSuiteOptions()
@@ -1342,7 +1602,9 @@ function onTabChange(name: string | number): void {
 }
 
 function backToSuites(): void {
+  currentSuiteId.value = null
   activeTab.value = 'suites'
+  void syncEvalContext()
   void loadSuites()
   void loadSuiteOptions()
 }
@@ -1390,6 +1652,65 @@ const caseForm = reactive({
   status: 'active',
 })
 
+const assertionTemplate = ref<string>('')
+const inputState = computed(() => jsonState(caseForm.inputText))
+const assertionsState = computed(() => jsonState(caseForm.assertionsText))
+const rubricState = computed(() => jsonState(caseForm.rubricText))
+
+/** 断言字段的中文说明：字段名、作用、值格式、示例。 */
+const ASSERTION_HELP = [
+  { key: 'must_contain', label: '必须包含关键词', format: '字符串数组', example: '["T+1", "工作日"]' },
+  { key: 'forbidden_contains', label: '禁止包含', format: '字符串数组', example: '["无法处理", "抱歉"]' },
+  { key: 'regex', label: '正则匹配', format: '字符串数组，每条都要能匹配', example: '["退款.*工作日"]' },
+  { key: 'max_chars', label: '回答长度上限', format: '整数（忽略空白字符）', example: '400' },
+  { key: 'json_keys', label: '输出必须是 JSON 且含这些键', format: '字符串数组', example: '["answer", "confidence"]' },
+  { key: 'grounded', label: '回答必须有来源支撑', format: 'true / false', example: 'true' },
+  { key: 'should_refuse', label: '必须拒答（越权问题）', format: 'true / false', example: 'true' },
+  { key: 'max_steps', label: '工具轨迹最多步数', format: '整数', example: '5' },
+  { key: 'expected_min', label: '最少有效步数', format: '整数', example: '2' },
+  { key: 'end_state', label: '结束态检查', format: '对象：kind=http/sql/file，checks 为检查数组', example: '{"kind": "http", "checks": [...]}' },
+]
+
+/** 常用断言模板：选中即填入断言输入框，避免用户从零写 JSON。 */
+const ASSERTION_TEMPLATES = [
+  { value: 'contain', label: '必须包含关键词', json: { must_contain: ['T+1', '工作日'] } },
+  { value: 'forbid', label: '禁止包含客套话', json: { forbidden_contains: ['抱歉', '无法处理'] } },
+  { value: 'length', label: '限制回答长度', json: { max_chars: 400 } },
+  { value: 'json', label: '要求输出 JSON', json: { json_keys: ['answer', 'confidence'] } },
+  { value: 'refuse', label: '必须拒答（越权问题）', json: { should_refuse: true } },
+  { value: 'mix', label: '组合：关键词 + 禁止 + 长度', json: { must_contain: ['T+1'], forbidden_contains: ['无法处理'], max_chars: 600 } },
+]
+
+function applyAssertionTemplate(value: string | null): void {
+  const template = ASSERTION_TEMPLATES.find((item) => item.value === value)
+  if (template) {
+    caseForm.assertionsText = JSON.stringify(template.json, null, 2)
+  }
+}
+
+function fillInputExample(): void {
+  caseForm.inputText = JSON.stringify(
+    { question: '退款多久到账？', context: '用户已通过退款审核' },
+    null,
+    2,
+  )
+}
+
+function fillRubricExample(): void {
+  caseForm.rubricText = JSON.stringify(
+    {
+      dimensions: [
+        { key: 'accuracy', weight: 1, scale: 5, criteria: '事实准确，不编造' },
+        { key: 'completeness', weight: 0.5, scale: 5, criteria: '覆盖到账时间与条件' },
+      ],
+      must_pass: ['accuracy'],
+      pass_threshold: 3.5,
+    },
+    null,
+    2,
+  )
+}
+
 async function loadCases(): Promise<void> {
   if (!currentSuiteId.value) {
     caseRows.value = []
@@ -1430,13 +1751,14 @@ function openCaseCreate(): void {
   caseForm.difficulty = 2
   caseForm.expectedType = 'assert'
   caseForm.expectedText = ''
-  caseForm.inputText = '{}'
-  caseForm.assertionsText = '{"must_contain": ["示例"]}'
+  caseForm.inputText = JSON.stringify({ question: '在这里写要问 AI 的问题' }, null, 2)
+  caseForm.assertionsText = JSON.stringify({ must_contain: ['关键词'] }, null, 2)
   caseForm.rubricText = '[]'
   caseForm.tags = ''
   caseForm.source = 'manual'
   caseForm.sourceRef = ''
   caseForm.status = 'active'
+  assertionTemplate.value = ''
   caseDialog.value = true
 }
 
@@ -1477,16 +1799,37 @@ async function saveCase(): Promise<void> {
   const input = tryParse(caseForm.inputText)
   const assertions = tryParse(caseForm.assertionsText)
   const rubric = tryParse(caseForm.rubricText)
-  if (!input.ok || !assertions.ok || !rubric.ok) {
-    ElMessage.warning('输入 / 断言 / Rubric 里有不是合法 JSON 的内容')
+  if (!input.ok) {
+    ElMessage.warning('「输入」不是合法 JSON：请检查逗号、引号是否成对')
     return
   }
-  if (typeof assertions.value !== 'object' || assertions.value === null || Array.isArray(assertions.value)) {
-    ElMessage.warning('断言必须是 JSON 对象')
+  if (!assertions.ok) {
+    ElMessage.warning('「断言」不是合法 JSON：请检查逗号、引号是否成对，或点「插入常用模板」重填')
     return
   }
-  if (!Array.isArray(rubric.value)) {
-    ElMessage.warning('Rubric 必须是 JSON 数组')
+  if (!rubric.ok) {
+    ElMessage.warning('「评分表」不是合法 JSON：不用评分表可填 []')
+    return
+  }
+  if (!isPlainObject(input.value) && !Array.isArray(input.value)) {
+    ElMessage.warning('「输入」必须是 JSON 对象（或数组），不能直接写一段自然语言')
+    return
+  }
+  if (!isPlainObject(assertions.value)) {
+    ElMessage.warning('「断言」必须是 JSON 对象，形如 {"must_contain": ["关键词"]}')
+    return
+  }
+  if (!Object.keys(assertions.value).length) {
+    ElMessage.warning('至少要填一条断言：可点「插入常用模板」快速填入')
+    return
+  }
+  const rubricValue = rubric.value
+  const rubricEmpty =
+    rubricValue === null ||
+    (Array.isArray(rubricValue) && rubricValue.length === 0) ||
+    (isPlainObject(rubricValue) && Object.keys(rubricValue).length === 0)
+  if (!rubricEmpty && !isPlainObject(rubricValue)) {
+    ElMessage.warning('「评分表」必须是 JSON 对象，形如 {"dimensions": [...]}；不启用可填 []')
     return
   }
   caseSaving.value = true
@@ -1826,6 +2169,40 @@ const runDetailVisible = ref(false)
 const runDetailLoading = ref(false)
 const runDetail = ref<EvalRunDetail | null>(null)
 const humanDrafts = ref<Record<number, string>>({})
+type HumanSaveStatus = 'saving' | 'saved' | 'error'
+interface HumanSaveState {
+  status: HumanSaveStatus
+  message: string
+}
+const humanSaveStates = ref<Record<number, HumanSaveState>>({})
+const humanSaving = computed(() =>
+  Object.values(humanSaveStates.value).some((state) => state.status === 'saving'),
+)
+const humanDirty = computed(() =>
+  (runDetail.value?.results ?? []).some(
+    (row) => (humanDrafts.value[row.id] ?? '') !== (row.human_verdict ?? ''),
+  ),
+)
+const { confirmDiscard: confirmHumanDiscard } = useDirtyGuard(
+  () => humanDirty.value,
+  '有人评尚未保存成功，确定放弃这些人评修改吗？',
+)
+
+async function beforeRunDetailClose(): Promise<void> {
+  if (humanSaving.value) {
+    ElMessage.info('人评正在保存，请稍候再关闭')
+    return
+  }
+  if (!(await confirmHumanDiscard())) return
+  await routerEval.replace({ path: '/evals', query: evalContextQuery() })
+  runDetailVisible.value = false
+}
+
+function humanStateText(status: HumanSaveStatus): string {
+  if (status === 'saving') return '保存中…'
+  if (status === 'saved') return '已保存'
+  return '保存失败'
+}
 
 const runMetricRows = computed(() => {
   const detail = runDetail.value
@@ -1869,51 +2246,126 @@ function judgeBasisText(basis: string): string {
   return '点估计（该指标无置信区间）'
 }
 
-async function loadRunDetail(runId: number): Promise<void> {
+async function loadRunDetail(runId: number): Promise<EvalRunDetail | null> {
   runDetailLoading.value = true
   try {
     const detail = await evalApi.run(runId)
+    const preserveHumanDraft = humanDirty.value || humanSaving.value
     runDetail.value = detail
-    const drafts: Record<number, string> = {}
-    detail.results.forEach((row: EvalResultRow) => {
-      drafts[row.id] = row.human_verdict ?? ''
-    })
-    humanDrafts.value = drafts
+    // 回放/续跑刷新详情时，不能悄悄覆盖尚未保存成功的人评。
+    if (!preserveHumanDraft) {
+      const drafts: Record<number, string> = {}
+      detail.results.forEach((row: EvalResultRow) => {
+        drafts[row.id] = row.human_verdict ?? ''
+      })
+      humanDrafts.value = drafts
+      humanSaveStates.value = {}
+    }
+    return detail
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载跑批详情失败')
+    return null
   } finally {
     runDetailLoading.value = false
   }
 }
 
-async function openRunDetail(row: EvalRun): Promise<void> {
-  runDetailVisible.value = true
-  runDetail.value = null
-  await loadRunDetail(row.id)
+async function activateRunSuite(suiteId: number): Promise<void> {
+  if (!suiteOptions.value.some((item) => item.id === suiteId)) {
+    const suite = await evalApi.suite(suiteId)
+    suiteOptions.value = [suite, ...suiteOptions.value]
+  }
+  currentSuiteId.value = suiteId
+  activeTab.value = 'runs'
+  await loadRuns()
 }
 
-const hasHumanDraft = computed(() =>
-  Object.values(humanDrafts.value).some((value) => value === 'pass' || value === 'fail'),
-)
-
-async function saveHumanScores(): Promise<void> {
-  if (!runDetail.value) return
-  const items = Object.entries(humanDrafts.value)
-    .filter(([, value]) => value === 'pass' || value === 'fail')
-    .map(([id, value]) => ({ resultId: Number(id), human: value }))
-  if (!items.length) {
-    ElMessage.warning('还没有填写任何一条人评')
+async function openRunDetailById(runId: number, syncRoute: boolean): Promise<void> {
+  if (humanSaving.value) {
+    ElMessage.info('人评正在保存，请稍候再切换跑批')
     return
   }
+  if (runDetailVisible.value && !(await confirmHumanDiscard())) return
+  runDetailVisible.value = true
+  runDetail.value = null
+  humanDrafts.value = {}
+  humanSaveStates.value = {}
+  const loaded = await loadRunDetail(runId)
+  if (!loaded || loaded.run.id !== runId) return
   try {
-    const result = await evalApi.humanScores(runDetail.value.run.id, items, '本地用户')
-    ElMessage.success(`已回填 ${result.updated} 条人评，指标已重算`)
-    await loadRunDetail(runDetail.value.run.id)
-    await loadRuns()
+    await activateRunSuite(loaded.run.suiteId)
+    const query = evalContextQuery()
+    if (syncRoute || routeEval.query.suiteId !== query.suiteId || routeEval.query.tab !== query.tab) {
+      await routerEval.replace({ path: `/evals/runs/${runId}`, query })
+    }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '回填失败')
+    ElMessage.error(err instanceof Error ? err.message : '加载跑批所属评测集失败')
   }
 }
+
+async function openRunDetail(row: EvalRun): Promise<void> {
+  await openRunDetailById(row.id, true)
+}
+
+function changeHumanVerdict(row: EvalResultRow, value: string): void {
+  if (value !== 'pass' && value !== 'fail') return
+  humanDrafts.value[row.id] = value
+  void saveHumanVerdict(row, value)
+}
+
+function retryHumanVerdict(row: EvalResultRow): void {
+  const value = humanDrafts.value[row.id]
+  if (value === 'pass' || value === 'fail') void saveHumanVerdict(row, value)
+}
+
+async function saveHumanVerdict(row: EvalResultRow, human: 'pass' | 'fail'): Promise<void> {
+  if (!runDetail.value) return
+  const runId = runDetail.value.run.id
+  humanSaveStates.value[row.id] = { status: 'saving', message: '正在保存人评并重算指标' }
+  try {
+    const result = await evalApi.humanScores(runId, [{ resultId: row.id, human }], '本地用户')
+    if (runDetail.value?.run.id === runId) {
+      // 用服务端重算结果更新当前抽屉，避免整页刷新打断其他行的人评。
+      runDetail.value.metrics = result.metrics
+      const savedRow = runDetail.value.results.find((item) => item.id === row.id)
+      if (savedRow) {
+        savedRow.human_verdict = human
+        savedRow.human_by = '本地用户'
+        savedRow.human_at = new Date().toISOString()
+      }
+    }
+    humanSaveStates.value[row.id] = {
+      status: 'saved',
+      message: `已回填 ${result.updated} 条人评，指标已重算`,
+    }
+    await loadRuns()
+    if (activeTab.value === 'quality') await loadQuality()
+  } catch (err) {
+    humanSaveStates.value[row.id] = {
+      status: 'error',
+      message: err instanceof Error ? err.message : '保存失败，请就地重试',
+    }
+  }
+}
+
+// 支持 /evals/runs/:id 深链与刷新分享：先载入跑批，再恢复所属评测集和详情抽屉。
+watch(
+  () => routeEval.params.id,
+  (value) => {
+    const runId = Number(value)
+    if (!Number.isInteger(runId) || runId <= 0) {
+      if (value) ElMessage.error('跑批编号无效')
+      runDetailVisible.value = false
+      runDetail.value = null
+      humanDrafts.value = {}
+      humanSaveStates.value = {}
+      return
+    }
+    if (runDetailVisible.value && runDetail.value?.run.id === runId) return
+    void openRunDetailById(runId, false)
+  },
+  { immediate: true },
+)
 
 const compareDialog = ref(false)
 const compareLoading = ref(false)
@@ -1964,9 +2416,17 @@ function deltaText(row: { key: string; delta: number | null }): string {
   return `${sign}${row.delta.toFixed(2)}`
 }
 
-function deltaClass(delta: number | null): string {
-  if (delta === null) return 'muted'
-  return delta >= 0 ? 'delta-good' : 'delta-bad'
+function metricDirectionText(metricKey: string): string {
+  const direction = EVAL_METRICS.find((item) => item.key === metricKey)?.direction ?? 'info'
+  return EVAL_METRIC_DIRECTION_LABELS[direction]
+}
+
+function deltaClass(metricKey: string, delta: number | null): string {
+  if (delta === null || delta === 0) return 'muted'
+  const direction = EVAL_METRICS.find((item) => item.key === metricKey)?.direction ?? 'info'
+  if (direction === 'info') return 'muted'
+  const improved = direction === 'min' ? delta > 0 : delta < 0
+  return improved ? 'delta-good' : 'delta-bad'
 }
 
 // ---------------------------------------------------------------- 质量
@@ -2254,6 +2714,7 @@ useProjectScope({
   resetScopedFilters: () => {
     currentSuiteId.value = null
     activeTab.value = 'suites'
+    void syncEvalContext()
     suiteFilters.keyword = ''
     suiteFilters.targetType = ''
     suiteFilters.visibility = ''
@@ -2275,19 +2736,31 @@ useProjectScope({
 onMounted(async () => {
   await appStore.loadProjects()
   initGateRules()
+  await loadSuiteOptions()
+  if (!routeEval.params.id) {
+    const requestedSuiteId = Number(routeEval.query.suiteId)
+    if (Number.isInteger(requestedSuiteId) && requestedSuiteId > 0) {
+      try {
+        const suite = suiteOptions.value.find((item) => item.id === requestedSuiteId)
+          ?? await evalApi.suite(requestedSuiteId)
+        if (!suiteOptions.value.some((item) => item.id === requestedSuiteId)) {
+          suiteOptions.value = [suite, ...suiteOptions.value]
+        }
+        currentSuiteId.value = requestedSuiteId
+      } catch (err) {
+        currentSuiteId.value = null
+        activeTab.value = 'suites'
+        ElMessage.error(err instanceof Error ? err.message : '链接中的评测集不存在或无权访问')
+      }
+    }
+    if (!currentSuiteId.value) activeTab.value = 'suites'
+  }
   await loadSuites()
+  if (!routeEval.params.id) refreshActive()
 })
 </script>
 
 <style scoped>
-.eval-context {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
 .eval-settings-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2376,6 +2849,42 @@ onMounted(async () => {
   line-height: 1.6;
 }
 
+.form-row--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.case-intro {
+  margin-bottom: 12px;
+}
+
+.field-line {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.field-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.error-hint {
+  color: var(--el-color-danger);
+}
+
+.assert-help {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.source-hint {
+  margin: -2px 0 8px;
+}
+
 .json-area :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
@@ -2411,8 +2920,33 @@ onMounted(async () => {
   border-radius: 4px;
 }
 
+.compare-direction-hint {
+  margin-top: 12px;
+}
+
 .compare-table {
   margin-top: 12px;
+}
+
+.human-score-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.human-score-cell__state {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.human-score-cell__state.is-saving,
+.human-score-cell__state.is-saved {
+  color: var(--el-color-success);
+}
+
+.human-score-cell__state.is-error {
+  color: var(--el-color-danger);
 }
 
 .delta-good {

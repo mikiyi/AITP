@@ -54,10 +54,11 @@ FILTERS = {
     "assignee": "assignee",
     "versionId": "version_id",
 }
+# 引用类列（module_id/version_id）不进白名单，统一走驼峰 check_ref 校验
 WRITE_FIELDS = {
-    "title", "severity", "status", "priority", "bug_type", "description",
+    "title", "severity", "priority", "bug_type", "description",
     "expected_result", "actual_result", "assignee", "reporter", "version", "env",
-    "module", "module_id", "version_id",
+    "module",
 }
 
 
@@ -150,7 +151,10 @@ def list_bugs() -> Response:
     page_num, page_size = page_args()
     repo = BugRepository(conn)
     filters = query_filters(FILTERS)
-    page = repo.list(filters, keyword_of() or None, page_num=page_num, page_size=page_size)
+    page = repo.list(
+        filters, keyword_of() or None, page_num=page_num, page_size=page_size,
+        order_by=request.args.get("orderBy"), order=request.args.get("orderDir"),
+    )
     payload = page_payload(page)
     payload["list"] = attach_version_codes(conn, [_to_public(_with_steps(row)) for row in payload["list"]])
     return ok(payload)
@@ -389,14 +393,11 @@ def update_bug(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "缺陷不存在")
     data = body()
-    payload = {k: v for k, v in data.items() if k in WRITE_FIELDS and k != "status"}
+    if "status" in data:
+        raise AppError(ErrorCode.PARAM_ERROR, "请通过详情页状态流转修改")
+    payload = {k: v for k, v in data.items() if k in WRITE_FIELDS}
     reject_project_move(data, row.get("project_id"), "缺陷")
     payload.pop("project_id", None)
-    requested_status = None
-    if "status" in data:
-        requested_status = check_choice(data.get("status"), BUG_STATUS, "status")
-        if not requested_status:
-            raise AppError(ErrorCode.PARAM_ERROR, "status 不能为空")
     if "versionId" in data:
         payload["version_id"] = check_ref_project(
             conn, "biz_project_version", data["versionId"],
@@ -420,12 +421,6 @@ def update_bug(pk: str) -> Response:
     if "steps" in data:
         payload["steps_json"] = dumps(data.get("steps") or [])
     repo.update(target, payload)
-    if requested_status and requested_status != row["status"]:
-        repo.transition(
-            target, requested_status,
-            operator=str(data.get("operator") or ""),
-            comment=str(data.get("transitionComment") or "编辑时更新状态"),
-        )
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_BUG, target,
           str(payload.get("title", row.get("title", "")) or ""), {"fields": sorted(payload.keys())})
@@ -440,6 +435,9 @@ def delete_bug(pk: str) -> Response:
     row = repo.get(target)
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "缺陷不存在")
+    project_id = scope_arg()
+    if project_id is not None:
+        guard_project_scope(row, project_id, "缺陷")
     repo.soft_delete(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_BUG, target,
@@ -451,8 +449,12 @@ def delete_bug(pk: str) -> Response:
 def batch_delete_bugs() -> Response:
     """批量删除缺陷；已删除或不存在的 id 归入 skipped。"""
     conn = db()
-    ids = ids_of(body())
-    return ok(batch_soft_delete(conn, BugRepository(conn), ids, audit_service.RESOURCE_BUG))
+    data = body()
+    ids = ids_of(data)
+    return ok(batch_soft_delete(
+        conn, BugRepository(conn), ids, audit_service.RESOURCE_BUG,
+        project_id=optional_int(data.get("projectId"), "projectId"),
+    ))
 
 
 @bp.post("/<pk>/transition")

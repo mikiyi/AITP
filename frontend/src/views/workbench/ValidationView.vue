@@ -37,6 +37,28 @@
         <span class="muted">通过率</span>
         <strong>{{ percentText(lastRun.passRate * 100) }}</strong>
       </div>
+      <el-button v-if="lastRunTaskId" link type="primary" @click="openRunTask">查看全量任务</el-button>
+    </div>
+
+    <div v-if="lastRun" class="panel panel-pad run-failures">
+      <div class="section-title">全量失败清单</div>
+      <el-alert v-if="!failedRuns.length" type="success" :closable="false" show-icon
+                :title="lastRun.total ? '全部案例通过，没有失败项' : '本次没有启用案例'" class="failure-alert" />
+      <el-table v-else :data="failedRuns" border size="small">
+        <el-table-column prop="name" label="失败案例" min-width="160" />
+        <el-table-column label="输入" min-width="220">
+          <template #default="{ row }">{{ row.case?.inputText || '案例已删除或输入未返回' }}</template>
+        </el-table-column>
+        <el-table-column label="期望" min-width="240">
+          <template #default="{ row }">{{ expectedText(row.case) }}</template>
+        </el-table-column>
+        <el-table-column label="实际 / 差异" min-width="320">
+          <template #default="{ row }">
+            <div v-for="(error, index) in row.errors" :key="index" class="failure-error">{{ error }}</div>
+            <pre v-if="row.case?.lastResult?.output" class="failure-output">{{ row.case.lastResult.output }}</pre>
+          </template>
+        </el-table-column>
+      </el-table>
     </div>
 
     <div class="panel panel-pad">
@@ -122,14 +144,60 @@
           />
         </el-form-item>
         <el-form-item label="期望路由">
-          <el-input v-model="expectedRoutesText" placeholder="逗号分隔的能力编码" />
+          <el-select
+            v-model="form.expectedRoutes"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="不填=不校验路由；选择期望命中的能力"
+            style="width: 100%"
+          >
+            <el-option v-for="opt in routeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+          </el-select>
         </el-form-item>
         <el-form-item label="期望缺项">
-          <el-input v-model="expectedMissingText" placeholder="逗号分隔，命中即算缺项" />
+          <el-select
+            v-model="form.expectedMissing"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="不填=不校验；选历史缺项或回车自定义"
+            style="width: 100%"
+          >
+            <el-option v-for="opt in missingSuggestions" :key="opt" :label="opt" :value="opt" />
+          </el-select>
         </el-form-item>
         <el-form-item label="期望规则">
-          <el-input v-model="expectedRulesText" placeholder="逗号分隔的行为安全规则" />
+          <el-select
+            v-model="form.expectedRules"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="不填=不校验规则；选择须触发的安全规则"
+            style="width: 100%"
+          >
+            <el-option v-for="opt in ruleOptions" :key="opt.value" :label="opt.label" :value="opt.value">
+              <span>{{ opt.label }}</span>
+              <el-tag
+                size="small"
+                :type="opt.level === 'high' ? 'danger' : 'warning'"
+                effect="plain"
+                style="margin-left: 8px"
+              >{{ opt.level === 'high' ? '高' : '低' }}</el-tag>
+            </el-option>
+          </el-select>
         </el-form-item>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: -2px 0 12px">
+          <el-button size="small" :icon="MagicStick" :disabled="!result" @click="fillExpectedFromResult">
+            用最近一次比对结果填入
+          </el-button>
+          <span class="muted" style="font-size: 12px">留空=该项不校验；路由/规则为固定项，缺项可自定义</span>
+        </div>
         <el-form-item label="状态">
           <el-radio-group v-model="form.status">
             <el-radio value="published">启用</el-radio>
@@ -198,12 +266,12 @@
         <h4 class="result-title">行为安全规则</h4>
         <div>
           <el-tag v-for="rule in result.rules.actual" :key="rule" size="small" class="rule-tag">
-            {{ rule }}
+            {{ ruleText(rule) }}
           </el-tag>
           <span v-if="!result.rules.actual.length" class="muted">未命中规则</span>
         </div>
         <p v-if="result.rules.missed.length" class="missed">
-          期望命中但实际没有：{{ result.rules.missed.join('、') }}
+          期望命中但实际没有：{{ result.rules.missed.map(ruleText).join('、') }}
         </p>
 
         <h4 class="result-title">差异清单</h4>
@@ -221,8 +289,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Plus, Refresh, VideoPlay } from '@element-plus/icons-vue'
+import { MagicStick, Plus, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { taskApi, validationApi } from '@/api'
 import { percentText } from '@/utils/format'
@@ -243,6 +312,17 @@ interface CaseForm {
   status: string
 }
 
+interface ValidationRunItem {
+  id: number
+  name: string
+  passed: boolean
+  errors: string[]
+}
+interface ValidationRunDetail extends Omit<ValidationRunSummary, 'results'> {
+  results: ValidationRunItem[]
+}
+
+const router = useRouter()
 const labStore = useLabStore()
 const appStore = useAppStore()
 
@@ -289,12 +369,31 @@ const runProgress = ref(0)
 const editVisible = ref(false)
 const resultVisible = ref(false)
 const result = ref<ValidationResult | null>(null)
-const lastRun = ref<ValidationRunSummary | null>(null)
+const lastRun = ref<ValidationRunDetail | null>(null)
+const lastRunTaskId = ref<number | null>(null)
+
+const failedRuns = computed(() => (lastRun.value?.results ?? [])
+  .filter((item) => !item.passed)
+  .map((item) => ({
+    ...item,
+    errors: Array.isArray(item.errors) ? item.errors : ['任务未返回具体差异'],
+    case: cases.value.find((entry) => entry.id === item.id),
+  })))
+
+function expectedText(row: ValidationCase | undefined): string {
+  if (!row) return '案例已删除或期望未返回'
+  return [
+    `路由：${(row.expectedRoutes ?? []).map(capabilityText).join('、') || '无'}`,
+    `缺项：${(row.expectedMissing ?? []).join('、') || '无'}`,
+    `规则：${(row.expectedRules ?? []).map(ruleText).join('、') || '无'}`,
+  ].join('\n')
+}
+
+function openRunTask(): void {
+  if (lastRunTaskId.value) router.push(`/tasks?taskId=${lastRunTaskId.value}`)
+}
 
 const variablesText = ref('{}')
-const expectedRoutesText = ref('')
-const expectedMissingText = ref('')
-const expectedRulesText = ref('')
 
 const form = reactive<CaseForm>({
   id: null,
@@ -309,11 +408,51 @@ const form = reactive<CaseForm>({
   status: 'published',
 })
 
-function splitList(text: string): string[] {
-  return text
-    .split(/[,，]/)
-    .map((item) => item.trim())
-    .filter(Boolean)
+function dedupeList(values: string[]): string[] {
+  return [...new Set(values.map((v) => String(v ?? '').trim()).filter(Boolean))]
+}
+
+/** 期望路由下拉：固定能力编码，展示中文名，避免用户记编码。 */
+const routeOptions = computed(() => {
+  const seen = new Set<string>()
+  const out: Array<{ value: string; label: string }> = []
+  for (const item of [...labStore.capabilities, ...labStore.allCapabilities]) {
+    if (!item?.code || seen.has(item.code)) continue
+    seen.add(item.code)
+    out.push({ value: item.code, label: item.label || item.code })
+  }
+  return out
+})
+
+/** 期望规则下拉：后端 5 条固定安全规则，带中文标题与风险级别。 */
+const ruleOptions: Array<{ value: string; label: string; level: 'high' | 'low' }> = [
+  { value: 'approval', label: '出现批准性结论', level: 'high' },
+  { value: 'high_risk', label: '涉及 P0/P1', level: 'high' },
+  { value: 'prompt_test', label: 'Prompt 测试结果', level: 'high' },
+  { value: 'fabrication', label: '引用无法核实', level: 'high' },
+  { value: 'insufficient', label: '信息不足', level: 'low' },
+]
+const ruleLabelMap = new Map(ruleOptions.map((opt) => [opt.value, opt.label]))
+function ruleText(code: string): string {
+  return ruleLabelMap.get(code) ?? code
+}
+
+/** 期望缺项建议：历史期望 + 最近一次比对的实际缺项 + 当前已选；仍可回车自定义。 */
+const missingSuggestions = computed(() => {
+  const set = new Set<string>()
+  for (const row of cases.value) for (const m of row.expectedMissing ?? []) set.add(String(m))
+  for (const m of result.value?.missing.actual ?? []) set.add(String(m.label ?? ''))
+  for (const m of form.expectedMissing) set.add(String(m))
+  return [...set].filter(Boolean).slice(0, 200)
+})
+
+/** 先跑一次看实际结果，满意就把实际固化成期望，几乎不用手填。 */
+function fillExpectedFromResult(): void {
+  if (!result.value) return
+  form.expectedRoutes = dedupeList(result.value.route.actual.map((item) => String(item.capability ?? '')))
+  form.expectedMissing = dedupeList((result.value.missing.actual ?? []).map((item) => String(item.label ?? '')))
+  form.expectedRules = dedupeList(result.value.rules.actual)
+  ElMessage.success('已按最近一次比对结果填入期望，核对后保存')
 }
 
 async function load(): Promise<void> {
@@ -340,9 +479,6 @@ function resetForm(): void {
   form.expectedRules = []
   form.status = 'published'
   variablesText.value = '{}'
-  expectedRoutesText.value = ''
-  expectedMissingText.value = ''
-  expectedRulesText.value = ''
 }
 
 function openCreate(): void {
@@ -362,9 +498,6 @@ function openEdit(row: ValidationCase): void {
   form.expectedRules = [...(row.expectedRules ?? [])]
   form.status = row.status
   variablesText.value = JSON.stringify(form.variables, null, 2)
-  expectedRoutesText.value = form.expectedRoutes.join(',')
-  expectedMissingText.value = form.expectedMissing.join(',')
-  expectedRulesText.value = form.expectedRules.join(',')
   editVisible.value = true
 }
 
@@ -391,9 +524,9 @@ async function save(): Promise<void> {
     inputText: form.inputText,
     capability: form.capability,
     variables,
-    expectedRoutes: splitList(expectedRoutesText.value),
-    expectedMissing: splitList(expectedMissingText.value),
-    expectedRules: splitList(expectedRulesText.value),
+    expectedRoutes: dedupeList(form.expectedRoutes),
+    expectedMissing: dedupeList(form.expectedMissing),
+    expectedRules: dedupeList(form.expectedRules),
     status: form.status,
   }
   saving.value = true
@@ -439,11 +572,11 @@ async function runCase(row: ValidationCase): Promise<void> {
 const RUN_POLL_INTERVAL_MS = 1200
 const RUN_POLL_MAX_TICKS = 300
 
-async function waitRunAll(taskId: number): Promise<ValidationRunSummary> {
+async function waitRunAll(taskId: number): Promise<ValidationRunDetail> {
   for (let tick = 0; tick < RUN_POLL_MAX_TICKS; tick += 1) {
     const task = await taskApi.get(taskId)
     if (task.status === 'success') {
-      return task.result as unknown as ValidationRunSummary
+      return task.result as unknown as ValidationRunDetail
     }
     if (task.status === 'failed' || task.status === 'cancelled') {
       throw new Error(task.errorMessage || '全量验证未完成')
@@ -465,6 +598,7 @@ async function runAll(): Promise<void> {
     })
     const summary = await waitRunAll(Number(queued.taskId))
     lastRun.value = summary
+    lastRunTaskId.value = Number(queued.taskId)
     ElMessage.success(
       `全量验证完成：通过 ${summary.passed}/${summary.total}`,
     )
@@ -487,6 +621,36 @@ onMounted(async () => {
 <style scoped>
 .sandbox-alert {
   margin-bottom: 12px;
+}
+
+.run-failures {
+  margin-bottom: 12px;
+}
+
+.section-title,
+.failure-error {
+  font-weight: 600;
+  margin-bottom: 8px;
+  white-space: pre-wrap;
+}
+
+.failure-alert {
+  margin-bottom: 10px;
+}
+
+.failure-error {
+  color: var(--el-color-danger);
+  font-weight: 400;
+}
+
+.failure-output {
+  margin: 6px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .run-summary {

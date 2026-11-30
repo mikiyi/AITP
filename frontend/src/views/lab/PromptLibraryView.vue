@@ -73,7 +73,12 @@
       <el-empty v-if="!filtered.length && !loading" description="没有匹配的提示词" :image-size="80" />
     </div>
 
-    <el-drawer v-model="detailVisible" :title="current?.title ?? '提示词详情'" size="52%">
+    <el-drawer
+      v-model="detailVisible"
+      :title="current?.title ?? '提示词详情'"
+      size="52%"
+      :before-close="beforeDetailClose"
+    >
       <template v-if="current">
         <el-descriptions :column="2" border>
           <el-descriptions-item label="编码">
@@ -163,6 +168,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import { labApi } from '@/api'
 import type { PromptTemplate } from '@/api/types'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
 
 const templates = ref<PromptTemplate[]>([])
 const keyword = ref('')
@@ -194,6 +200,16 @@ const dirty = computed(() => {
   }
   return draft.value !== (current.value.body ?? '')
 })
+
+const { confirmDiscard } = useDirtyGuard(
+  () => dirty.value,
+  '提示词正文尚未保存，确定放弃修改吗？',
+)
+
+async function beforeDetailClose(): Promise<void> {
+  if (saving.value || !(await confirmDiscard())) return
+  detailVisible.value = false
+}
 
 const filtered = computed(() => {
   const key = keyword.value.trim().toLowerCase()
@@ -244,6 +260,7 @@ function filter(): void {
 let openSeq = 0
 
 async function open(item: PromptTemplate): Promise<void> {
+  if (detailVisible.value && (saving.value || !(await confirmDiscard()))) return
   const seq = ++openSeq
   current.value = { ...item }
   draft.value = item.body ?? ''
@@ -284,7 +301,6 @@ async function save(): Promise<void> {
     current.value = { ...saved, defaultBody: target.defaultBody }
     draft.value = saved.body ?? ''
     syncCard(saved)
-    ElMessage.success('正文已保存，之后的 AI 调用都用这一版')
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存失败')
   } finally {

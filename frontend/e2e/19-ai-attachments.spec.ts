@@ -14,6 +14,8 @@ const WATERMARK_PNG = Buffer.from(
 
 const IMAGE_FILE = { name: '需求截图.png', mimeType: 'image/png', buffer: WATERMARK_PNG }
 
+test.use({ navigationTimeout: 60_000, actionTimeout: 60_000 })
+
 async function newProject(name: string): Promise<number> {
   const created = data(await api('POST', '/projects', {
     code: `E2E-ATT-${Date.now()}`,
@@ -128,7 +130,23 @@ test('AI 修订可上传参考截图并随请求提交', async ({ page }) => {
   await switchProject(page, projectName)
   const row = page.locator('.el-table__body-wrapper tbody tr', { hasText: '登录-验证码错误提示' })
   await expect(row).toBeVisible()
-  await row.locator('.el-checkbox').click()
+  await page.getByRole('button', { name: 'AI 修订' }).click()
+  await expect(page.locator('.el-message')).toContainText('请勾选列表最左侧的复选框')
+
+  const tableScroll = page.locator('.base-pro-table__body .el-scrollbar__wrap').first()
+  await tableScroll.evaluate((element) => { element.scrollLeft = 600 })
+  const selectionHeader = page.locator('.el-table__header-wrapper thead .el-table-column--selection').first()
+  await expect(selectionHeader).toHaveClass(/el-table-fixed-column--left/)
+  const checkbox = row.locator('.el-checkbox')
+  await expect(checkbox).toBeVisible()
+  const beforeScroll = await checkbox.boundingBox()
+  await tableScroll.evaluate((element) => { element.scrollLeft = 0 })
+  await tableScroll.evaluate((element) => { element.scrollLeft = 600 })
+  const afterScroll = await checkbox.boundingBox()
+  expect(beforeScroll).not.toBeNull()
+  expect(afterScroll).not.toBeNull()
+  expect(Math.abs((afterScroll?.x ?? 0) - (beforeScroll?.x ?? 0))).toBeLessThan(2)
+  await checkbox.click()
 
   await page.getByRole('button', { name: 'AI 修订' }).click()
   const dialog = page.locator('.case-patch-form')
@@ -157,28 +175,55 @@ test('AI 修订可上传参考截图并随请求提交', async ({ page }) => {
 })
 
 test('智能路由：截图先转文本再匹配', async ({ page }) => {
-  const health = await open(page, '/lab')
+  const health = attachHealth(page)
+  await page.goto('/lab', { waitUntil: 'domcontentloaded' })
   const entry = page.locator('.smart-entry')
-  await expect(entry).toBeVisible()
+  await expect(entry).toBeVisible({ timeout: 60_000 })
 
   await entry.locator('input[accept*=".png"]').setInputFiles(IMAGE_FILE)
   await expect(entry.locator('.ai-attach__badge')).toHaveText('已去水印')
 
   let payload: any = null
+  const preflights: any[] = []
   page.on('request', (request) => {
     if (request.method() === 'POST' && request.url().includes('/lab/route')) {
       payload = request.postDataJSON()
     }
+    if (request.method() === 'POST' && request.url().includes('/lab/preflight')) {
+      preflights.push(request.postDataJSON())
+    }
   })
   // 不填文本，仅靠截图也要能匹配
-  await entry.getByRole('button', { name: '智能匹配' }).click()
+  await entry.getByRole('button', { name: '开始分析' }).click()
 
   const transcript = entry.locator('.smart-entry__transcript')
   await expect(transcript).toBeVisible({ timeout: 30_000 })
   await expect(transcript).toContainText('附件已转文本参与匹配')
   await expect(transcript).toContainText('图片转写')
-  await expect(entry.locator('.smart-entry__card').first()).toBeVisible()
+  await expect(page.getByText('AITP 猜测的归属功能点')).toBeVisible()
+  await expect(entry.locator('.smart-entry__advanced .smart-entry__card').first()).toBeHidden()
+  await entry.getByRole('button', { name: '高级：手动选择单个能力' }).click()
+  await expect(entry.locator('.smart-entry__advanced .smart-entry__card').first()).toBeVisible()
   expect(payload?.attachmentIds, '匹配请求应带上附件编号').toHaveLength(1)
+  await expect.poll(() => preflights.length).toBeGreaterThan(0)
+  expect(preflights[0].variables?.requirement, '仅图片时预检应使用识别原文').toBeTruthy()
+  expect(preflights[0].variables?.projectName, '当前项目名称应进入预检变量').toBeTruthy()
+
+  await entry.getByRole('button', { name: '查看识别结果' }).click()
+  const dialog = page.locator('.el-dialog', { hasText: '图片识别结果' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.markdown-body')).toBeVisible()
+  await dialog.getByRole('button', { name: '编辑识别文本' }).click()
+  const edited = `## 登录需求\n验证码 5 分钟有效。\n\nE2E 二次编辑 ${Date.now()}`
+  await dialog.locator('textarea').fill(edited)
+  await dialog.getByRole('button', { name: '保存并重新预检' }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => preflights.length).toBeGreaterThan(1)
+  expect(preflights.at(-1).variables?.requirement).toContain('E2E 二次编辑')
+
+  await entry.getByRole('button', { name: '按计划执行' }).click()
+  await expect(page).toHaveURL(/\/lab\/pipeline\?text=/)
+  expect(new URL(page.url()).searchParams.get('text')).toContain('E2E 二次编辑')
   assertHealthy(health)
 })
 

@@ -631,9 +631,19 @@ def _attach_reference_projects(conn: Any, payloads: list[dict[str, Any]]) -> Non
 def _apply_article_scope(conn: Any, filters: dict[str, Any]) -> None:
     """合并视图的范围筛选：available=本项目+已引用 / project=仅本项目 / global=全局 / all=全部。"""
     scope = str(request.args.get("scope") or "").strip()
+    if scope == "revoked":
+        # 已撤销条目不能靠默认「已发布」列表发现，否则恢复入口永远不可达。
+        filters["review_status"] = "revoked"
     raw_pid = request.args.get("projectId")
     pid = int(raw_pid) if raw_pid not in (None, "") else None
-    if scope == "global":
+    if scope == "revoked":
+        filters["id"] = [int(r[0]) for r in conn.execute(
+            "SELECT id FROM biz_knowledge_article WHERE project_id IS NOT NULL"
+            " AND is_deleted = 0 AND review_status = 'revoked'"
+            + (" AND project_id = ?" if pid is not None else ""),
+            (pid,) if pid is not None else (),
+        )] or [-1]
+    elif scope == "global":
         filters["project_id"] = NULL_FILTER
     elif scope == "project":
         filters.pop("id", None)

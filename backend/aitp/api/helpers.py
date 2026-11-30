@@ -70,9 +70,14 @@ def keyword_of(args: Any = None) -> str:
 
 def path_int(pk: Any, field: str = "id") -> int:
     try:
-        return int(pk)
+        value = int(pk)
     except (TypeError, ValueError):
         raise AppError(ErrorCode.PARAM_ERROR, f"参数 {field} 必须是整数") from None
+    # SQLite INTEGER 是 64 位有符号；超出范围会在绑定参数时抛内部错误（500），
+    # 这里提前收敛成参数错误，避免把服务端异常原文暴露给调用方。
+    if value < -(2**63) or value > 2**63 - 1:
+        raise AppError(ErrorCode.PARAM_ERROR, f"参数 {field} 超出整数范围")
+    return value
 
 
 def page_payload(page: Page) -> dict[str, Any]:
@@ -275,13 +280,19 @@ def batch_soft_delete(
     ids: list[int],
     resource: str,
     label_key: str = "title",
+    project_id: int | None = None,
 ) -> dict[str, Any]:
-    """批量软删并记一条审计；已删除或不存在的 id 归入 skipped。"""
+    """批量软删并记一条审计；已删除、不存在、或带了 projectId 却跨项目的 id 归入 skipped。"""
     removed: list[int] = []
     labels: list[str] = []
     for item in ids:
         row = repo.get(item)
-        if row is None or not repo.soft_delete(item):
+        if row is None:
+            continue
+        owner = row.get("project_id")
+        if project_id is not None and owner not in (None, "") and int(owner) != int(project_id):
+            continue
+        if not repo.soft_delete(item):
             continue
         removed.append(item)
         labels.append(str(row.get(label_key) or item))

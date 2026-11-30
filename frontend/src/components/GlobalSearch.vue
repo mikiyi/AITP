@@ -2,7 +2,7 @@
   <div ref="root" class="global-search">
     <el-input
       v-model="keyword"
-      placeholder="全局搜索需求 / 用例 / 缺陷 / 知识"
+      placeholder="全局搜索需求 / 用例 / 缺陷 / 功能点 / 报告 / SQL / 待办 / 知识…"
       clearable
       class="global-search__input"
       @input="onInput"
@@ -94,6 +94,9 @@ const DETAIL_ROUTES: Record<string, string> = {
   case: '/test-cases',
   bug: '/bugs',
   knowledge: '/knowledge',
+  report: '/reports',
+  regression: '/regressions',
+  sql_analysis: '/sql-analyses',
 }
 
 const keyword = ref('')

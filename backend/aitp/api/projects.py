@@ -19,6 +19,24 @@ bp = Blueprint("projects", __name__)
 FILTERS = {"status": "status", "owner": "owner"}
 WRITE_FIELDS = {"code", "name", "description", "owner", "status"}
 
+#: 删除确认只统计主要业务资产；表名固定，不接受请求参数拼接。
+IMPACT_TABLES: tuple[tuple[str, str], ...] = (
+    ("biz_module", "功能点"),
+    ("biz_requirement", "需求"),
+    ("biz_test_case", "用例"),
+    ("biz_bug", "缺陷"),
+    ("biz_test_plan", "测试计划"),
+    ("biz_test_run", "执行轮次"),
+    ("biz_report", "报告"),
+    ("biz_regression", "回归清单"),
+    ("biz_knowledge_article", "知识条目"),
+    ("biz_automation_script", "自动化脚本"),
+    ("biz_api_scenario", "接口场景"),
+    ("biz_exploration_session", "探索会话"),
+    ("biz_todo", "任务"),
+    ("biz_attachment", "附件"),
+)
+
 
 def _to_public(row: dict[str, Any]) -> dict[str, Any]:
     return {
@@ -39,9 +57,17 @@ def list_projects() -> Response:
     page_num, page_size = page_args()
     repo = ProjectRepository(conn)
     filters = query_filters(FILTERS)
-    page = repo.list(filters, keyword_of() or None, page_num=page_num, page_size=page_size)
+    keyword = keyword_of() or None
+    if filters.get("status") == "deleted":
+        filters.pop("status")
+        page = repo.list_deleted(keyword, page_num=page_num, page_size=page_size)
+    else:
+        page = repo.list(filters, keyword, page_num=page_num, page_size=page_size)
     payload = page_payload(page)
-    payload["list"] = [_to_public(row) for row in payload["list"]]
+    payload["list"] = [
+        {**_to_public(row), "deleted": bool(row.get("is_deleted"))}
+        for row in payload["list"]
+    ]
     return ok(payload)
 
 
@@ -50,6 +76,24 @@ def project_options() -> Response:
     conn = db()
     rows = ProjectRepository(conn).list_all({"status": "active"}, None, limit=500)
     return ok([{"id": r["id"], "code": r["code"], "name": r["name"]} for r in rows])
+
+
+@bp.get("/<pk>/impact")
+def project_impact(pk: str) -> Response:
+    """删除前的资产影响快照，不返回正文，避免确认框请求过重。"""
+    conn = db()
+    target = path_int(pk)
+    if ProjectRepository(conn).get(target) is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "项目不存在")
+    assets = [
+        {"key": table.removeprefix("biz_"), "label": label,
+         "count": int(conn.execute(
+             f"SELECT COUNT(*) FROM {table} WHERE project_id = ? AND is_deleted = 0",  # noqa: S608
+             (target,),
+         ).fetchone()[0])}
+        for table, label in IMPACT_TABLES
+    ]
+    return ok({"projectId": target, "assets": assets, "total": sum(item["count"] for item in assets)})
 
 
 @bp.get("/<pk>")
@@ -105,6 +149,24 @@ def update_project(pk: str) -> Response:
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_PROJECT, target,
           str(payload.get("name", row.get("name", "")) or ""), {"fields": sorted(payload.keys())})
     return ok(_to_public(repo.get(target) or {}))
+
+
+@bp.post("/<pk>/restore")
+def restore_project(pk: str) -> Response:
+    """管理端恢复软删项目；历史资产未硬删，可重新参与项目选择。"""
+    conn = db()
+    target = path_int(pk)
+    raw = conn.execute("SELECT * FROM biz_project WHERE id = ?", (target,)).fetchone()
+    if raw is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "项目不存在")
+    row = dict(raw)
+    if not int(row["is_deleted"] or 0):
+        return ok(_to_public(dict(row)))
+    conn.execute("UPDATE biz_project SET is_deleted = 0, updated_at = datetime('now') WHERE id = ?", (target,))
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_PROJECT, target,
+          str(row.get("name") or ""), {"restored": True})
+    return ok(_to_public(ProjectRepository(conn).get(target) or {}))
 
 
 @bp.delete("/<pk>")

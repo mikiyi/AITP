@@ -10,6 +10,7 @@ import sqlite3
 from typing import Any
 
 from ..common.time_utils import utcnow_iso
+from ..repositories.todo_repo import TodoRepository
 
 #: 允许出现角标的分区（与前端菜单映射保持一致）
 SECTIONS: tuple[str, ...] = (
@@ -24,8 +25,9 @@ SECTIONS: tuple[str, ...] = (
     "automation_performance",
     "sql_analyses",
     "sql_scripts",
-    # 知识库待审数不走 sys_nav_badge 累加，而是实时读待审池真实行数
+    # 知识库待审数与任务中心未完成数都是实时状态，不走未读累加
     "knowledge",
+    "todos",
 )
 
 
@@ -36,11 +38,13 @@ def _check(section: str) -> str:
     return value
 
 
-def list_badges(conn: sqlite3.Connection) -> dict[str, int]:
-    """返回全部分区的未读数；没记录的按 0 处理。
+def list_badges(
+    conn: sqlite3.Connection, todo_stats: dict[str, int] | None = None,
+) -> dict[str, int]:
+    """返回全部分区计数；没记录的按 0 处理。
 
-    knowledge 分区特殊：它不代表「未读累加」，而是待审池的真实条数，
-    所以直接查 biz_knowledge_draft 里 pending 的行数，不读写 sys_nav_badge。
+    knowledge 与 todos 是实时状态，分别读待审池和全部未完成任务，
+    不随进入页面清零，也不受项目、筛选或分页限制。
     """
     counts = {section: 0 for section in SECTIONS}
     for row in conn.execute("SELECT section, unread FROM sys_nav_badge"):
@@ -48,6 +52,8 @@ def list_badges(conn: sqlite3.Connection) -> dict[str, int]:
         if section in counts:
             counts[section] = int(row["unread"] or 0)
     counts["knowledge"] = pending_knowledge_count(conn)
+    stats = todo_stats if todo_stats is not None else TodoRepository(conn).badge_stats()
+    counts["todos"] = stats["active"]
     return counts
 
 
@@ -101,5 +107,10 @@ def increase_for(conn: sqlite3.Connection, section: str, count: int = 1) -> None
         return
 
 
-def as_dict(conn: sqlite3.Connection) -> dict[str, Any]:
-    return {"items": list_badges(conn), "sections": list(SECTIONS)}
+def as_dict(conn: sqlite3.Connection, todos_project_id: int | None = None) -> dict[str, Any]:
+    todo_stats = TodoRepository(conn).badge_stats(todos_project_id)
+    return {
+        "items": list_badges(conn, todo_stats),
+        "sections": list(SECTIONS),
+        "overdue": {"todos": todo_stats["overdue"] > 0},
+    }

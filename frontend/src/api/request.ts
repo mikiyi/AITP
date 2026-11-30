@@ -124,7 +124,7 @@ export function explainCode(code: number, fallback: string): string {
     case ErrorCode.ILLEGAL_OPERATION:
       return '当前状态不允许该操作'
     case ErrorCode.AI_CREDENTIAL_MISSING:
-      return '未配置可用的 AI 模型，请到「设置 → AI 配置」添加'
+      return '未配置可用的 AI 模型，请到「设置 → AI 设置」点「新增AI档案」'
     case ErrorCode.AUTH_REQUIRED:
       return '登录状态已失效，请重新输入访问口令'
     case ErrorCode.AUTH_FAILED:

@@ -1,8 +1,9 @@
 import { defineConfig } from '@playwright/test'
+import { E2E_VITE_URL } from './e2e/isolation'
 
 /**
  * AITP 端到端测试配置。
- * 隔离工装：独立端口后端(8762)+临时库+mock 模型(18790/18791)+vite(5399)，
+ * 隔离工装：独立端口后端(默认8762)+临时库+mock 模型(默认18790/18791)+vite(默认5399)，
  * 绝不触碰正式 8760 与 data/aitp.db。global-setup 负责拉起与播种，teardown 负责清理。
  * 串行执行（workers=1）：共享同一个隔离后端，避免并发写库互相干扰。
  */
@@ -13,9 +14,10 @@ export default defineConfig({
   retries: 0,
   timeout: 60_000,
   expect: { timeout: 10_000 },
-  reporter: [['list'], ['json', { outputFile: 'e2e/results.json' }]],
+  reporter: [['list'], ['json', { outputFile: process.env.AITP_E2E_RESULTS_JSON || 'e2e/results.json' }]],
+  outputDir: process.env.AITP_E2E_OUTPUT_DIR || 'test-results',
   use: {
-    baseURL: 'http://127.0.0.1:5399',
+    baseURL: E2E_VITE_URL,
     headless: true,
     viewport: { width: 1440, height: 900 },
     trace: 'retain-on-failure',

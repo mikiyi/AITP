@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from ..common.pagination import Page, RowDict, RowList
@@ -52,6 +53,7 @@ class RegressionRepository(BaseRepository):
         if row is None:
             return None
         row["items"] = RegressionItemRepository(self.conn).list_by_regression(pk)
+        attach_evidence_summaries(self.conn, row["items"])
         return row
 
     def stats_of(self, pk: int) -> dict[str, int]:
@@ -86,19 +88,43 @@ class RegressionRepository(BaseRepository):
         return counts
 
     def sync_status(self, pk: int) -> str:
-        """按明细结果回推整单状态。"""
+        """按明细结果回推整单状态。
+
+        四态都必须能被界面真实走到，否则筛选下拉里会出现永远查不到的选项：
+        没有回归点 = draft（待补充），有点但一条没跑 = ready（待执行），
+        跑了一部分 = executing，全部有结论 = done。
+        """
         counts = self.stats_of(pk)
         total = sum(counts[result] for result in ITEM_RESULTS)
+        pending = counts[ITEM_NOT_EXECUTED]
         if total == 0:
             status = REGRESSION_DRAFT
-        elif counts[ITEM_NOT_EXECUTED] > 0:
+        elif pending == total:
+            status = REGRESSION_READY
+        elif pending > 0:
             status = REGRESSION_EXECUTING
-        elif counts[ITEM_FAILED] > 0:
-            status = REGRESSION_DONE
         else:
             status = REGRESSION_DONE
         self.update(pk, {"status": status})
         return status
+
+    def stats_bulk(self, pks: list[int]) -> dict[int, dict[str, int]]:
+        """一次查出多条清单的明细计数，供列表页显示进度，避免逐行 N+1。"""
+        if not pks:
+            return {}
+        placeholders = ",".join("?" for _ in pks)
+        rows = self.conn.execute(
+            "SELECT regression_id, result, COUNT(*) AS c FROM biz_regression_item"
+            f" WHERE is_deleted = 0 AND regression_id IN ({placeholders})"
+            " GROUP BY regression_id, result",
+            [int(pk) for pk in pks],
+        ).fetchall()
+        stats: dict[int, dict[str, int]] = {
+            int(pk): {result: 0 for result in ITEM_RESULTS} for pk in pks
+        }
+        for row in rows:
+            stats[int(row["regression_id"])][str(row["result"])] = int(row["c"])
+        return stats
 
 
 class RegressionItemRepository(BaseRepository):
@@ -157,6 +183,47 @@ class RegressionItemRepository(BaseRepository):
         return self.list(filters, keyword, page_num=page_num, page_size=page_size)
 
 
+def attach_evidence_summaries(
+    conn: sqlite3.Connection, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """把回归点绑定的证据摘要并回明细行。
+
+    摘要落在 `biz_execution_evidence`，明细表只有 `evidence_id`；不在读的时候带出来，
+    界面的「已填证据」就只能是本地假状态——刷新即丢，用户以为填了其实没填。
+    """
+    ids = sorted({int(row["evidence_id"]) for row in rows if row.get("evidence_id")})
+    if not ids:
+        return rows
+    placeholders = ",".join("?" for _ in ids)
+    found = {
+        int(row["id"]): row for row in conn.execute(
+            "SELECT id, log_summary, request_summary, response_summary"
+            f" FROM biz_execution_evidence WHERE id IN ({placeholders})", ids,
+        ).fetchall()
+    }
+    for row in rows:
+        evidence = found.get(int(row.get("evidence_id") or 0))
+        if evidence is None:
+            continue
+        row["log_summary"] = str(evidence["log_summary"] or "")
+        row["request_summary"] = str(evidence["request_summary"] or "")
+        row["response_summary"] = str(evidence["response_summary"] or "")
+    return rows
+
+
+def progress_of(counts: dict[str, int] | None) -> dict[str, int]:
+    """列表页要用的进度数字：不点进明细也能看出哪张清单还没做完。"""
+    stats = counts or {}
+    return {
+        "itemTotal": sum(int(stats.get(result) or 0) for result in ITEM_RESULTS),
+        "itemPending": int(stats.get(ITEM_NOT_EXECUTED) or 0),
+        "itemPassed": int(stats.get(ITEM_PASSED) or 0),
+        "itemFailed": int(stats.get(ITEM_FAILED) or 0),
+        "itemBlocked": int(stats.get(ITEM_BLOCKED) or 0),
+        "itemSkipped": int(stats.get(ITEM_SKIPPED) or 0),
+    }
+
+
 def regression_summary(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": row.get("id"),
@@ -196,4 +263,8 @@ def item_summary(row: dict[str, Any]) -> dict[str, Any]:
         "caseId": row.get("case_id"),
         "envId": row.get("env_id"),
         "evidenceId": row.get("evidence_id"),
+        # 证据摘要由 attach_evidence_summaries 并回行上；没带证据时是空串
+        "logSummary": row.get("log_summary") or "",
+        "requestSummary": row.get("request_summary") or "",
+        "responseSummary": row.get("response_summary") or "",
     }

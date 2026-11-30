@@ -36,7 +36,10 @@
       </BaseProTable>
     </div>
 
-    <el-drawer v-model="detailVisible" :title="detail?.title || 'SQL 分析详情'" size="52%">
+    <el-drawer v-model="detailVisible" :title="detail?.title || 'SQL 分析详情'" size="52%" @close="closeDetail">
+      <el-alert v-if="detailError" type="error" show-icon :closable="false" :title="detailError">
+        <el-button size="small" @click="retryDetail">重试</el-button>
+      </el-alert>
       <div v-if="detail" class="sql-detail">
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="编号">{{ detail.sqlNo }}</el-descriptions-item>
@@ -61,7 +64,12 @@
       </div>
     </el-drawer>
 
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑 SQL 分析' : '新建 SQL 分析'" width="760px">
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editing ? '编辑 SQL 分析' : '新建 SQL 分析'"
+      width="760px"
+      :before-close="beforeClose"
+    >
       <el-form :model="form" label-width="90px">
         <el-form-item label="标题" required>
           <el-input v-model="form.title" placeholder="例如：订单列表查询未走索引" />
@@ -97,7 +105,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="cancelEdit">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -115,6 +123,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import BaseProTable, { type ColumnDef, type SearchField, type TableExpose } from '@/components/BaseProTable.vue'
@@ -124,10 +133,13 @@ import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { projectVersionApi, sqlAnalysisApi } from '@/api'
 import type { SqlAnalysis } from '@/api/types'
 import { useProjectScope } from '@/composables/useProjectScope'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
 import { useProjectExtraQuery, useProjectVersionOptions } from '@/composables/useProjectOptions'
 import { useAppStore } from '@/stores/app'
 
 const appStore = useAppStore()
+const route = useRoute()
+const router = useRouter()
 const tableRef = ref<TableExpose | null>(null)
 
 /** 列表只展示本页当前项目的分析。 */
@@ -185,15 +197,69 @@ function projectName(id: number): string {
 
 const detailVisible = ref(false)
 const detail = ref<SqlAnalysis | null>(null)
+const detailError = ref('')
+const detailLoadingId = ref<number | null>(null)
 
-async function openDetail(row: SqlAnalysis): Promise<void> {
+function detailIdFromRoute(): number | null {
+  const id = Number(route.params.id)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+async function loadDetail(id: number): Promise<void> {
+  detailLoadingId.value = id
+  detailError.value = ''
+  detailVisible.value = true
   try {
-    detail.value = await sqlAnalysisApi.get(Number(row.id))
-    detailVisible.value = true
+    const loaded = await sqlAnalysisApi.get(id)
+    if (detailIdFromRoute() === id) detail.value = loaded
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载详情失败')
+    if (detailIdFromRoute() === id) {
+      detail.value = null
+      detailError.value = err instanceof Error ? err.message : '加载详情失败'
+    }
+  } finally {
+    if (detailLoadingId.value === id) detailLoadingId.value = null
   }
 }
+
+function openDetail(row: SqlAnalysis): void {
+  const id = Number(row.id)
+  if (detailIdFromRoute() === id) {
+    detailVisible.value = true
+    if (detail.value?.id !== id) void loadDetail(id)
+    return
+  }
+  void router.push({ path: `/sql-analyses/${id}` })
+}
+
+function retryDetail(): void {
+  const id = detailIdFromRoute()
+  if (id) void loadDetail(id)
+}
+
+function closeDetail(): void {
+  if (detailIdFromRoute()) {
+    void router.push({ path: '/sql-analyses' })
+  } else {
+    detailVisible.value = false
+  }
+}
+
+watch(
+  () => route.params.id,
+  (value) => {
+    const id = Number(value)
+    if (Number.isInteger(id) && id > 0) {
+      if (detail.value?.id !== id) void loadDetail(id)
+      detailVisible.value = true
+    } else {
+      detailVisible.value = false
+      detail.value = null
+      detailError.value = ''
+    }
+  },
+  { immediate: true },
+)
 
 /* ---- 新建 / 编辑 ---- */
 
@@ -208,6 +274,22 @@ const form = reactive({
   sqlText: '',
   analysis: '',
 })
+let formBaseline = ''
+const { confirmDiscard } = useDirtyGuard(
+  () => dialogVisible.value && JSON.stringify(form) !== formBaseline,
+)
+
+function markFormBaseline(): void {
+  formBaseline = JSON.stringify(form)
+}
+
+async function beforeClose(done: (close: boolean) => void): Promise<void> {
+  if (await confirmDiscard()) done(true)
+}
+
+async function cancelEdit(): Promise<void> {
+  if (await confirmDiscard()) dialogVisible.value = false
+}
 
 /** 表单里的版本下拉跟随表单中选的项目。 */
 const formVersionOptions = ref<Array<{ label: string; value: number }>>([])
@@ -248,6 +330,7 @@ function openCreate(): void {
     sqlText: '',
     analysis: '',
   })
+  markFormBaseline()
   dialogVisible.value = true
 }
 
@@ -261,6 +344,7 @@ function openEdit(row: SqlAnalysis): void {
     sqlText: row.sqlText,
     analysis: row.analysis,
   })
+  markFormBaseline()
   dialogVisible.value = true
 }
 

@@ -498,6 +498,11 @@ def main() -> int:
               all(f'value="{name}"' in view_text for name in ("off", "review", "auto"))
               and "automation.auto_bug_mode" in view_text,
               "PerformanceSettingsView.vue 未提供三档控件")
+        check("设置页阻止过期配置覆盖切档",
+              "configLoadVersion" in view_text
+              and ':disabled="configLoading"' in view_text
+              and "if (activatedOnce)" in view_text,
+              "PerformanceSettingsView.vue 仍可能被重复或过期加载重置")
 
         # 运行时体检要起本机进程探 adb / JMeter（未就绪时单档 15s 超时），
         # 保存按钮只该等配置落库，体检结果后台补齐。

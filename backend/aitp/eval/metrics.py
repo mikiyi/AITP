@@ -241,9 +241,13 @@ def compute_metrics(
                 if judge_text == "pass":
                     false_pass_hits += 1
         verdict = item.get("verdict")
-        if verdict != "skip":
-            latencies.append(float(item.get("latency_ms") or 0))
-        costs.append(float(item.get("cost_micros") or 0))
+        # 延迟/成本只统计有效样本（pass/fail）：error/skip/invalid 的 0ms 会把 p95 拉低，
+        # 它们的成本也不该进 cost_per_1k 分子（分母是 valid，口径必须与分子一致）
+        if verdict not in ("skip", "error", "invalid"):
+            latency = float(item.get("latency_ms") or 0)
+            if latency > 0:
+                latencies.append(latency)
+            costs.append(float(item.get("cost_micros") or 0))
         if item.get("cost_source") == "provider":
             provider_cost = True
 

@@ -315,16 +315,22 @@ def record_result(
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "轮次用例不存在")
 
     previous = str(row.get("result") or RUN_NOT_EXECUTED)
-    payload: dict[str, Any] = {
-        "result": result,
-        "actual_result": actual_result,
-        "remark": remark,
-        "executed_by": executed_by,
-        "executed_at": utcnow_iso() if result != RUN_NOT_EXECUTED else None,
-    }
-    case_repo.update(run_case_id, payload)
-
-    if result != previous or result != RUN_NOT_EXECUTED:
+    changed = (
+        result != previous
+        or actual_result != str(row.get("actual_result") or "")
+        or remark != str(row.get("remark") or "")
+        or executed_by != str(row.get("executed_by") or "")
+    )
+    if changed:
+        executed_at = utcnow_iso() if result != RUN_NOT_EXECUTED else None
+        payload: dict[str, Any] = {
+            "result": result,
+            "actual_result": actual_result,
+            "remark": remark,
+            "executed_by": executed_by,
+            "executed_at": executed_at,
+        }
+        case_repo.update(run_case_id, payload)
         conn.execute(
             """
             INSERT INTO biz_case_execution
@@ -339,15 +345,17 @@ def record_result(
                 str(run.get("env") or ""),
                 _version_label(conn, run.get("version_id")),
                 executed_by,
-                utcnow_iso(),
+                executed_at or utcnow_iso(),
                 remark,
                 run_id,
                 run_case_id,
             ),
         )
-        TestCaseRepository(conn).update(
-            int(row["case_id"]), {"status": CASE_STATUS_OF.get(result, "not_executed")}
-        )
+
+    # 即使用户重复保存同一结果，也要保证用例全局状态与轮次结论一致。
+    TestCaseRepository(conn).update(
+        int(row["case_id"]), {"status": CASE_STATUS_OF.get(result, "not_executed")}
+    )
 
     TestRunRepository(conn).refresh_counters(run_id)
     _notify_if_completed(conn, run_id, previous_status)

@@ -167,6 +167,37 @@ class TodoRepository(BaseRepository):
         return int(row[0]) + 1
 
     # ---- 统计 ----
+    def badge_stats(self, project_id: int | None = None) -> dict[str, int]:
+        """导航角标口径：与待办页一致——只算顶层未完成；给定项目只看该项目。
+
+        未指定项目时排除挂在「已删除项目」下的历史/自动化残留，
+        否则这些孤儿任务会把导航角标顶红，而待办页里看不到对应数据。
+        """
+        today = date.today().isoformat()
+        clauses = ["is_deleted = 0", "parent_id = 0"]
+        params: list[Any] = []
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(int(project_id))
+        else:
+            clauses.append(
+                "(project_id IS NULL OR project_id IN"
+                " (SELECT id FROM biz_project WHERE is_deleted = 0))"
+            )
+        where = " AND ".join(clauses)
+        row = self.conn.execute(
+            "SELECT"
+            " SUM(CASE WHEN status IN (?, ?) THEN 1 ELSE 0 END) AS active,"
+            " SUM(CASE WHEN status IN (?, ?) AND due_date IS NOT NULL"
+            " AND due_date != '' AND due_date < ? THEN 1 ELSE 0 END) AS overdue"
+            f" FROM biz_todo WHERE {where}",
+            (*TODO_ACTIVE_STATUSES, *TODO_ACTIVE_STATUSES, today, *params),
+        ).fetchone()
+        return {
+            "active": int(row["active"] or 0) if row else 0,
+            "overdue": int(row["overdue"] or 0) if row else 0,
+        }
+
     def stats(self, project_id: int | None = None) -> dict[str, Any]:
         """总量 / 未完成 / 今天到期 / 本周到期 / 逾期 / 已完成，一次算完给前端。
 

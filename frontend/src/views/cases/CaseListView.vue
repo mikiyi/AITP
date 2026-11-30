@@ -21,7 +21,9 @@
         />
         <el-button :icon="DataAnalysis" @click="openCoverage">覆盖矩阵</el-button>
         <el-button :icon="DocumentChecked" @click="openQuality">质量体检</el-button>
-        <el-button :icon="MagicStick" @click="openPatch">AI 修订</el-button>
+        <el-tooltip content="先勾选列表最左侧的复选框，可多选后一起修订" placement="bottom">
+          <el-button :icon="MagicStick" @click="openPatch">AI 修订</el-button>
+        </el-tooltip>
         <el-button :icon="Aim" @click="openRiskSelection">智能选测</el-button>
       </div>
       <el-button class="case-actions__primary" type="primary" :icon="Plus" @click="openCreate">新建用例</el-button>
@@ -165,11 +167,6 @@
         <el-form-item label="优先级">
           <el-select v-model="form.priority">
             <el-option v-for="p in CASE_PRIORITY_OPTIONS" :key="p.value" :label="p.label" :value="p.value" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="执行状态">
-          <el-select v-model="form.status">
-            <el-option v-for="item in caseStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </el-form-item>
         <el-form-item label="前置条件">
@@ -750,19 +747,28 @@ async function loadMindmapCases(): Promise<void> {
     return
   }
   const versionId = Number(route.query.versionId) || undefined
-  const collected: TestCase[] = []
-  for (let pageNum = 1; pageNum <= Math.ceil(MINDMAP_CASE_LIMIT / PAGE_SIZE_LIMIT); pageNum += 1) {
-    const page = await caseApi.list({
-      projectId, versionId, pageNum, pageSize: PAGE_SIZE_LIMIT,
-    })
-    collected.push(...page.list)
-    const total = Number(page.total ?? collected.length)
-    if (collected.length >= total) {
-      mindmapTruncated.value = total > MINDMAP_CASE_LIMIT
-      break
+  try {
+    const collected: TestCase[] = []
+    for (let pageNum = 1; pageNum <= Math.ceil(MINDMAP_CASE_LIMIT / PAGE_SIZE_LIMIT); pageNum += 1) {
+      const page = await caseApi.list({
+        projectId, versionId, pageNum, pageSize: PAGE_SIZE_LIMIT,
+      })
+      // 分页途中项目/版本被切走：旧请求结果作废，避免把别的项目用例塞进当前脑图
+      if (appStore.currentProjectId !== projectId
+        || (Number(route.query.versionId) || undefined) !== versionId) {
+        return
+      }
+      collected.push(...page.list)
+      const total = Number(page.total ?? collected.length)
+      if (collected.length >= total) {
+        mindmapTruncated.value = total > MINDMAP_CASE_LIMIT
+        break
+      }
     }
+    mindmapCases.value = collected.slice(0, MINDMAP_CASE_LIMIT)
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '脑图用例加载失败')
   }
-  mindmapCases.value = collected.slice(0, MINDMAP_CASE_LIMIT)
 }
 
 function onViewModeChange(value: string | number | boolean): void {
@@ -1018,11 +1024,11 @@ function openCaseDetail(item: TestCase): void {
 }
 
 const columns: ColumnDef[] = [
-  { prop: 'caseNo', label: '编号', width: 100 },
-  { prop: 'title', label: '标题', minWidth: 220 },
+  { prop: 'caseNo', label: '编号', width: 100, sortable: true, sortProp: 'case_no' },
+  { prop: 'title', label: '标题', minWidth: 220, sortable: true, sortProp: 'title' },
   { prop: 'caseType', label: '类型', width: 100, slot: 'caseType' },
-  { prop: 'priority', label: '优先级', width: 90, slot: 'priority' },
-  { prop: 'status', label: '执行状态', width: 100, slot: 'status' },
+  { prop: 'priority', label: '优先级', width: 90, slot: 'priority', sortable: true, sortProp: 'priority' },
+  { prop: 'status', label: '执行状态', width: 100, slot: 'status', sortable: true, sortProp: 'status' },
   { prop: 'moduleId', label: '功能点', minWidth: 160, slot: 'moduleId' },
   { prop: 'versionCode', label: '版本号', width: 110 },
   { prop: 'versionName', label: '版本名称', width: 120 },
@@ -1106,7 +1112,6 @@ const form = reactive({
   versionId: null as number | null,
   caseType: 'functional',
   priority: 'P2',
-  status: 'not_executed',
   preconditions: '',
   stepsText: '',
   expectedText: '',
@@ -1227,7 +1232,6 @@ function openCreate(): void {
     versionId: fq.versionId ? Number(fq.versionId) : null,
     caseType: 'functional',
     priority: 'P2',
-    status: 'not_executed',
     preconditions: '',
     stepsText: '',
     expectedText: '',
@@ -1250,7 +1254,6 @@ async function openEdit(row: TestCase): Promise<void> {
       versionId: detail.versionId ?? null,
       caseType: detail.caseType ?? 'functional',
       priority: detail.priority ?? 'P2',
-      status: detail.status ?? 'not_executed',
       preconditions: detail.preconditions ?? '',
       stepsText: (detail.steps ?? []).map((s) => s.action ?? '').join('\n'),
       expectedText: (detail.steps ?? []).some((s) => (s.expected ?? '').trim())
@@ -1336,7 +1339,11 @@ async function save(): Promise<void> {
 
 async function remove(row: TestCase): Promise<void> {
   try {
-    await ElMessageBox.confirm(`确认删除用例「${row.title}」？`, '删除确认', { type: 'warning' })
+    await ElMessageBox.confirm(
+      `确认删除用例「${row.title}」？删除为软删，仍会占用编号；历史测试轮次的执行快照、结果和证据仍会保留，但当前用例列表不再显示该用例。`,
+      '删除确认',
+      { type: 'warning' },
+    )
   } catch {
     return
   }
@@ -1502,7 +1509,7 @@ async function batchRemove(rows: Record<string, any>[]): Promise<void> {
   }
   try {
     await ElMessageBox.confirm(
-      `确认删除选中的 ${ids.length} 条用例？删除为软删，仍会占用编号。`,
+      `确认删除选中的 ${ids.length} 条用例？删除为软删，仍会占用编号；历史测试轮次的执行快照、结果和证据仍会保留，但当前用例列表不再显示这些用例。`,
       '批量删除确认',
       { type: 'warning' },
     )
@@ -1808,7 +1815,7 @@ function openPatch(): void {
     .map((row) => Number(row.id))
     .filter((id) => Number.isInteger(id) && id > 0)
   if (!ids.length) {
-    ElMessage.warning('请先勾选要修订的用例')
+    ElMessage.warning('请勾选列表最左侧的复选框来选择用例，可多选；横向滚动后复选框仍会固定在左侧')
     return
   }
   patchCaseIds.value = ids
@@ -2057,7 +2064,8 @@ watch(
 
 .case-layout {
   display: grid;
-  grid-template-columns: minmax(200px, 236px) minmax(0, 1fr);
+  /* 功能点三级树（模块/子模块/功能）名称容易被截断看不清；加宽到 320~460px */
+  grid-template-columns: minmax(320px, 460px) minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }

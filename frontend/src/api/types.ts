@@ -3,6 +3,7 @@ import type { PagePayload } from './request'
 export type Id = number
 
 export interface Project {
+  deleted?: boolean
   id: Id
   code: string
   name: string
@@ -148,6 +149,10 @@ export interface TestCase {
   versionId: Id | null
   versionCode?: string
   versionName?: string
+  /** 详情接口补的可读名称（列表未必返回）。 */
+  projectName?: string
+  modulePath?: string
+  requirementTitle?: string
   caseNo: string
   title: string
   caseType: string
@@ -1084,6 +1089,7 @@ export interface RecentTask {
   id: Id
   taskType: string
   capability: string | null
+  sessionId?: Id | null
   status: string
   moduleId: Id | null
   createdAt?: string
@@ -1785,6 +1791,13 @@ export interface Regression {
   items?: RegressionItem[]
   stats?: Record<string, number>
   coverage?: RegressionCoverage
+  /** 列表页进度：不点进明细也能看出哪张清单还没做完。 */
+  itemTotal?: number
+  itemPending?: number
+  itemPassed?: number
+  itemFailed?: number
+  itemBlocked?: number
+  itemSkipped?: number
   createdAt?: string
   updatedAt?: string
 }
@@ -1813,6 +1826,53 @@ export interface RegressionItem {
   logSummary?: string
   requestSummary?: string
   responseSummary?: string
+}
+
+/** AI 两段式第一步产出的回归点草稿（还没落库，所以没有 id）。 */
+export interface RegressionDraftItem {
+  title: string
+  module: string
+  priority: string
+  reason: string
+  verifyTarget: string
+}
+
+/** POST /regressions/<id>/generate-draft 的返回。 */
+export interface RegressionDraft {
+  id: Id
+  items: RegressionDraftItem[]
+  output: string
+  model?: string
+  reviewRequired?: boolean
+  changeScope: string
+  affectedModules: string
+  /** 本次为补齐生成条件而自动写入清单的字段名。 */
+  autoFilled: string[]
+  existing: { total: number; evidenced: number; executed: number }
+}
+
+/** POST /regressions/<id>/suggest-scope 的返回：按版本事实推导，不调模型。 */
+export interface RegressionScopeDraft {
+  id: Id
+  changeScope: string
+  affectedModules: string
+  riskLevel: string
+  reasons: string[]
+  hasVersion: boolean
+  requirementCount: number
+  openBugCount: number
+  filled: { changeScope: string; affectedModules: string; riskLevel: string }
+}
+
+/** POST /regressions/<id>/items/adopt 的返回。 */
+export interface RegressionAdoptResult {
+  id: Id
+  mode: string
+  created: number
+  status: string
+  items: RegressionItem[]
+  stats?: Record<string, number>
+  coverage?: RegressionCoverage
 }
 
 /** 提示词模板。 */

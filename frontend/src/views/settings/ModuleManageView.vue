@@ -1,11 +1,17 @@
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">模块树设置</h2>
+      <h2 class="page-title">功能点</h2>
       <div class="toolbar" style="margin: 0">
-        <el-select v-model="projectId" placeholder="选择项目" style="width: 200px" @change="onProjectChange">
+        <el-select v-model="projectId" placeholder="选择项目" style="width: 180px" @change="onProjectChange">
           <el-option v-for="item in appStore.projects" :key="item.id" :label="item.name" :value="item.id" />
         </el-select>
+        <el-select v-model="versionId" placeholder="版本（可选，筛需求）" clearable style="width: 190px" :disabled="!projectId">
+          <el-option v-for="opt in versionOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+        <el-button :loading="autoCreating" :disabled="!projectId" @click="autoCreateFromRequirements">
+          按需求自动创建
+        </el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">新增节点</el-button>
       </div>
     </div>
@@ -29,6 +35,7 @@
           ref="moduleTreeRef"
           :nodes="tree"
           :loading="loading"
+          :active-query="current ? String(current.id) : undefined"
           :load-cases="loadNodeCases"
           @select="onSelect"
           @open-case="openCaseDetail"
@@ -127,7 +134,7 @@
 
 <script setup lang="ts">
 import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import ModuleTree, { type ModuleTreeExpose } from '@/components/ModuleTree.vue'
@@ -136,6 +143,7 @@ import type { PagePayload } from '@/api/request'
 import { NODE_CASE_PAGE_SIZE } from '@/composables/useNodeCases'
 import type { CapabilitySpec, ModuleNode, TestCase } from '@/api/types'
 import { useAppStore } from '@/stores/app'
+import { useProjectVersionOptions } from '@/composables/useProjectOptions'
 
 interface CapabilityRow {
   code: string
@@ -146,8 +154,12 @@ interface CapabilityRow {
 
 const appStore = useAppStore()
 const router = useRouter()
+const route = useRoute()
 
 const projectId = ref<number | null>(null)
+const versionId = ref<number | null>(null)
+const { versionOptions, loadVersionOptions } = useProjectVersionOptions()
+const autoCreating = ref(false)
 const tree = ref<ModuleNode[]>([])
 const moduleTreeRef = ref<ModuleTreeExpose | null>(null)
 const loading = ref(false)
@@ -175,6 +187,7 @@ const createForm = reactive({
 })
 
 const capabilities = ref<CapabilityRow[]>([])
+let consumedModuleId = 0
 
 const flatNodes = computed(() => {
   const result: ModuleNode[] = []
@@ -212,8 +225,14 @@ async function loadTree(): Promise<void> {
     tree.value = payload.tree ?? []
     // 节点增删改后重拉树：旧钻取缓存的页码不再可信
     moduleTreeRef.value?.invalidateCases()
+    const requestedId = Number(route.query.moduleId ?? 0)
+    const requested = flatNodes.value.find((node) => node.id === requestedId)
+    if (requested && requested.id !== current.value?.id && requested.id !== consumedModuleId) {
+      consumedModuleId = requested.id
+      await onSelect(requested)
+    }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载模块树失败')
+    ElMessage.error(err instanceof Error ? err.message : '加载功能点失败')
     tree.value = []
   } finally {
     loading.value = false
@@ -406,13 +425,48 @@ function onProjectChange(value: number | null): void {
   if (value) {
     appStore.selectProject(value)
   }
+  versionId.value = null
+  void loadVersionOptions()
   void loadTree()
+}
+
+/** 按当前项目(+版本)需求的建议功能点补全功能点树；只追加，不覆盖已有节点。 */
+async function autoCreateFromRequirements(): Promise<void> {
+  if (!projectId.value) {
+    ElMessage.warning('请先选择项目')
+    return
+  }
+  autoCreating.value = true
+  try {
+    const result = await moduleApi.autoCreateFromRequirements(projectId.value, versionId.value ?? undefined)
+    ElMessage.success(
+      `已按需求补全功能点：新建 ${result.created} 个节点，关联 ${result.linked} 条需求`
+      + (result.skipped ? `，跳过 ${result.skipped} 条` : ''),
+    )
+    await loadTree()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '自动创建失败')
+  } finally {
+    autoCreating.value = false
+  }
 }
 
 watch(
   () => appStore.currentProjectId,
   (value) => {
+    const requestedProjectId = Number(route.query.projectId ?? 0)
+    if (requestedProjectId > 0) {
+      appStore.selectProject(requestedProjectId)
+      void router.replace({ query: { ...route.query, projectId: undefined } })
+      if (requestedProjectId === value && requestedProjectId !== projectId.value) {
+        current.value = null
+        projectId.value = requestedProjectId
+        void loadTree()
+      }
+      return
+    }
     if (value && value !== projectId.value) {
+      current.value = null
       projectId.value = value
       void loadTree()
     }
@@ -450,12 +504,14 @@ const activatedOnce = ref(false)
 
 onMounted(() => {
   void loadModuleTypes()
+  void loadVersionOptions()
 })
 onActivated(() => {
   // keep-alive 首次激活与 mount 同时发生，跳过以免重复拉取
   if (activatedOnce.value) {
     void loadTree()
     void loadModuleTypes()
+    void loadVersionOptions()
   }
   activatedOnce.value = true
 })

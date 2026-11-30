@@ -3,11 +3,12 @@ import { execSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { E2E_STATE_FILE } from './isolation'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
 export default async function globalTeardown(): Promise<void> {
-  const stateFile = path.join(here, '.state.json')
+  const stateFile = path.join(here, E2E_STATE_FILE)
   if (!fs.existsSync(stateFile)) return
   const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as { tmp: string; pids: number[] }
   for (const pid of state.pids) {

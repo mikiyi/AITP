@@ -715,7 +715,7 @@ def _python_command(conn: sqlite3.Connection, script: dict[str, Any], script_pat
     interpreter = python_interpreter(conn)
     if not Path(interpreter).is_file():
         raise ExecutionError(
-            f"Python 解释器不可用：{interpreter}。请到「设置 → 自动化管理设置」里重新指定解释器路径。"
+            f"Python 解释器不可用：{interpreter}。请到「执行与探索 → 执行环境 → 自动化」里重新指定解释器路径。"
         )
     mode = str(script.get("run_mode") or "script")
     if mode == RUN_MODE_PYTEST:
@@ -729,7 +729,7 @@ def _jmeter_command(conn: sqlite3.Connection, script: dict[str, Any],
     command = jmeter_command(conn)
     if not command or not Path(command).is_file():
         raise ExecutionError(
-            "未找到本地 JMeter。请到「设置 → 性能测试管理设置」里填写 JMeter 安装根目录。"
+            "未找到本地 JMeter。请到「执行与探索 → 执行环境 → 性能」里填写 JMeter 安装根目录。"
         )
     result_file = run_dir / "result.jtl"
     log_file = run_dir / "jmeter.log"
@@ -1209,13 +1209,13 @@ def require_executable(conn: sqlite3.Connection, category: str, framework: str =
         if not jmeter_exists(conn):
             raise AppError(
                 ErrorCode.ILLEGAL_OPERATION,
-                "未找到本地 JMeter，请先到「设置 → 性能测试管理设置」填写 JMeter 安装根目录",
+                "未找到本地 JMeter，请先到「执行与探索 → 执行环境 → 性能」填写 JMeter 安装根目录",
             )
         return
     if not interpreter_exists(conn):
         raise AppError(
             ErrorCode.ILLEGAL_OPERATION,
-            "Python 解释器不可用，请先到「设置 → 自动化管理设置」指定解释器路径",
+            "Python 解释器不可用，请先到「执行与探索 → 执行环境 → 自动化」指定解释器路径",
         )
     # 三类 Python 脚本都要体检：声明了框架就先把依赖问清楚，
     # 免得 Web / 接口脚本跑到一半才抛 ModuleNotFoundError。

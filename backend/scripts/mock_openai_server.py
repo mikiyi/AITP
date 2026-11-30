@@ -160,6 +160,26 @@ MOCK_REQUIREMENT_SPLIT: list[dict[str, Any]] = [
     },
 ]
 
+#: 回归清单能力（两段式草稿）返回值，结构与 regression-generation 提示词约定一致。
+#: 只回数组里的两条有标题的回归点，另留一条空标题行，用来验「无标题行会被丢弃」。
+MOCK_REGRESSION_ITEMS: list[dict[str, Any]] = [
+    {
+        "module": "支付/回调",
+        "title": "支付回调重复通知只入账一次",
+        "priority": "P0",
+        "reason": "本次改了回调重试策略，幂等最容易被打破",
+        "verifyTarget": "同一笔订单连续两次回调，账单只增加一条",
+    },
+    {
+        "module": "支付/退款",
+        "title": "回调超时后退款状态仍可查询",
+        "priority": "P1",
+        "reason": "重试期间退款单处于中间态",
+        "verifyTarget": "第 1 次超时、第 2 次成功后，退款状态为成功",
+    },
+    {"module": "支付/对账", "title": "", "priority": "P2", "reason": "占位，应被丢弃", "verifyTarget": ""},
+]
+
 
 def _reply_for(prompt: str) -> str:
     """按提示词内容返回对应的 mock 产出，尽量贴近真实模型行为。"""
@@ -178,6 +198,10 @@ def _reply_for(prompt: str) -> str:
         return json.dumps(_route_capabilities(prompt), ensure_ascii=False)
     if "资产修改建议" in prompt:
         return json.dumps(MOCK_FIX_SUGGESTION, ensure_ascii=False)
+    # 「影响面判定」只在回归清单提示词里出现；这条必须排在「JSON 数组」前面，
+    # 否则回归草稿会被用例分支抢走。
+    if "影响面判定" in prompt:
+        return json.dumps(MOCK_REGRESSION_ITEMS, ensure_ascii=False)
     if "JSON 数组" in prompt:
         return json.dumps(MOCK_CASES, ensure_ascii=False)
     if "JSON 树" in prompt or "负责把需求拆成" in prompt:

@@ -42,6 +42,13 @@ export const EVAL_METRIC_UNITS: Record<string, EvalMetricDefinition['unit']> = O
   EVAL_METRICS.map((item) => [item.key, item.unit]),
 )
 
+/** direction 沿用门禁口径：min=越高越好，max=越低越好，info=仅作参考。 */
+export const EVAL_METRIC_DIRECTION_LABELS: Record<EvalMetricDefinition['direction'], string> = {
+  min: '越高越好',
+  max: '越低越好',
+  info: '仅作参考',
+}
+
 export interface EvalGateRuleDefinition {
   thresholdKey: string
   metricKey: string
@@ -84,6 +91,25 @@ export const EVAL_SEVERITY_LABELS: Record<string, string> = {
   S0: 'S0 致命（×50）',
   S1: 'S1 严重（×10）',
   S2: 'S2 一般（×1）',
+}
+
+/** 表格里用的短级别文案：列宽有限，只保留级别 + 中文含义。 */
+export const EVAL_SEVERITY_SHORT_LABELS: Record<string, string> = {
+  S0: 'S0 致命',
+  S1: 'S1 严重',
+  S2: 'S2 一般',
+}
+
+/** 判定类型：assert=规则断言（文本包含/正则/长度等），rubric=评分表（判定器按维度打分）。 */
+export const EVAL_EXPECTED_TYPE_LABELS: Record<string, string> = {
+  assert: '规则断言',
+  rubric: '评分表',
+}
+
+/** 成本口径：provider=供应商账单实测，estimated=本地估算。 */
+export const EVAL_COST_SOURCE_LABELS: Record<string, string> = {
+  provider: '账单实测',
+  estimated: '估算值',
 }
 
 export const EVAL_TARGET_TYPE_LABELS: Record<string, string> = {

@@ -280,14 +280,17 @@ async function loadOptions(): Promise<void> {
     dependencies.value = []
     return
   }
+  const projectId = appStore.currentProjectId
   try {
-    const cases = await caseApi.list({ projectId: appStore.currentProjectId, pageSize: 200 })
+    const cases = await caseApi.list({ projectId, pageSize: 200 })
+    if (appStore.currentProjectId !== projectId) return
     caseOptions.value = (cases.list ?? []).map((item) => ({
       id: item.id,
       caseNo: item.caseNo,
       title: item.title,
     }))
-    const requirements = await requirementApi.list({ projectId: appStore.currentProjectId, pageSize: 200 })
+    const requirements = await requirementApi.list({ projectId, pageSize: 200 })
+    if (appStore.currentProjectId !== projectId) return
     requirementOptions.value = (requirements.list ?? []).map((item) => ({ id: item.id, title: item.title }))
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载用例 / 需求选项失败')
@@ -394,7 +397,17 @@ async function removeDependency(row: CaseDependency): Promise<void> {
 }
 
 onMounted(reload)
-watch(() => appStore.currentProjectId, () => reload())
+watch(() => appStore.currentProjectId, () => {
+  // 先同步清空，旧请求返回前也不能把 A 项目的选择/结果展示在 B 项目下。
+  impactCaseIds.value = []
+  impactRequirementIds.value = []
+  impact.value = null
+  caseOptions.value = []
+  requirementOptions.value = []
+  dependencies.value = []
+  clusterData.value = null
+  void reload()
+})
 </script>
 
 <style scoped>

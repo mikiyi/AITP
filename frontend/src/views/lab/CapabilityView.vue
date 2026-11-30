@@ -268,6 +268,7 @@
 
           <template v-if="outputTab === 'current'">
             <el-tag v-if="cancelled && !running" type="info" size="small">已取消</el-tag>
+            <el-tag v-if="loadedRecordId" type="info" size="small">流水线产出 · 记录 #{{ loadedRecordId }}</el-tag>
             <el-tag v-if="maskNotice" type="success" effect="plain" size="small">
               {{ maskNotice }}
             </el-tag>
@@ -905,6 +906,7 @@ const stopping = ref(false)
 let streamAbort: AbortController | null = null
 let activeTaskId: number | null = null
 const output = ref('')
+const loadedRecordId = ref<number | null>(null)
 const reasoning = ref('')
 const reasoningVisible = ref(false)
 const model = ref('')
@@ -962,7 +964,7 @@ async function loadTemplateOptions(): Promise<void> {
     const result = await templateApi.options(templateKind.value)
     templateOptions.value = result.list
     if (!result.list.length) {
-      ElMessage.warning('还没有该类型的测试文档模板，请先到「设置 → 测试文档模板设置」新增')
+      ElMessage.warning('还没有该类型的测试文档模板，请先到「设置 → 测试文档模板」新增')
       useTemplate.value = false
       templateId.value = null
       return
@@ -1705,6 +1707,7 @@ async function run(): Promise<void> {
   const controller = new AbortController()
   streamAbort = controller
   output.value = ''
+  loadedRecordId.value = null
   excelArtifact.value = null
   finished.value = false
   reasoning.value = ''
@@ -2349,6 +2352,7 @@ function sqlScriptName(): string {
 }
 
 const pageActive = ref(true)
+let mountedOnce = false
 
 watch(
   () => route.query.text,
@@ -2365,6 +2369,8 @@ watch(
 
 onActivated(() => {
   pageActive.value = true
+  const id = Number(route.query.recordId ?? 0)
+  if (mountedOnce && id !== (loadedRecordId.value ?? 0)) void loadPipelineRecord()
 })
 
 onDeactivated(() => {
@@ -2373,6 +2379,7 @@ onDeactivated(() => {
 watch(capability, () => {
   resetValues()
   output.value = ''
+  loadedRecordId.value = null
   excelArtifact.value = null
   reasoning.value = ''
   finished.value = false
@@ -2390,6 +2397,35 @@ watch(capability, () => {
   void loadHistory(1)
 })
 
+async function loadPipelineRecord(): Promise<void> {
+  const id = Number(route.query.recordId ?? 0)
+  output.value = ''
+  model.value = ''
+  latencyMs.value = 0
+  finished.value = false
+  loadedRecordId.value = null
+  if (!id) return
+  try {
+    const record = await recordApi.get(id)
+    if (record.capability !== capability.value) {
+      ElMessage.warning('该执行记录与当前能力不匹配')
+      return
+    }
+    output.value = record.outputText
+    model.value = record.model
+    latencyMs.value = record.latencyMs ?? 0
+    finished.value = Boolean(record.outputText)
+    reviewRequired.value = record.reviewRequired
+    loadedRecordId.value = record.id
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载流水线产出失败')
+  }
+}
+
+watch(() => route.query.recordId, () => {
+  if (pageActive.value) void loadPipelineRecord()
+})
+
 onMounted(async () => {
   // 表单初值只依赖静态配置与路由参数，必须先于任何 await 落定：
   // 放在异步加载之后会在慢后端下晚到，把用户已切换的数据模式/已填内容重置掉
@@ -2404,9 +2440,13 @@ onMounted(async () => {
   await labStore.loadModuleOptions(appStore.currentProjectId ?? undefined)
   syncModulePath()
   await loadVersionOptions()
+  if (route.query.recordId) {
+    await loadPipelineRecord()
+  }
   void loadHistory(1)
   void categoryStore.load()
   window.addEventListener('paste', onPaste)
+  mountedOnce = true
 })
 
 onUnmounted(() => {

@@ -1,27 +1,28 @@
 /**
  * E2E 全局准备：拉起隔离工装并播种，绝不碰正式 8760 / data/aitp.db。
- *  - mock 模型: 18790(openai)/18791(ollama)
- *  - 后端: 8762 + 临时库
- *  - vite: 5399 代理到 8762
- * 状态写入 e2e/.state.json 供 teardown 清理。
+ *  - mock 模型: 默认 18790(openai)/18791(ollama)
+ *  - 后端: 默认 8762 + 临时库
+ *  - vite: 默认 5399 代理到隔离后端
+ * 状态写入按后端端口区分的文件，供 teardown 清理。
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { E2E_BACKEND_URL, E2E_OLLAMA_URL, E2E_PORTS, E2E_STATE_FILE, E2E_VITE_URL } from './isolation'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const frontendDir = path.resolve(here, '..')
 const root = path.resolve(frontendDir, '..')
 const python = path.join(root, '.venv', 'Scripts', 'python.exe')
 
-const BACKEND = 'http://127.0.0.1:8762'
-const VITE = 'http://127.0.0.1:5399'
+const BACKEND = E2E_BACKEND_URL
+const VITE = E2E_VITE_URL
 
 interface State { tmp: string; pids: number[] }
 
-async function waitHttp(url: string, tries = 60): Promise<void> {
+async function waitHttp(url: string, tries = 180): Promise<void> {
   for (let i = 0; i < tries; i++) {
     try {
       const r = await fetch(url)
@@ -52,12 +53,12 @@ export default async function globalSetup(): Promise<void> {
   const pids: number[] = []
 
   // 1. mock 模型
-  const mock = start(python, ['-u', 'backend/scripts/mock_openai_server.py', '--port', '18790', '--ollama-port', '18791'], root, { PYTHONIOENCODING: 'utf-8' }, path.join(tmp, 'mock.log'))
+  const mock = start(python, ['-u', 'backend/scripts/mock_openai_server.py', '--port', String(E2E_PORTS.mock), '--ollama-port', String(E2E_PORTS.ollama)], root, { PYTHONIOENCODING: 'utf-8' }, path.join(tmp, 'mock.log'))
   pids.push(mock.pid!)
 
   // 2. 隔离后端
   const backend = start(python, ['-u', '-X', 'utf8', 'backend/run.py'], root, {
-    AITP_PORT: '8762',
+    AITP_PORT: String(E2E_PORTS.backend),
     AITP_DB_PATH: path.join(tmp, 'e2e.db'),
     AITP_LOG_PATH: path.join(tmp, 'e2e.log'),
     AITP_DEPLOY_LOG_PATH: path.join(tmp, 'deploy.log'),
@@ -73,17 +74,18 @@ export default async function globalSetup(): Promise<void> {
   await api('POST', '/onboarding', { action: 'complete' })
   await api('POST', '/settings/ai/profiles', {
     name: 'E2E 本地 mock', provider: 'ollama', protocol: 'ollama_native',
-    baseUrl: 'http://127.0.0.1:18791', model: 'mock-qwen3:1.7b',
+    baseUrl: E2E_OLLAMA_URL, model: 'mock-qwen3:1.7b',
     isLocal: true, isActive: true, isDefault: true, priority: 999,
   })
 
   // 4. vite dev
-  const vite = start(process.execPath, [path.join(frontendDir, 'node_modules', 'vite', 'bin', 'vite.js'), '--port', '5399', '--host', '127.0.0.1', '--strictPort'], frontendDir, {
-    AITP_DEV_PORT: '5399', AITP_PROXY_TARGET: BACKEND,
+  const vite = start(process.execPath, [path.join(frontendDir, 'node_modules', 'vite', 'bin', 'vite.js'), '--port', String(E2E_PORTS.vite), '--host', '127.0.0.1', '--strictPort'], frontendDir, {
+    AITP_DEV_PORT: String(E2E_PORTS.vite), AITP_PROXY_TARGET: BACKEND,
+    AITP_VITE_CACHE_DIR: path.join(tmp, 'vite-cache'),
   }, path.join(tmp, 'vite.log'))
   pids.push(vite.pid!)
   await waitHttp(VITE)
 
   const state: State = { tmp, pids }
-  fs.writeFileSync(path.join(here, '.state.json'), JSON.stringify(state))
+  fs.writeFileSync(path.join(here, E2E_STATE_FILE), JSON.stringify(state))
 }

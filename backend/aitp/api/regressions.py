@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from flask import Blueprint, Response
+from flask import Blueprint, Response, request
 
 from ..common.validators import optional_int, require_int, require_str
 from ..envelope import ok
@@ -10,7 +10,9 @@ from ..errors import AppError, ErrorCode
 from ..repositories.regression_repo import (
     RegressionItemRepository,
     RegressionRepository,
+    attach_evidence_summaries,
     item_summary,
+    progress_of,
     regression_summary,
 )
 from ..services import audit_service, regression_service
@@ -48,10 +50,21 @@ def list_regressions() -> Response:
     page_num, page_size = page_args()
     repo = RegressionRepository(conn)
     filters = query_filters(FILTERS)
-    page = repo.list(filters, keyword_of() or None, page_num=page_num, page_size=page_size)
+    page = repo.list(
+        filters, keyword_of() or None, page_num=page_num, page_size=page_size,
+        order_by=request.args.get("orderBy"), order=request.args.get("orderDir"),
+    )
     payload = page_payload(page)
-    payload["list"] = [regression_summary(row) for row in payload["list"]]
-    attach_version_codes(conn, payload["list"])
+    rows = payload["list"]
+    # 列表要显示「几张清单各跑到哪了」，一次聚合取数，不逐行查
+    bulk = repo.stats_bulk([int(row.get("id") or 0) for row in rows])
+    listed = []
+    for row in rows:
+        summary = regression_summary(row)
+        summary.update(progress_of(bulk.get(int(row.get("id") or 0))))
+        listed.append(summary)
+    payload["list"] = listed
+    attach_version_codes(conn, listed)
     return ok(payload)
 
 
@@ -67,6 +80,7 @@ def get_regression(pk: str) -> Response:
     payload["items"] = [item_summary(row) for row in detail.get("items", [])]
     payload["stats"] = repo.stats_of(path_int(pk))
     payload["coverage"] = regression_service.coverage(payload["stats"])
+    payload.update(progress_of(payload["stats"]))
     attach_version_codes(conn, [payload])
     return ok(payload)
 
@@ -116,6 +130,9 @@ def delete_regression(pk: str) -> Response:
     row = repo.get(target)
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "回归清单不存在")
+    project_id = scope_arg()
+    if project_id is not None:
+        guard_project_scope(row, project_id, "回归清单")
     repo.soft_delete(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_REGRESSION,
@@ -199,5 +216,52 @@ def list_items(pk: str) -> Response:
     target = path_int(pk)
     if RegressionRepository(conn).get(target) is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "回归清单不存在")
-    rows = RegressionItemRepository(conn).list_by_regression(target)
+    rows = attach_evidence_summaries(conn, RegressionItemRepository(conn).list_by_regression(target))
     return ok({"list": [item_summary(row) for row in rows]})
+
+
+@bp.post("/<pk>/suggest-scope")
+def suggest_scope(pk: str) -> Response:
+    """按清单挂的版本汇总项目内事实，产出「变更范围」草稿（全程本地，不调模型）。"""
+    conn = db()
+    result = regression_service.suggest_scope(conn, path_int(pk))
+    commit(conn)
+    return ok(result)
+
+
+@bp.post("/<pk>/generate-draft")
+def generate_draft(pk: str) -> Response:
+    """两段式第一步：只产出草稿，不动明细，采纳由 `/items/adopt` 决定。"""
+    conn = db()
+    data = body()
+    target = path_int(pk)
+    result = regression_service.draft_items(
+        conn, target,
+        profile_id=optional_int(data.get("profileId"), "profileId"),
+        change_scope=data.get("changeScope") if "changeScope" in data else None,
+        affected_modules=data.get("affectedModules") if "affectedModules" in data else None,
+    )
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_REGRESSION,
+          target, "", {"draft": len(result.get("items") or []), "adopted": False})
+    return ok(result)
+
+
+@bp.post("/<pk>/items/adopt")
+def adopt_items(pk: str) -> Response:
+    """两段式第二步：把草稿写进明细，`append` 追加 / `replace` 覆盖。"""
+    conn = db()
+    data = body()
+    target = path_int(pk)
+    raw_items = data.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        raise AppError(ErrorCode.PARAM_ERROR, "参数 items 必须是非空数组")
+    result = regression_service.adopt_items(
+        conn, target, raw_items,
+        mode=str(data.get("mode") or regression_service.ADOPT_APPEND),
+        output=str(data.get("output") or ""),
+    )
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_REGRESSION,
+          target, "", {"adopted": result.get("created"), "mode": result.get("mode")})
+    return ok(result)

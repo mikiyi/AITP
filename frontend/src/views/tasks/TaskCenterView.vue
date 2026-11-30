@@ -140,7 +140,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, RefreshLeft } from '@element-plus/icons-vue'
 import MetricCard from '@/components/MetricCard.vue'
@@ -149,6 +150,8 @@ import { taskApi } from '@/api'
 import type { QueueTask } from '@/api/types'
 import { dateTimeText } from '@/utils/format'
 
+const route = useRoute()
+const router = useRouter()
 const tasks = ref<QueueTask[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -170,9 +173,8 @@ const statusOptions = [
 const detailVisible = ref(false)
 const current = ref<QueueTask | null>(null)
 
-const hasActive = computed(() =>
-  tasks.value.some((item) => item.status === 'queued' || item.status === 'running'),
-)
+// stats 是 job_queue 对全表的全局统计，不受当前页、状态或类型筛选影响。
+const hasActive = computed(() => Number(stats.value.queued ?? 0) + Number(stats.value.running ?? 0) > 0)
 
 function statusType(value: string): 'success' | 'warning' | 'info' | 'danger' {
   if (value === 'success') return 'success'
@@ -232,6 +234,25 @@ function openDetail(row: QueueTask): void {
   current.value = row
   detailVisible.value = true
 }
+
+async function restoreTaskFromQuery(): Promise<void> {
+  const raw = route.query.taskId
+  const id = Number(Array.isArray(raw) ? raw[0] : raw)
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  try {
+    current.value = await taskApi.get(id)
+    detailVisible.value = true
+    await router.replace({ query: { ...route.query, taskId: undefined } })
+  } catch (err) {
+    current.value = null
+    detailVisible.value = false
+    ElMessage.error(err instanceof Error ? err.message : '链接中的任务不存在或已删除')
+  }
+}
+
+watch(() => route.query.taskId, () => {
+  void restoreTaskFromQuery()
+})
 
 async function cancelTask(row: QueueTask): Promise<void> {
   try {
@@ -297,8 +318,9 @@ function stopTimer(): void {
   }
 }
 
-onMounted(async () => {
-  await load()
+onMounted(() => {
+  void load()
+  void restoreTaskFromQuery()
   startTimer()
 })
 

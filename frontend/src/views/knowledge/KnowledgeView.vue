@@ -133,6 +133,7 @@
                 <el-option label="仅本项目" value="project" />
                 <el-option label="全局（可复用）" value="global" />
                 <el-option label="全部" value="all" />
+                <el-option label="已撤销（可恢复）" value="revoked" />
               </el-select>
               <BaseExportMenu :resolve-url="resolveArticleExportUrl" />
             </template>
@@ -239,7 +240,7 @@
       </el-tab-pane>
     </el-tabs>
 
-    <el-dialog v-model="dialogVisible" title="录入知识条目" width="720px">
+    <el-dialog v-model="dialogVisible" title="录入知识条目" width="720px" :close-on-click-modal="false" :before-close="beforeCreateClose" @closed="onCreateClosed">
       <el-form :model="form" label-width="80px">
         <el-form-item label="标题" required>
           <el-input v-model="form.title" />
@@ -277,7 +278,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="closeCreate">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">提交到待审池</el-button>
       </template>
     </el-dialog>
@@ -402,6 +403,7 @@ import { useAppStore } from '@/stores/app'
 import { useBadgeStore } from '@/stores/badges'
 import { DEFAULT_KNOWLEDGE_CATEGORY, useKnowledgeCategoryStore } from '@/stores/knowledgeCategory'
 import { useReferenceGuard } from '@/composables/useReferenceGuard'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
 import ReferenceBlockDialog from '@/components/ReferenceBlockDialog.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 
@@ -412,7 +414,7 @@ const categoryStore = useKnowledgeCategoryStore()
 const aiGuard = useAiGuardStore()
 
 const activeTab = ref('drafts')
-const articleScope = ref<'available' | 'project' | 'global' | 'all'>('available')
+const articleScope = ref<'available' | 'project' | 'global' | 'all' | 'revoked'>('available')
 const keyword = ref('')
 const pendingCount = ref(0)
 const storageInfo = ref<KnowledgeStorage | null>(null)
@@ -708,7 +710,7 @@ async function batchReview(rows: Record<string, any>[], action: 'approve' | 'rej
 async function revoke(row: KnowledgeArticle): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      '撤销后该条目将移出数字资产与全文检索。若被下游引用，撤销会被拒绝。',
+      '撤销后该条目将移出数字资产与全文检索。若被下游引用，撤销会被拒绝。撤销后可切到「已撤销（可恢复）」范围恢复。',
       '撤销确认',
       { type: 'warning' },
     )
@@ -908,6 +910,33 @@ const form = reactive({
   tags: '',
   moduleId: null as number | null,
 })
+const { confirmDiscard } = useDirtyGuard(
+  () => Boolean(form.title || form.content || form.summary || form.tags || form.moduleId
+    || form.category !== DEFAULT_KNOWLEDGE_CATEGORY),
+)
+
+function resetCreateForm(): void {
+  Object.assign(form, {
+    title: '',
+    content: '',
+    summary: '',
+    category: DEFAULT_KNOWLEDGE_CATEGORY,
+    tags: '',
+    moduleId: null,
+  })
+}
+
+function onCreateClosed(): void {
+  if (!saving.value) resetCreateForm()
+}
+
+async function beforeCreateClose(done: () => void): Promise<void> {
+  if (await confirmDiscard()) done()
+}
+
+async function closeCreate(): Promise<void> {
+  if (await confirmDiscard()) dialogVisible.value = false
+}
 
 function openCreate(): void {
   Object.assign(form, {

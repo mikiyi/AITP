@@ -31,7 +31,7 @@ The library gets sharper with use, and every output fits your project better —
 
 AITP used to answer "test software with AI". v2.8.0 adds the other half: **evaluating AI software**.
 
-- **Schema**: migration `089_eval_core.sql` with ten tables (suite / case / config / judge / run / result / metric / calibration / gate / gate result) plus `090_eval_run_lifecycle.sql` (cancel flag, last error)
+- **Schema**: migration `089_eval_core.sql` with ten tables (suite / case / config / judge / run / result / metric / calibration / gate / gate result), and `090_eval_run_lifecycle.sql` (cancel flag, last error); historical migration 091 remains for compatibility, with no card fields used by business code
 - **Pure domain layer**: `backend/aitp/eval/` (18 metrics, assertions, tool traces, RAG, Rubric, judge calibration, gate evaluation; no IO, unit-testable)
   - Metrics carry **95% Wilson intervals**; `min` gates use the **lower bound**, `max` gates use the **upper bound**
   - Severity weighting S0/S1/S2 = 50/10/1: one "you can buy it" when the client can't ≈ 50 formatting misses
@@ -39,7 +39,7 @@ AITP used to answer "test software with AI". v2.8.0 adds the other half: **evalu
 - **Run lifecycle**: idempotent `run_key` (same suite/version/config/judge reuses the run), queued→running→finished, heartbeat + stale takeover (`infra.stale_run`), resume that only fills missing cases, idempotent cancel, and case/token/cost budget caps
 - **Calibration and regression**: judge agreement κ plus a false-pass confusion matrix (the "wrongly passed" rate matters most); paired McNemar across comparable runs with MDE, and any hard-assertion flip is always reported
 - **API**: **34 routes** under `/api/v1/evals` (suites, cases, configs, judges, runs, resume, cancel, metrics, trends, calibration, gates, reports, import/export, quality overview)
-- **Gates & demo**: four `check_eval_*.py` gates (12 + 11 + 11 + 6 assertions all green), `eval_gate_cli.py` (fail=1, pass/warn=0), golden fixtures checked against hand-computed values, `eval_demo.py` (12 finance cases, good → pass, bad → fail)
+- **Gates & demo**: four `check_eval_*.py` gates (12 + 11 + 11 + 6 assertions), `eval_gate_cli.py` (fail=1, pass/warn=0), golden fixtures checked against hand-computed values, `eval_demo.py` (12 finance cases, good → pass, bad → fail)
 - **Anti-contamination boundaries**: holdout suites cannot be exported (160107); cases referenced by results are frozen (160110); suites with runs cannot be deleted (160101)
 - **Frontend**: the "AI lab → AI evaluations" workspace with five tabs (suites / cases / runs / quality / gates); the page opens with a short "what AI evaluations do" note, the primary action follows the active tab, and the suite list shows the latest run and gate conclusion; configs and judges moved to "Settings → AI settings → AI evaluation config", reachable from the eval page with one click and returnable via "Back to AI evaluations"; E2E spec 22 covers suite+case creation, run replay, idempotent reuse, freeze and export denial, config management and the return path
 - **Cross-check toolkit**: `tools/eval_toolkit/` runs the same cases through Promptfoo with **24/24 agreement**; a minimal Ragas demo shows faithfulness attribution
@@ -55,7 +55,7 @@ python tools/eval_toolkit/build_config.py      # generate the Promptfoo config
 
 **Data boundary**: the engine is open source, the evaluation corpus is not. Only public-rule demo cases ship in this repository — no real business samples or customer data.
 
-- **Numbers**: 87 migrations (up to 090), 545 `/api/v1` routes across 49 blueprints, 87 deterministic gate scripts (86 `check_*.py` + `smoke_api.py`; `check_ai_live` stays out of the runner, 86 items actually execute)
+- **Numbers**: 88 migrations (up to 091), 551 `/api/v1` routes across 50 blueprints, 89 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 89 items)
 
 Design notes: [EVAL.md](EVAL.md).
 
@@ -69,7 +69,8 @@ Design notes: [EVAL.md](EVAL.md).
 - **Release gates**: configurable thresholds, only the five pre-registered primary metrics decide pass/fail while everything else warns; verdicts are insufficient / warn / pass / fail with a full failed-item list and a Markdown report export; `eval_gate_cli.py` gives CI a direct exit code
 - **Anti-contamination and security**: outbound masking with PII kept out of the database and logs; holdout export denied (160107), cases referenced by results frozen (160110), suites with runs undeletable (160101), and every route authenticated with cross-project access denied
 - **In-app update**: "Check for updates" on Help → Release notes probes the Gitee master version via git fetch; same version shows an up-to-date notice, a newer one asks for confirmation, then fast-forwards with git (incremental, resumable, and it refuses when local changes are uncommitted), rebuilds the frontend and takes effect after a restart (every step is logged); git must be installed, otherwise a manual-update hint is shown
-- **Frontend and quality engineering**: the "AI evaluations" workspace (suites/cases/runs/quality/gates; configs and judges live under "Settings → AI settings → AI evaluation config") and E2E spec 22 covering the golden path and non-happy paths; four `check_eval_*.py` gates with golden fixtures plus `eval_gate_cli.py`; migrations 089–090, endpoints grow to 545 / 49 blueprints and the version becomes v2.8.0
+- **Frontend and quality engineering**: the "AI evaluations" workspace (suites/cases/runs/quality/gates; configs and judges live under "Settings → AI settings → AI evaluation config") and E2E spec 22 covering the golden path and non-happy paths; four `check_eval_*.py` gates with golden fixtures plus `eval_gate_cli.py`; migrations 089–090, endpoints grow to 551 / 50 blueprints and the version becomes v2.8.0
+- **Usability hardening across the product**: test rounds now use one explicit local-draft → save flow and save before completion; asset editors cannot forge execution status and disabled scenarios cannot run; six edit forms guard unsaved changes, load errors are distinct from missing records, and SQL analyses / fix suggestions / evaluation runs support deep links, while validation task links open the exact queue task; dashboard and round summaries drill down directly, evaluation deltas respect metric direction, and pipeline reruns clear stale results; revoked knowledge is recoverable, validation failures expose per-case differences, exploratory screenshots are previewable, project deletion shows asset impact with restore support, parent-task deletion explains cascading children, and failed execution matrices no longer look green
 
 ## v2.7.0 changes (closing the last execution path + platform outreach)
 
@@ -192,7 +193,7 @@ The launcher checks the port first: if AITP is already running it just opens the
 
 ## Feature map
 
-Frontend: 60 routes / 65 page components. Backend: 49 blueprints / 545 endpoints, all under `/api/v1`.
+Frontend: 61 routes / 68 page components. Backend: 50 blueprints / 551 endpoints, all under `/api/v1`.
 
 ### First-launch tour and demo project
 
@@ -213,15 +214,16 @@ Frontend: 60 routes / 65 page components. Backend: 49 blueprints / 545 endpoints
 - **Navigation groups**: the sidebar groups by purpose into 10 groups — AI Lab / Task Center / Test Plans / Test Assets / Quality Conclusions / Automation Scripts / Execution & Exploration / Knowledge Base / Data Governance / Settings, plus Home and Help as direct entries; entering a page auto-expands its group, and both manually opened/closed groups and the collapsed state are remembered locally.
 - **Filters are queries**: changing a filter runs the query immediately — no "Search" button. Filters and pagination are kept in the URL, so links are shareable.
 
-### Task list
+### My todos
 
-Page: **Task list** (`/todos`)
+Page: **My todos** (`/todos`)
 
 - Top summary: open / due today / overdue / completed / completion rate
 - Left views: all tasks, due today, due this week, overdue, pinned, completed
 - Middle list: quick entry, filtering, bulk actions, export
 - Right detail: status, priority, due date, category, tags, project, progress and notes, with subtasks
 - Subtask completion automatically rolls up to the parent task
+- The Task Center badge counts every unfinished task and subtask across all projects, independently of list filters and pagination; it stays visible after visiting the page. Zero hides the badge, any overdue item makes it deep red, otherwise unfinished work makes it deep blue
 
 ### AI lab
 
@@ -271,20 +273,21 @@ Page: **Task list** (`/todos`)
 |---|---|
 | Projects | CRUD, current-project switching, status management |
 | Requirements | Maintenance, direct feature-point linking (module / sub-module / feature), bulk delete, export |
-| Test cases | CRUD, status transitions, xlsx import/export, bulk execution |
+| Test cases | CRUD, status transitions, xlsx import/export, bulk execution; selectable tables keep checkboxes fixed on the left while scrolling horizontally, and AI revision explains how to select one or more cases |
 | Defects | CRUD, state-machine transitions, linked test cases, log attachments, drill-down into original execution evidence; globally unique numbers with source prefixes (manual `BUG-`, AI `AI_BUG-`, automation `Auto_BUG-`, never reused after soft delete); upload / preview / download / delete screenshots on the detail page (`data/bug-screenshots/<bugNo>/`, `pic_<no>_001` incrementing, 10MB per file, 30 per defect); scenario and automation failures follow the off / review (default) / auto switch — review mode first writes a "defect draft" shown in a pending area on the defect list, and only human confirmation creates the real defect with linked cases, while ignore is terminal |
 | Assertion library | Reusable assertion rules shared per project/feature point, referenced from interface cases as `lib:<code>`, JSON Schema assertions with failure diffs |
 | Database query checkpoints | Interface assertions gain a `db:` target (`db:` compares the first cell, `db:rows:` the row count, `db:json:` the result JSON) and scenarios gain a "database" step; connections come from the execution environment (passwords via the OS secret store), read-only enforced (writes / multi-statements / INTO rejected), timeout and 200-row cap, `{{var}}` parameterization; covers MySQL/PostgreSQL-protocol domestic databases (OceanBase/TiDB/GBase/KingbaseES/Highgo/openGauss/GaussDB/OSCAR), Dameng, ClickHouse, SQLite, MongoDB and Redis with lazy drivers and install hints when missing; query text and results land in the unified evidence |
 | Knowledge base | Pending pool → official library, versioning, review, reference protection, full-text search |
 | Test reports | Generation/adoption, ECharts charts, metric trends, export |
 | Execution and evidence | Interface / automation / manual / regression / **exploratory** runs each write one unified evidence snapshot, drillable from runs, defects and reports |
-| Regression checklist | CRUD, AI-generated regression items, auto items really executed by the server with evidence, manual items require evidence to pass |
+| Test plans and rounds | Plans select cases and launch rounds that freeze a version snapshot and bind an environment (production requires confirmation), with 4-round / 3-round templates and scope presets. Both case number and title open the execution drawer, showing frozen preconditions, steps and expected results; manual results, actual results and notes save individually with unsaved-change protection, while completed rounds are read-only |
+| Regression checklist | The list page is read-only at a glance (title, version, item progress "total N / filled / pending / failed", risk, status); clicking the title opens the standalone detail page (Basic info / Items / Conclusion tabs, refreshable and shareable URL). Change scope can be drafted from the project version; AI works in two stages — a read-only draft first, then append or replace on adopt (replace warns how many items and evidence rows will be soft-deleted); item results and notes save on edit; marking a manual item passed without evidence opens the evidence dialog first; auto items are really executed by the server with evidence; the checklist status is derived from its items (draft / ready / executing / done) |
 | Scenario automation | No-code multi-step scenarios organised in **Web / App / API** tabs (App native steps are now wired in: launch / stop / tap / input / swipe / back / home / wait / assertText / screenshot, adb-driven, text assertions read the real UI via uiautomator dump, screenshots land in `data/app-shots/`; adb command, device serial and command timeout are configured on the page with a "test connection" probe); steps can be interface / browser / database / **automation script**, each reusing the interface assertion engine (an automation-script step references a Web/App/API automation script by number and runs it with the scenario, its run record landing in the unified evidence — reusing the automation engine instead of a second execution wheel): JSONPath extraction feeds `{{var}}` into later steps (database-step query results are extractable too), a failed step can stop or continue the run, the whole scenario can be driven record by record from a data pool, and every run is kept in history. Scenarios carry an SCN number and an enabled/disabled status; the list supports name/number keyword and status filters, and the status can be set in the create/edit form. Naming: scripts = Python code (Web / App / API automation scripts with AUTO-W/AUTO-A/AUTO-I prefixes, PERF for performance, SQL for database scripts; AI one-click imports use the separate **AI_SQL-xxx** sequence for database scripts and **AI_AUTO-W/AI_AUTO-A/AI_AUTO-I/AI_PERF-xxx** for automation scripts, so the source is obvious at a glance), scenarios = no-code orchestration; schedules carry SCH numbers. A script is "in use" only when referenced by an automation step inside a scenario (the hover shows the referencing scenario SCN numbers; schedules and plain execution history do not count): hovering the button shows the referencing numbers as an at-most-10 item enumeration, with a "view more" dialog listing every reference beyond that; copied scenarios also count as references. Database-script and scenario-step forms carry inline variable-usage hints with {{var}} examples; new automation scripts start with a runnable default framework and starter content; category stats are scoped to the current project; schedule targets are picked from scenario/script dropdowns |
 | AI one-click import | AI-lab output turns into assets directly: the SQL data-generation statement can be added as a database script in one click, and automation-script generation adds a web/app/API automation script in one click according to the produced code type; the import carries an automatic `AI_`-prefixed number into the matching menu and the badge updates in real time. When case-type output is exported to Excel, cases not yet imported get a `草稿-001` draft number; adopting or importing them assigns the official number (draft numbers never land in the database) |
 | Standalone data pool | One shared test-data set reused by cases and scenarios: unique name per project, parse preview, referenced as `pool:<name>` from case extension fields and scenario data sources, parsed by the same case test-data engine instead of a second fetch path |
 | Execution matrix (GAP-43) | Fan a batch of cases across multiple environments × endpoints (app servers), dispatch once and really run each cell; per-case cross-cell attribution (common pass / common failure / env-specific / endpoint-specific / mixed); one-click defect conversion for common failures with evidence attached; production environments require explicit confirmation to dispatch |
 | Quality insights | Cross-run failure clustering: failures from the recent N runs are clustered by a normalized title + actual-result signature with counts, involved cases, source runs, first/last seen and per-run trend; change impact: maintain case dependencies (same project, no self-dependency, no cycles) and compute the affected set from direct changes + requirement links + reverse-dependency BFS, annotated with the failure rate over the last 20 runs |
-| AI evaluations (v2.8) | Entry lives under AI lab → AI evaluations, with configs and judges under Settings → AI settings → AI evaluation config. Five tabs on one page (suites / cases / runs / quality / gates): visibility is private / holdout / public (holdout cannot be exported), and EC numbers auto-increment per suite; 18 metrics, with ratios carrying 95% Wilson intervals — fewer than 30 samples only produces per-case evidence, fewer than 200 caps the conclusion at warn, and 200+ can pass/fail; judge calibration reports κ and false-pass; reruns of the same suite/version/config reuse the run by run_key, resumed runs only fill unfinished cases, and a reaper fails stale heartbeats; four-state gate conclusion (insufficient / warn / pass / fail) where only the five pre-registered primary metrics can fail, and `eval_gate_cli` turns the verdict into a CI exit code |
+| AI evaluations (v2.8) | Entry lives under AI lab → AI evaluations, with configs and judges under Settings → AI settings → AI evaluation config. Five tabs on one page (suites / cases / runs / quality / gates): each tab places its primary action on the same row as "Back to suite list", with Back on the left and the action on the right; visibility is private / holdout / public (holdout cannot be exported), and EC numbers auto-increment per suite; 18 metrics, with ratios carrying 95% Wilson intervals — fewer than 30 samples only produces per-case evidence, fewer than 200 caps the conclusion at warn, and 200+ can pass/fail; judge calibration reports κ and false-pass; reruns of the same suite/version/config reuse the run by run_key, resumed runs only fill unfinished cases, and a reaper fails stale heartbeats; four-state gate conclusion (insufficient / warn / pass / fail) where only the five pre-registered primary metrics can fail, and `eval_gate_cli` turns the verdict into a CI exit code |
 | Web exploratory testing (GAP-45) | An MCP-driven real browser (started by the `mcpCommand` you configure under "Exploratory testing settings"; `backend/scripts/browser_mcp_server.py`) explores in a read-snapshot → decide → act → observe loop, finding gaps that scripted cases miss; normal steps keep evidence at the configured per-step screenshot count, anomalous steps force 3 screenshots plus a dual-anchor ±N-second log slice, network snapshot, console errors and traceId as an evidence pack; password/token inputs are masked per PII rules; findings go to the pending pool for human review first and only become defects after approval |
 | AITP MCP server | `POST /api/v1/mcp` (JSON-RPC 2.0: initialize / tools/list / tools/call / ping), off by default, loopback only, optional Bearer token; read-only tools cover projects / cases / requirements / runs / defects / quality insights, the write tool `bugs.draft.create` requires explicit write access and only writes a pending draft; the plaintext token is shown once on generate/rotate, while history keeps the mask, status, last-used time and client with disable/re-enable/delete; every call is logged in `sys_mcp_call_log` |
 | Knowledge / report fragment reuse (GAP-42) | A fragment is maintained once in its source project; target reports register a reference and rendering / export reads the body live, avoiding drifting copies; referenced fragments cannot be deleted |
@@ -296,13 +299,13 @@ Page: **Task list** (`/todos`)
 |---|---|
 | AI configuration | Provider profile CRUD, API keys in the OS keystore, priority ordering, real self-check, model list, profile unit prices and call cost, context tier and de-duplication mode, soft budget thresholds |
 | Knowledge base settings | Storage directory, file mode, rebuild index on startup |
-| Module tree | Three-level structure (a child's level role follows its parent: module -> sub-module -> feature), capability binding and per-node prompt |
+| Feature points | Three-level structure (a child's level role follows its parent: module -> sub-module -> feature), capability binding and per-node prompt |
 | System settings | Read/write all configuration items |
-| Test environment configuration | Multiple named environments, credentials in the system keystore, reachability probe |
+| Test environment configuration | **Execution & Exploration → Execution Environment → Test Environments** (`/settings/environments`): named environments, credentials in the system keystore, reachability probe, and a Login State Profiles section for importing storageState |
 | Data backup | Database snapshot backup, full-bundle backup, restore; an "Include defect screenshots" switch (off by default) controls whether full bundles / project asset packages / retention archives carry screenshots |
 | Data retention and archival | Per-type retention days and expiry actions, expiry preview, dry-run, run cleanup now, archive search and original readback (GAP-44) |
 | Exploratory testing settings | Max steps / duration / per-step timeout / per-step screenshot count (anomalous steps force 3 more), record selectors, input masking toggle, log-slice window and sources, MCP server command and pinned-tool allowlist (GAP-45) |
-| Project asset package | Structure-package export / preview / rename-on-import: modules, versions, requirements, cases, defects, knowledge, scripts, assertion rules; every id is reallocated and foreign keys remapped; keystores and execution history never leave the package |
+| Project asset package | Structure-package export / preview / rename-on-import: feature points, versions, requirements, cases, defects, knowledge, scripts, assertion rules; every id is reallocated and foreign keys remapped; keystores and execution history never leave the package |
 | External platform import | Read-only one-way import from Zentao / Jira / TestLink: after login-token exchange only GET requests are sent and nothing is ever written back; Zentao and Jira import requirements / cases / defects, TestLink imports requirements / cases; credentials go to the system keystore, with two-layer "platform account + server-level HTTP Basic" auth; mapping templates are editable, dedup is per project + platform + external id, and every batch is recorded |
 | CI and notifications | CI tokens, notification channels (Webhook / DingTalk / WeCom / Feishu / email), channel type + title/body templates with variable insertion and rendered preview, email SMTP (password in the system keystore, the API only returns `hasPassword`), event subscriptions, test send and send history |
 | MCP server | `POST /api/v1/mcp` switch, allow-write switch, endpoint and token status (plaintext shown once on generate/rotate), token history (disable/re-enable/delete, created and last-used time, last client), tool inventory and recent call log |
@@ -413,9 +416,7 @@ cd frontend && npm run build                                              # fron
 - Any new gate script dropped into `backend/scripts` named `check_*.py` is picked up
   automatically without touching the runner.
 
-Gate inventory (87 entries = 86 `check_*.py` scripts + `smoke_api.py`, one-to-one with the real
-scripts under `backend/scripts`; `check_ai_live` is not run by the runner, so 86 items actually
-execute):
+Gate inventory (the runner executes 89 items: 89 `check_*.py` scripts minus `check_ai_live`, plus `smoke_api.py`; the table lists all 89 check scripts, including the excluded `check_ai_live`, plus smoke, for 90 rows):
 
 | Script | Covers | When it fails, look at |
 | --- | --- | --- |
@@ -434,6 +435,7 @@ execute):
 | `check_automation_writeback.py` | Automation result writeback to cases/rounds (GAP-07) | writeback service and round state machine |
 | `check_backup_schedule.py` | Scheduled backups and retention (GAP-13) | backup service and `data/` retention logic |
 | `check_bug_screenshots.py` | Defect numbering and screenshots (migration 074): source column with three prefixes (BUG / AI_BUG / Auto_BUG), globally unique defect numbers, no reuse after soft delete, numbering inside a write transaction, screenshot naming `pic_<no>_001` with 10MB per file / 30 per defect limits, sequence not rewound after deletion, screenshots excluded from bundle / asset package / retention unless enabled | `db/migrations/074_bug_numbering_screenshots.sql` and `repositories/bug_repo.py::next_bug_no` |
+| `check_business_attachments.py` | Persistent business attachments: defect/case upload, read-back, download and delete, content-idempotent uploads, cross-project/unknown-owner/empty-file rejection, SVG forced download | `services/business_attachment_service.py` and the business-attachment API |
 | `check_case_test_data.py` | Case steps/expectations paired line by line + test-data parsing in many formats (inline text/JSON, txt/csv/xlsx/json/sql files, URLs and unknown formats refused), automation consumes `AITP_TEST_DATA`, JMeter points at the parsed `testdata.csv` (BUG-44/45) | the test-data parsing service and case step/data persistence |
 | `check_ci_boundary.py` | CI token access boundary: route allowlist, project scope, expiry, revocation, audit source (GAP-24) | CI token auth checks and audit source marking |
 | `check_ci_notifications.py` | CI triggers and webhook notifications (GAP-10), self-hosted HTTP collector | token hashing, channel scoping, delivery records |
@@ -472,6 +474,9 @@ execute):
 | `check_report_sources.py` | Reports sourced by round / execution matrix / scenario batch: source resolution, per-section metrics, statistics endpoint, failure-sample isolation, illegal sources refused | `services/report_source_service.py` and the report statistics endpoints |
 | `check_report_trends.py` | Report trends and version diff (GAP-12) | report export and trend aggregation |
 | `check_report_xss.py` | Markdown sanitising for the HTML / print report export: `attr_list`, `javascript:` links and raw HTML never reach the exported file, while normal tables, code blocks and safe links survive (render layer only, no DB, no model) | the sanitizer branch in `services/report_exporter.py` |
+| `check_regression_flow.py` | Regression checklist rework: list progress aggregation and the four-state rollup (draft / ready / executing / done), change scope derived from the project version without calling a model, two-stage AI generation (draft is read-only until adopted, append keeps the original sequence, replace soft-deletes with an evidence-aware warning), per-item save-on-edit and reusing an already stored evidence row when a manual item is marked passed before filling evidence | `services/regression_service.py` (`suggest_scope` / `draft_items` / `adopt_items` / `update_item`) and `repositories/regression_repo.py::sync_status` |
+| `check_update.py` | In-app updates: explicit degradation when git is missing, version probing, dirty-worktree refusal, fast-forward merge, frontend rebuild and deploy logging | `services/update_service.py` and `api/update.py` |
+| `check_usability_flow.py` | Cross-product usability invariants: execution-status sources, disabled-scenario rejection, idempotent result history, completed-round freezing, project deletion impact/restore, revoked-knowledge recovery, and frontend save/close guards, error states, deep links, metric direction and scope switching | `check_usability_flow.py` and E2E `27-usability-flow.spec.ts` |
 | `check_residual.py` | Standalone data pools (CRUD, duplicate-name guard, parse preview, `pool:<name>` consumed by scenario data driving); per-round environment-diff attribution (env-sensitive / consistent failure / no baseline / environment not bound); `automation.auto_bug` off by default, on it converts a failed run into one bug and never a second time | `repositories/data_pool_repo.py`, `services/auto_bug_service.py` and the round attribution logic |
 | `check_routing.py` | Routing regression: 23 capability cards, each representative input must route correctly | routing rules and card config |
 | `check_scope_enforcement.py` | Hard project-scope boundaries (supplementary gate): report fragments, report export and scenario runs never read across projects | the `projectId` ownership checks and fragment reference resolution |
@@ -529,7 +534,7 @@ run as the source of truth. On CI `check_isolation_matrix` is excluded via `--sk
 ## End-to-end tests (E2E)
 
 Playwright-based full-flow E2E tests live in `frontend/e2e/`, configured by `frontend/playwright.config.ts`.
-Currently **22 specs / 66 cases**, run serially; spec code shares the strict type check with the frontend (`tsconfig.e2e.json`).
+Currently **27 specs / 83 cases**, run serially; spec code shares the strict type check with the frontend (`tsconfig.e2e.json`).
 The harness boots an **isolated environment** (separate backend on 8762 + temp DB, mock model on
 18790/18791, vite on 5399) and never touches the live 8760 service or `data/aitp.db`; teardown kills the
 process tree and removes the temp directory.
@@ -548,6 +553,8 @@ cd frontend && npx playwright test               # serial, workers=1
 - **Unified-attachments spec** (`19`): image-only requirement split, knowledge Q&A with an image, AI revision sending a reference screenshot, smart routing transcribing a screenshot before matching, and the AI-profile vision switch save/read-back.
 - **V2.7 platform spec** (`21`): App scenario creation and execution (via the `mock_adb.py` stub, covering both pass and fail assertions), notification template preview and email channel save, defect draft confirm and ignore, MCP settings plus JSON-RPC calls (`tools/list` / `tools/call` / write-tool guard), one-time token reveal and old-token invalidation after rotation, and quality-insight failure clustering with change impact.
 - **V2.8 evaluation spec** (`22`): create a suite and case in the UI → run replay → 18 metrics / per-case results / gate verdict; idempotent rerun reuses the same run; frozen-case edit/delete denied (160110), suite with runs undeletable (160101), holdout export denied (160107), empty-suite run rejected (100100), duplicate suite names and disabled tabs in the empty state.
+- **Usability spec** (`27`): local round drafts are saved before completion and locked afterwards with filterable summaries; defect editing protects unsaved changes; a disabled scenario cannot be triggered from the UI and is still rejected when its execution endpoint is called directly; deleted projects can be found through the recovery filter and restored with their historical assets; validation-task links open the exact task detail.
+- **Regression checklist spec** (`26`): list page shows only global state (progress column, merged version column, delete with a confirmation that does nothing until confirmed) and the title opens the refreshable detail page; manual path — add items one by one, save-on-edit in the row, passing without evidence opens the evidence dialog, a full reload restores results and notes; AI two stages (scope drafted from the project version → draft leaves the items untouched → append keeps sequence numbers, replace warns before soft-deleting); auto items stay read-only with no manual result or evidence control.
 - Every step asserts a business result, not just "no error"; elements are re-located after page changes, never reusing stale refs.
 - Results: `frontend/e2e/results.json` + console list; failures keep trace/screenshots.
 - Convention in `AGENTS.md`: **after every code change, run the verification and report the real pass/fail results in the reply**.
@@ -561,10 +568,10 @@ cd frontend && npx playwright test               # serial, workers=1
 ```
 backend/
   aitp/
-    api/          49 blueprints / 545 endpoints
+    api/          50 blueprints / 551 endpoints
     ai/           resolver, client, masking, adapters, cost, output_schema
     common/       constants, validation, pagination, keystore, security utilities
-    db/           connections and migrations (87 files)
+    db/           connections and migrations (88 files)
     repositories/ parameterized SQL repository layer
     services/     knowledge persistence, report export, backup/restore, execution matrix, retention/archival, exploratory testing, external import
     prompts/      prompt template library
@@ -575,7 +582,7 @@ frontend/
   src/
     api/          unified request layer
     components/   shared components
-    views/        65 page components
+    views/        68 page components
   e2e/            Playwright end-to-end tests (isolated harness)
 data/             runtime data (SQLite, logs, keystore, archives, defect screenshots in bug-screenshots/, exploratory screenshots and log slices, execution media in exec-media/, auth sessions in auth-sessions/)
 knowledge/        Markdown knowledge base storage

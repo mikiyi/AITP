@@ -178,14 +178,14 @@ function sourceTypeLabel(sourceType?: string): string {
 }
 
 const columns: ColumnDef[] = [
-  { prop: 'reportNo', label: '编号', width: 120 },
-  { prop: 'title', label: '标题', minWidth: 200 },
+  { prop: 'reportNo', label: '编号', width: 120, sortable: true, sortProp: 'report_no' },
+  { prop: 'title', label: '标题', minWidth: 200, sortable: true, sortProp: 'title' },
   { prop: 'reportType', label: '类型', width: 110, slot: 'reportType' },
   { prop: 'versionCode', label: '版本号', width: 100 },
   { prop: 'versionName', label: '版本名称', width: 120 },
   { prop: 'period', label: '统计周期', width: 200, slot: 'period' },
   { prop: 'source', label: '取数范围', width: 100, slot: 'source' },
-  { prop: 'status', label: '状态', width: 90, slot: 'status' },
+  { prop: 'status', label: '状态', width: 90, slot: 'status', sortable: true, sortProp: 'status' },
   { prop: 'id', label: '操作', width: 210, slot: 'actions' },
 ]
 

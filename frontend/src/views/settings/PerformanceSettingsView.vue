@@ -2,7 +2,7 @@
   <div class="page">
     <div class="page-header">
       <h2 class="page-title">性能测试管理设置</h2>
-      <el-button :icon="Back" @click="router.push('/settings')">返回设置</el-button>
+      <el-button :icon="Back" @click="router.back()">返回</el-button>
     </div>
 
     <RouteSubNav :items="EXEC_TABS" />
@@ -10,13 +10,13 @@
     <div class="panel panel-pad settings-block">
       <div class="settings-block__head">
         <h3>JMeter 启动配置</h3>
-        <el-button type="primary" size="small" :loading="saving" @click="save">保存</el-button>
+        <el-button type="primary" size="small" :loading="saving" :disabled="configLoading" @click="save">保存</el-button>
       </div>
       <p class="muted settings-block__hint">
         性能测试管理里的脚本由本机 JMeter 命令行执行。填写 JMeter 安装根目录（其下有 bin/jmeter 或 bin/jmeter.bat），
         脚本会以无界面模式运行并把结果写到数据目录下。
       </p>
-      <el-form label-width="180px">
+      <el-form label-width="180px" :disabled="configLoading">
         <el-form-item label="JMeter 根目录">
           <el-input
             v-model="jmeterHome"
@@ -115,11 +115,16 @@ const loadModel = ref('')
 const concurrency = ref(2)
 const autoBugMode = ref<AutoBugMode>('review')
 const saving = ref(false)
+const configLoading = ref(false)
 const runtime = ref<AutomationRuntime | null>(null)
+let configLoadVersion = 0
 
 async function loadConfigs(): Promise<void> {
+  const version = ++configLoadVersion
+  configLoading.value = true
   try {
     const configs = await settingsApi.config()
+    if (version !== configLoadVersion) return
     const find = (key: string): string =>
       configs.find((item) => item.key === key)?.value ?? ''
     jmeterHome.value = find(CONFIG_JMETER_HOME)
@@ -131,7 +136,11 @@ async function loadConfigs(): Promise<void> {
       ? (mode as AutoBugMode)
       : (LEGACY_FALSE_VALUES.includes(find(CONFIG_AUTO_BUG).toLowerCase()) ? 'off' : 'auto')
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载配置失败')
+    if (version === configLoadVersion) {
+      ElMessage.error(err instanceof Error ? err.message : '加载配置失败')
+    }
+  } finally {
+    if (version === configLoadVersion) configLoading.value = false
   }
 }
 
@@ -171,11 +180,14 @@ async function save(): Promise<void> {
   }
 }
 
+let activatedOnce = false
 onMounted(() => {
   void load()
 })
 onActivated(() => {
-  void load()
+  // keep-alive 首次挂载时 onActivated 也会触发，跳过以免重复请求
+  if (activatedOnce) void load()
+  activatedOnce = true
 })
 </script>
 

@@ -251,6 +251,14 @@ def test_config_snapshot_immutable() -> None:
         conn.execute("SELECT config_snapshot FROM biz_eval_run WHERE id = ?", (second_run,)).fetchone()[0], {}
     )
     assert second_run != run_id and snapshot_second["temperature"] == 1.1, snapshot_second
+    legacy_run = _run(
+        conn, suite_id, "snapshot-legacy", configId=config_id,
+        config={"aiEvalCapabilityCode": "removed", "aiEvalBinding": {"promptCode": "removed"}},
+    )
+    legacy_snapshot = loads(
+        conn.execute("SELECT config_snapshot FROM biz_eval_run WHERE id = ?", (legacy_run,)).fetchone()[0], {}
+    )
+    assert not any(key.startswith("aiEval") for key in legacy_snapshot), legacy_snapshot
 
 
 def test_cross_group_compare_rejected() -> None:

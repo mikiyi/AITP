@@ -20,6 +20,39 @@
       description="请确认 AITP 后端已启动（默认 http://127.0.0.1:8760），然后点击「刷新」重试。"
     />
 
+    <section class="panel panel-pad home-task-entry" aria-label="创建智能任务">
+      <div class="home-task-entry__heading">
+        <div>
+          <h2>今天要推进哪项测试工作？</h2>
+          <p class="muted">描述目标、缺陷或需求，AI 自动识别任务、检查缺项并生成执行计划。</p>
+        </div>
+        <el-tag type="warning" effect="plain">智能分析</el-tag>
+      </div>
+      <div class="home-task-entry__form">
+        <el-input
+          v-model="taskDraft"
+          type="textarea"
+          :rows="2"
+          resize="vertical"
+          :placeholder="textareaHint('例如：支付回调重复推送导致金额翻倍，帮我分析原因并生成回归用例')"
+          @keyup.ctrl.enter="startSmartTask"
+        />
+        <el-button type="primary" :icon="Promotion" @click="startSmartTask">开始分析</el-button>
+      </div>
+      <div class="home-task-entry__examples">
+        <span class="muted">试试</span>
+        <el-button
+          v-for="example in taskExamples"
+          :key="example"
+          link
+          type="primary"
+          @click="taskDraft = example"
+        >
+          {{ example }}
+        </el-button>
+      </div>
+    </section>
+
     <!-- 数据概览：资产卡 + 指标卡合成一个大边框，固定 6 列两行 -->
     <div class="panel panel-pad home__section">
       <div class="home__section-title">
@@ -151,7 +184,7 @@
           最近任务
           <span class="home__section-hint">最近 5 条 AI 任务</span>
         </div>
-        <el-table :data="recentTasks" size="small" empty-text="暂无 AI 任务">
+        <el-table :data="recentTasks" size="small" empty-text="暂无 AI 任务" @row-click="openRecentTask">
           <el-table-column prop="capability" label="能力" min-width="300" class-name="home__task-cap-col">
             <template #default="scope">
               <span class="home__task-cap">{{ taskCapabilityText(scope.row) }}</span>
@@ -198,12 +231,14 @@
           <span class="home__section-hint">跟随当前项目与版本筛选</span>
         </div>
         <div class="home__progress">
-          <div v-for="bar in progressBars" :key="bar.label" class="home__progress-item">
-            <div class="home__progress-head">
-              <span>{{ bar.label }}</span>
-              <strong>{{ bar.text }}</strong>
-            </div>
-            <el-progress :percentage="bar.percent" :stroke-width="8" :show-text="false" />
+          <div v-for="bar in progressBars" :key="bar.key" class="home__progress-item">
+            <button type="button" class="home__progress-link" @click="openProgress(bar.key)">
+              <span class="home__progress-head">
+                <span>{{ bar.label }}</span>
+                <strong>{{ bar.text }}</strong>
+              </span>
+              <el-progress :percentage="bar.percent" :stroke-width="8" :show-text="false" />
+            </button>
           </div>
         </div>
       </div>
@@ -261,7 +296,7 @@
           最近测试报告
           <span class="home__section-hint">最新 5 份</span>
         </div>
-        <el-table :data="recentReports" size="small" empty-text="还没有测试报告">
+        <el-table :data="recentReports" size="small" empty-text="还没有测试报告" @row-click="openRecentReport">
           <el-table-column label="报告" min-width="180" show-overflow-tooltip>
             <template #default="{ row }">{{ row.title || row.reportNo || '-' }}</template>
           </el-table-column>
@@ -443,9 +478,10 @@
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Grid, Refresh } from '@element-plus/icons-vue'
+import { Grid, Promotion, Refresh } from '@element-plus/icons-vue'
 import type { EChartsOption } from 'echarts'
 import { dateTimeText } from '@/utils/format'
+import { textareaHint } from '@/utils/inputHints'
 import MetricCard from '@/components/MetricCard.vue'
 import MetricSparkline from '@/components/MetricSparkline.vue'
 import ModuleTree, { type ModuleTreeExpose } from '@/components/ModuleTree.vue'
@@ -463,6 +499,7 @@ import type {
   HomeCardItem,
   ModuleNode,
   QuickEntry,
+  RecentTask,
   ServerMetrics,
   TestCase,
   TestEnv,
@@ -482,6 +519,17 @@ const { panel, text, weak, primary, border } = useChartTheme()
 
 const loading = ref(false)
 const errorMessage = ref('')
+const taskDraft = ref('')
+const taskExamples = ['分析缺陷并生成回归用例', '根据需求生成测试用例', '分析接口日志并定位原因']
+
+function startSmartTask(): void {
+  const text = taskDraft.value.trim()
+  if (!text) {
+    ElMessage.warning('先描述你要推进的测试工作')
+    return
+  }
+  void router.push({ path: '/lab', query: { text, auto: '1' } })
+}
 const overview = ref<WorkbenchOverview | null>(null)
 const moduleTree = ref<ModuleNode[]>([])
 const moduleTreeRef = ref<ModuleTreeExpose | null>(null)
@@ -503,6 +551,18 @@ const assets = computed(() => overview.value?.assets ?? ({} as WorkbenchOverview
 const shortcuts = computed<QuickEntry[]>(() => overview.value?.shortcuts ?? [])
 const recentTasks = computed(() => overview.value?.recentTasks ?? [])
 const pendingKnowledge = computed(() => overview.value?.pendingKnowledge ?? 0)
+
+function openRecentTask(row: RecentTask): void {
+  if (row.sessionId) {
+    void router.push({ name: 'lab-session-detail', params: { id: row.sessionId } })
+    return
+  }
+  void router.push({ name: 'lab-sessions' })
+}
+
+function openRecentReport(row: { id: number }): void {
+  void router.push({ name: 'report-detail', params: { id: row.id } })
+}
 
 // ---- 首页卡片定制：显示与顺序都来自「设置 → 首页卡片定制」----
 /** 兜底排布：配置接口没回来时首页仍按默认布局渲染，不会出现空白页 */
@@ -557,14 +617,20 @@ watch(
 
 // ---- 项目进度 ----
 interface ProgressBar {
+  key: 'requirements' | 'case-executed' | 'case-passed' | 'bugs-closed'
   label: string
   percent: number
   text: string
 }
 
-function ratioBar(label: string, done: number, total: number): ProgressBar {
+function ratioBar(
+  key: ProgressBar['key'],
+  label: string,
+  done: number,
+  total: number,
+): ProgressBar {
   const percent = total > 0 ? Math.round((done / total) * 10000) / 100 : 0
-  return { label, percent, text: total > 0 ? `${percent.toFixed(2)}% · ${done}/${total}` : '暂无数据' }
+  return { key, label, percent, text: total > 0 ? `${percent.toFixed(2)}% · ${done}/${total}` : '暂无数据' }
 }
 
 const progressBars = computed<ProgressBar[]>(() => {
@@ -578,12 +644,26 @@ const progressBars = computed<ProgressBar[]>(() => {
   const confirmed = (requirementStatus.approved ?? 0) + (requirementStatus.implemented ?? 0)
   const bugClosed = (bugStatus.closed ?? 0) + (bugStatus.rejected ?? 0)
   return [
-    ratioBar('需求确认', confirmed, requirementTotal),
-    ratioBar('用例执行', executed, caseTotal),
-    ratioBar('用例通过', caseStatus.pass ?? 0, caseTotal),
-    ratioBar('缺陷关闭', bugClosed, bugTotal),
+    ratioBar('requirements', '需求确认', confirmed, requirementTotal),
+    ratioBar('case-executed', '用例执行', executed, caseTotal),
+    ratioBar('case-passed', '用例通过', caseStatus.pass ?? 0, caseTotal),
+    ratioBar('bugs-closed', '缺陷关闭', bugClosed, bugTotal),
   ]
 })
+
+function openProgress(key: ProgressBar['key']): void {
+  const query: Record<string, string> = {}
+  if (overviewVersionId.value) query.versionId = String(overviewVersionId.value)
+  if (key === 'requirements') {
+    void router.push({ path: '/requirements', query: { ...query, status: 'approved' } })
+  } else if (key === 'case-executed') {
+    void router.push({ path: '/test-cases', query: { ...query, status: 'not_executed' } })
+  } else if (key === 'case-passed') {
+    void router.push({ path: '/test-cases', query: { ...query, status: 'pass' } })
+  } else {
+    void router.push({ path: '/bugs', query: { ...query, status: 'closed' } })
+  }
+}
 
 const recentReports = computed(() => overview.value?.recentReports ?? [])
 
@@ -1461,6 +1541,47 @@ onBeforeUnmount(() => {
   background: var(--aitp-subtle);
 }
 
+.home-task-entry {
+  margin-bottom: 14px;
+  border-color: var(--el-color-warning-light-7);
+  background: linear-gradient(110deg, var(--aitp-hover), var(--aitp-panel) 62%);
+}
+
+.home-task-entry__heading,
+.home-task-entry__form,
+.home-task-entry__examples {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.home-task-entry__heading,
+.home-task-entry__form {
+  justify-content: space-between;
+}
+
+.home-task-entry__heading h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+}
+
+.home-task-entry__heading p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.home-task-entry__form {
+  margin-top: 14px;
+  align-items: flex-end;
+}
+
+.home-task-entry__examples {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
 .home__section {
   margin-bottom: 14px;
 }
@@ -1509,6 +1630,28 @@ onBeforeUnmount(() => {
 .home__progress {
   display: grid;
   gap: 14px;
+}
+
+.home__progress-link {
+  display: block;
+  width: 100%;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.home__progress-link:hover,
+.home__progress-link:focus-visible {
+  background: var(--aitp-subtle);
+}
+
+.home__card :deep(.el-table__row) {
+  cursor: pointer;
 }
 
 .home__progress-head {

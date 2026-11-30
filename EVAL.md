@@ -75,11 +75,13 @@ backend/aitp/
     eval_calibration.py      # 人评对拍：采样、一致率、κ、false-pass
   api/evals.py               # 蓝图：/api/v1/evals
   db/migrations/089_eval_core.sql
+  db/migrations/090_eval_run_lifecycle.sql
+  db/migrations/091_ai_eval_cards.sql
 backend/scripts/
-  check_eval_core.py         # 评测集/用例/跑批/轨迹/RAG（12+ 断言）
-  check_eval_metrics.py      # 指标公式/区间/风险加权/judge 校验（12+ 断言）
-  check_eval_gate.py         # 阈值/结论/消融/导出（10+ 断言）
-  check_eval_security.py     # 脱敏/越权/保留期/导出限制（6+ 断言）
+  check_eval_core.py         # 评测集/用例/跑批/轨迹/RAG（12 条断言）
+  check_eval_metrics.py      # 指标公式/区间/风险加权/judge 校验（11 条断言）
+  check_eval_gate.py         # 阈值/结论/消融/导出（11 条断言）
+  check_eval_security.py     # 脱敏/越权/保留期/导出限制（6 条断言）
   eval_gate_cli.py           # 门禁 CLI（CI 用，撤销码：fail=1 / warn=0+warning / pass=0）
 backend/tests/fixtures/eval/ # golden fixture：18 指标的固定输入与手算期望值
 frontend/src/
@@ -90,7 +92,9 @@ frontend/src/
 
 ---
 
-## 三、数据模型（迁移 089）
+## 三、数据模型（迁移 089–090）
+
+迁移 090 补充跑批生命周期字段。历史迁移 091 曾为评测配置增加五个 AI 评测卡片列；该功能已移除，迁移仅保留用于兼容已应用 schema 91 的数据库，业务代码不再读写这些列，也不新增卡片相关对象或接口。
 
 ### 3.1 关系
 
@@ -414,7 +418,7 @@ CREATE INDEX IF NOT EXISTS idx_biz_eval_gate_result_run ON biz_eval_gate_result(
 
 错误码新增 `1601xx`（`1201xx` 已被 prompt 模块占用）：`160101` 有跑批禁止硬删｜`160102` 配置已被引用不可改｜`160103` 跑批未结束禁止对比｜`160104` 样本不足｜`160105` 判定器未校准｜`160106` 预算超限｜**`160107` holdout 集禁止导出**｜**`160108` run 已存在（幂等键命中，返回既有 run_id）**｜`160109` 跑批心跳超时被接管｜`160110` 用例已被结果引用冻结。
 
-> 路由数 511 → 545；`smoke_api.py` 的路由表校验自动覆盖，无需改脚本。
+> AI 质量评测子包包含 34 条路由；当前工作树含同期回归清单新增 6 条，总计 551。`smoke_api.py` 的路由表校验自动覆盖，无需改脚本。
 
 ---
 

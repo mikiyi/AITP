@@ -79,7 +79,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import { knowledgeApi } from '@/api'
@@ -166,8 +166,47 @@ async function showDiff(version: number): Promise<void> {
 }
 
 async function reviewVersion(version: number, action: 'approve' | 'reject'): Promise<void> {
+  const target = versions.value.find((item) => item.version === version)
+  const current = versions.value.find((item) => item.reviewStatus === 'published')
+  if (!target || target.reviewStatus !== 'pending') return
+  let comment = ''
   try {
-    await knowledgeApi.reviewVersion(id.value, version, action)
+    if (action === 'reject') {
+      const { value } = await ElMessageBox.prompt(
+        `驳回 v${version} 后当前正式版本保持不变，请填写原因（将随版本记录保存）。`,
+        '驳回版本',
+        {
+          inputPlaceholder: '请填写驳回原因',
+          inputType: 'textarea',
+          inputValidator: (value) => (value.trim() ? true : '请填写驳回原因'),
+        },
+      )
+      comment = value.trim()
+      if (!comment) return
+    } else {
+      let summary = '当前没有可对比的已发布版本，通过后此版本将成为首个正式版本。'
+      if (current && current.version !== version) {
+        const payload = (await knowledgeApi.diffVersions(id.value, current.version, version)) as {
+          diff?: string[]
+        }
+        const lines = payload?.diff ?? []
+        summary = lines.length
+          ? `v${current.version} → v${version} 共 ${lines.length} 行差异：\n${lines.slice(0, 20).join('\n')}`
+            + (lines.length > 20 ? `\n…另有 ${lines.length - 20} 行，可在版本列表查看完整差异。` : '')
+          : `v${current.version} → v${version} 正文没有变化。`
+      }
+      await ElMessageBox.confirm(
+        `${summary}\n\n通过后 v${version} 将替换当前正式正文，并同步到知识检索、向量索引与引用方。`,
+        `确认发布 v${version}`,
+        { type: 'warning', confirmButtonText: '确认通过', cancelButtonText: '取消', customClass: 'knowledge-review-message' },
+      )
+    }
+  } catch {
+    // 取消确认或加载差异失败都不执行审核
+    return
+  }
+  try {
+    await knowledgeApi.reviewVersion(id.value, version, action, comment)
     ElMessage.success(action === 'approve' ? '版本已发布' : '版本已驳回')
     await load()
   } catch (err) {
@@ -181,6 +220,13 @@ onMounted(() => {
 </script>
 
 <style scoped>
+:global(.knowledge-review-message .el-message-box__message) {
+  white-space: pre-wrap;
+  max-height: 320px;
+  overflow: auto;
+  line-height: 1.6;
+}
+
 .merge-tag {
   margin-left: 6px;
 }

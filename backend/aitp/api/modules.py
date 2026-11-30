@@ -8,10 +8,15 @@ from typing import Any
 from flask import Blueprint, Response, request
 
 from ..ai.capability_codes import BINDABLE_CAPABILITIES, label_of
-from ..common.validators import check_choice, optional_str, require_int, require_str
+from ..common.time_utils import utcnow_iso
+from ..common.validators import check_choice, optional_int, optional_str, require_int, require_str
 from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..repositories.module_repo import (
+    MAX_MODULE_LEVELS,
+    NODE_TYPE_FEATURE,
+    NODE_TYPE_MODULE,
+    NODE_TYPE_SUBMODULE,
     NODE_TYPES,
     ModuleCapabilityRepository,
     ModuleRepository,
@@ -21,6 +26,7 @@ from ..services import audit_service
 from .helpers import (
     audit,
     body,
+    check_ref_project,
     commit,
     db,
     guard_project_scope,
@@ -213,6 +219,75 @@ def delete_module(pk: str) -> Response:
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_MODULE, target,
           node.get("name", ""))
     return ok({"id": target, "deleted": True})
+
+
+@bp.post("/auto-create")
+def auto_create_from_requirements() -> Response:
+    """按「项目(+版本)」需求的建议功能点路径补全功能点树；只追加，不覆盖已有节点。"""
+    conn = db()
+    data = body()
+    project_id = require_int(data.get("projectId"), "projectId")
+    require_project(conn, project_id)
+    version_id = optional_int(data.get("versionId"), "versionId")
+    if version_id is not None:
+        check_ref_project(conn, "biz_project_version", version_id, project_id, "项目版本", "versionId")
+
+    repo = ModuleRepository(conn)
+    # 现有节点按 (父, 名称小写) 建索引：同父同名直接复用，绝不覆盖或重建
+    index: dict[tuple[int | None, str], int] = {}
+    for row in repo.list_all(project_id):
+        pid = int(row["parent_id"]) if row.get("parent_id") else None
+        index[(pid, str(row.get("name") or "").strip().lower())] = int(row["id"])
+
+    sql = "SELECT id, tags, module_id, source FROM biz_requirement WHERE project_id = ? AND is_deleted = 0"
+    params: list[Any] = [project_id]
+    if version_id is not None:
+        sql += " AND version_id = ?"
+        params.append(int(version_id))
+    requirements = conn.execute(sql, params).fetchall()
+
+    levels = (NODE_TYPE_MODULE, NODE_TYPE_SUBMODULE, NODE_TYPE_FEATURE)
+    created = 0
+    linked = 0
+    skipped = 0
+    for req in requirements:
+        if req["module_id"]:
+            skipped += 1  # 已有功能点归属，跳过不覆盖
+            continue
+        path = str(req["tags"] or "").strip()
+        segments = [seg.strip() for seg in path.split("/") if seg.strip()][:MAX_MODULE_LEVELS]
+        if not segments:
+            skipped += 1
+            continue
+        if len(segments) == 1 and str(req["source"] or "") != "ai":
+            # 单段且非 AI 来源，疑似普通标签而非功能点路径，跳过避免建出垃圾节点
+            skipped += 1
+            continue
+        parent: int | None = None
+        for depth, seg in enumerate(segments):
+            key = (parent, seg.lower())
+            node_id = index.get(key)
+            if node_id is None:
+                node_id = repo.create_node(
+                    project_id,
+                    seg,
+                    node_type=levels[min(depth, MAX_MODULE_LEVELS - 1)],
+                    parent_id=parent,
+                )
+                index[key] = node_id
+                created += 1
+            parent = node_id
+        if parent is not None:
+            conn.execute(
+                "UPDATE biz_requirement SET module_id = ?, updated_at = ?"
+                " WHERE id = ? AND module_id IS NULL",
+                (parent, utcnow_iso(), int(req["id"])),
+            )
+            linked += 1
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_MODULE, None,
+          "按需求自动创建功能点", {"created": created, "linked": linked, "skipped": skipped})
+    return ok({"created": created, "linked": linked, "skipped": skipped, "total": len(requirements)})
 
 
 @bp.get("/<pk>/capabilities")

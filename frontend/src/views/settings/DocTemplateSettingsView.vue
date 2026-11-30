@@ -3,7 +3,7 @@
     <div class="page-header">
       <h2 class="page-title">测试文档模板设置</h2>
       <div class="toolbar" style="margin: 0">
-        <el-button :icon="Back" @click="router.push('/settings')">返回设置</el-button>
+        <el-button :icon="Back" @click="router.back()">返回</el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">新增模板</el-button>
       </div>
     </div>
