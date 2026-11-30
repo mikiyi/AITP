@@ -836,7 +836,7 @@ export const DEMO_CASES: DemoCase[] = [
   },
   {
     title: '评测一个 AI 问答：建集 → 回放跑批 → 门禁结论',
-    scene: '大模型、agent、RAG、提示测评测',
+    scene: '大模型、Agent、RAG、提示词评测',
     intro: '想判断换个模型或改句提示词后 AI 是变好还是变差，用评测集 + 回放跑批 + 门禁给出可复核的结论；回放模式不调模型也能先走通整条链路。',
     steps: [
       '「AI 实验室 → AI 评测」先选项目，点「新建评测集」建一套金题集；可见性分私有 / holdout / 公开，holdout 只做无污染评估且禁止导出。',
