@@ -45,13 +45,13 @@
     <div class="case-layout">
       <div class="panel panel-pad case-nav">
         <h3 class="case-nav__title">
-          功能点
+          测试点
           <el-tag size="small" effect="plain">{{ caseTotal }} 条</el-tag>
         </h3>
         <el-input
           v-model="moduleKeyword"
           size="small"
-          placeholder="过滤功能点"
+          placeholder="过滤测试点"
           clearable
           class="case-nav__filter"
         />
@@ -65,11 +65,11 @@
           :count-of="navCountOf"
           :query-of="navQueryOf"
           :load-cases="loadNodeCases"
-          :empty-text="hasModuleNodes ? '没有匹配的功能点' : '该项目还没有功能点'"
+          :empty-text="hasModuleNodes ? '没有匹配的测试点' : '该项目还没有测试点'"
           @select="onModuleNodeClick"
           @open-case="openCaseDetail"
         />
-        <p class="case-nav__hint muted">节点数字含下级功能点的用例数，点击筛选，再点一次取消</p>
+        <p class="case-nav__hint muted">节点数字含下级测试点的用例数，点击筛选，再点一次取消</p>
       </div>
 
       <div class="panel panel-pad">
@@ -149,8 +149,8 @@
             <el-option v-for="item in formVersionOptions" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </el-form-item>
-        <el-form-item label="功能点">
-          <el-select v-model="form.moduleId" placeholder="选择功能点" clearable filterable :loading="formModuleLoading">
+        <el-form-item label="测试点">
+          <el-select v-model="form.moduleId" placeholder="选择测试点" clearable filterable :loading="formModuleLoading">
             <el-option v-for="item in formModuleOptions" :key="item.id" :label="item.path" :value="item.id" />
           </el-select>
         </el-form-item>
@@ -606,7 +606,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="coverageVisible" title="功能点覆盖矩阵" width="900px">
+    <el-dialog v-model="coverageVisible" title="测试点覆盖矩阵" width="900px">
       <el-alert
         v-if="coverageTableRows.length"
         type="info"
@@ -622,7 +622,7 @@
         class="coverage-table"
         :row-class-name="coverageRowClass"
       >
-        <el-table-column prop="path" label="功能点" min-width="260" show-overflow-tooltip />
+        <el-table-column prop="path" label="测试点" min-width="260" show-overflow-tooltip />
         <el-table-column prop="caseCount" label="用例数" width="80" align="right" />
         <el-table-column prop="p0Count" label="P0" width="70" align="right" />
         <el-table-column prop="p1Count" label="P1" width="70" align="right" />
@@ -631,7 +631,7 @@
         <el-table-column prop="blockedCount" label="阻塞" width="70" align="right" />
         <el-table-column prop="notExecutedCount" label="未执行" width="80" align="right" />
       </el-table>
-      <el-empty v-if="!coverageLoading && !coverageTableRows.length" description="当前项目还没有功能点数据" />
+      <el-empty v-if="!coverageLoading && !coverageTableRows.length" description="当前项目还没有测试点数据" />
       <template #footer>
         <el-button @click="coverageVisible = false">关闭</el-button>
         <el-button type="primary" :loading="coverageLoading" @click="loadCoverage">刷新</el-button>
@@ -980,7 +980,7 @@ async function loadModuleNav(): Promise<void> {
     moduleNavNodes.value = []
     moduleNavMeta.value = new Map()
     caseTotal.value = 0
-    ElMessage.error(err instanceof Error ? err.message : '功能点加载失败')
+    ElMessage.error(err instanceof Error ? err.message : '测试点加载失败')
   } finally {
     moduleNavLoading.value = false
   }
@@ -1029,7 +1029,7 @@ const columns: ColumnDef[] = [
   { prop: 'caseType', label: '类型', width: 100, slot: 'caseType' },
   { prop: 'priority', label: '优先级', width: 90, slot: 'priority', sortable: true, sortProp: 'priority' },
   { prop: 'status', label: '执行状态', width: 100, slot: 'status', sortable: true, sortProp: 'status' },
-  { prop: 'moduleId', label: '功能点', minWidth: 160, slot: 'moduleId' },
+  { prop: 'moduleId', label: '测试点', minWidth: 160, slot: 'moduleId' },
   { prop: 'versionCode', label: '版本号', width: 110 },
   { prop: 'versionName', label: '版本名称', width: 120 },
   { prop: 'id', label: '操作', width: 210, slot: 'actions' },
@@ -1042,7 +1042,7 @@ const searchFields = computed<SearchField[]>(() => [
   { prop: 'status', label: '执行状态', type: 'select', options: caseStatusOptions },
   { prop: 'versionId', label: '版本', type: 'select', options: versionOptions.value },
   // 功能点由左侧面板驱动，不占工具栏；登记成筛选项才能进地址栏、被重置清掉、跟着导出走。
-  { prop: 'moduleId', label: '功能点', hidden: true },
+  { prop: 'moduleId', label: '测试点', hidden: true },
 ])
 
 /** 智能选测结果作为本地展示筛选：有值时不再走服务端分页，只展示选中的用例。 */
@@ -1674,7 +1674,7 @@ const coverageTableRows = computed<ModuleCoverage[]>(() => {
       name: '未关联功能点',
       nodeType: 'module',
       parentId: null,
-      path: '未关联功能点',
+      path: '未关联测试点',
       ...left,
     },
   ]
@@ -1682,8 +1682,8 @@ const coverageTableRows = computed<ModuleCoverage[]>(() => {
 
 const coverageSummary = computed(() => {
   const left = coverageUnassigned.value?.caseCount ?? 0
-  return `当前范围共 ${coverageTotal.value} 条用例，其中未关联功能点 ${left} 条。`
-    + '数字按「本级 + 下级」统计，与左侧功能点面板一致。'
+  return `当前范围共 ${coverageTotal.value} 条用例，其中未关联测试点 ${left} 条。`
+    + '数字按「本级 + 下级」统计，与左侧测试点面板一致。'
 })
 
 function coverageRowClass({ row }: { row: ModuleCoverage }): string {
