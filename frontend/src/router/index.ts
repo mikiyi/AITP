@@ -33,7 +33,7 @@ const routes: RouteRecordRaw[] = [
     path: '/lab/pipeline',
     name: 'lab-pipeline',
     component: () => import('@/views/lab/PipelineView.vue'),
-    meta: { title: '顺序执行', icon: 'Sort' },
+    meta: { title: 'AI 流水线', icon: 'Sort' },
   },
   {
     path: '/lab/prompts',

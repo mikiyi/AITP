@@ -118,6 +118,8 @@ test('编排页：发布后载入/删除禁用（BUG-1 终态锁）', async ({ p
   const e = data(await api('POST', '/workbench/entries', { code: `E2E${Date.now()}`, name: 'E2E 编排', capability: 'case_generation' }))
   await api('POST', `/workbench/entries/${e.id}/publish`)
   await page.goto(key)
+  // 默认为「需求→用例」子 tab，需切到「自由编排」才能看到已保存编排
+  await page.locator('.pipeline-mode-tabs .el-tabs__item', { hasText: '自由编排' }).click()
   const row = page.locator('.saved-entry', { hasText: 'E2E 编排' }).first()
   await expect(row).toBeVisible()
   await expect(row.getByRole('button', { name: '载入' })).toBeDisabled()
