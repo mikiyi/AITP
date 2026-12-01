@@ -66,6 +66,7 @@ from ..services import (
 )
 from ..services import preflight_service
 from .helpers import (
+    attach_version_codes,
     audit, body, check_ref_project, commit, db, download_response, page_args, page_payload,
     path_int, project_of_module, scope_arg,
 )
@@ -1491,6 +1492,14 @@ def start_requirement_pipeline() -> Response:
         gate_mode = pipeline_service.GATE_WARN
     raw_types = data.get("caseTypes")
     case_types = [str(item) for item in raw_types] if isinstance(raw_types, list) else None
+    if "versionId" in data:
+        # 显式传了 versionId（含 null＝明确不挂版本）；不传则服务层跟随需求自身版本
+        version_arg: Any = check_ref_project(
+            conn, "biz_project_version", data.get("versionId"),
+            project_id, "项目版本", "versionId",
+        )
+    else:
+        version_arg = pipeline_service.FOLLOW_REQUIREMENT_VERSION
     run = pipeline_service.start_requirement_pipeline(
         conn,
         project_id=project_id,
@@ -1500,7 +1509,10 @@ def start_requirement_pipeline() -> Response:
         session_id=_optional_int(data.get("sessionId"), "sessionId"),
         case_types=case_types,
         count=_optional_int(data.get("count"), "count"),
+        version_id=version_arg,
+        dedup_mode=str(data.get("dedupMode") or "").strip() or None,
     )
+    run = attach_version_codes(conn, [run])[0]
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
           int(run["id"]), f"需求流水线 {run.get('requirementTitle') or ''}",
@@ -1520,6 +1532,7 @@ def list_requirement_pipeline_runs() -> Response:
     payload = pipeline_service.list_runs(
         conn, project_id, status=status, page_num=page_num, page_size=page_size
     )
+    payload["list"] = attach_version_codes(conn, payload["list"])
     return ok(payload)
 
 
@@ -1532,7 +1545,7 @@ def get_requirement_pipeline_run(pk: str) -> Response:
     run = pipeline_service.get_run_detail(conn, run_id)
     if project_id is not None and int(run["projectId"]) != project_id:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "流水线运行不存在")
-    return ok(run)
+    return ok(attach_version_codes(conn, [run])[0])
 
 
 @bp.post("/pipeline/runs/<pk>/review")
@@ -1552,10 +1565,23 @@ def review_requirement_pipeline_run(pk: str) -> Response:
 
 @bp.post("/pipeline/runs/<pk>/adopt")
 def adopt_requirement_pipeline_run(pk: str) -> Response:
-    """评审通过后采纳：测试点物化进模块树、用例草稿转正式用例。"""
+    """评审通过后采纳：测试点物化进模块树、用例草稿转正式用例。
+
+    body.caseIndexes 给了就只物化勾选的草稿（疑似重复默认不在勾选集里）；
+    不给则全量采纳，兼容旧前端与门禁直调。
+    """
     conn = db()
     run_id = path_int(pk)
-    run = pipeline_service.adopt_run(conn, run_id)
+    data = body()
+    selected_indexes: list[int] | None = None
+    if "caseIndexes" in data:
+        raw_indexes = data.get("caseIndexes")
+        if not isinstance(raw_indexes, list) or not all(
+            isinstance(item, int) and not isinstance(item, bool) for item in raw_indexes
+        ):
+            raise AppError(ErrorCode.PARAM_ERROR, "caseIndexes 必须是整数数组")
+        selected_indexes = [int(item) for item in raw_indexes]
+    run = pipeline_service.adopt_run(conn, run_id, selected_indexes=selected_indexes)
     commit(conn)
     adopted = run.get("adopted") or {}
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_TEST_CASE, run_id,

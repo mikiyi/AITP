@@ -57,9 +57,12 @@ JsonDict = dict[str, Any]
 
 SRC = ROOT / "frontend" / "src"
 CAPABILITY_VUE = SRC / "views" / "lab" / "CapabilityView.vue"
+PIPELINE_VUE = SRC / "views" / "lab" / "PipelineView.vue"
 TYPES_TS = SRC / "api" / "types.ts"
-#: 「疑似重复默认不勾选」的唯一落点：勾选的是非命中行。改名或换成恒 true 都要红。
+#: 「疑似重复默认不勾选」的两个落点：采纳弹窗用 dupHit，流水线草稿表用 dupSuspect。
+#: 勾选的都是非命中行；改名或换成恒 true 都要红。
 DEFAULT_UNCHECK_RE = re.compile(r"toggleRowSelection\(\s*row\s*,\s*!\s*row\.dupHit\s*\)")
+PIPELINE_UNCHECK_RE = re.compile(r"toggleRowSelection\(\s*row\s*,\s*!\s*row\.dupSuspect\s*\)")
 #: 前端类型必须钉住的后端 dedup 契约字段（漏一个 = 界面与结论失联）
 DEDUP_CONTRACT_FIELDS = ("hitCount", "suspectCount", "droppedCount", "restorable", "dropped")
 
@@ -871,13 +874,19 @@ def section_directive() -> None:
 # ---------------- 覆盖面：能力口径表与 dedup_output 边界 ----------------
 
 def section_coverage(db_path: pathlib.Path) -> None:
-    check("纳入去重口径的能力就是三档产出型能力",
-          set(dedup.DEDUP_CAPABILITIES) == {"case_generation", "xmind_to_case",
-                                            "regression_generation"}
+    expected_codes = {
+        "case_generation", "xmind_to_case", "api_test_design", "regression_generation",
+        "requirement_import", "testpoint_generation",
+    }
+    check("纳入去重口径的能力为六档条目/叶子产出型能力",
+          set(dedup.DEDUP_CAPABILITIES) == expected_codes
           and all(dedup.is_dedup_capability(code) for code in dedup.DEDUP_CAPABILITIES),
           str(sorted(dedup.DEDUP_CAPABILITIES)))
+    from aitp.ai.capability_codes import DEDUP_CAPABILITY_CODES  # noqa: E402
+    check("去重口径表与能力目录 DEDUP_CAPABILITY_CODES 同源",
+          set(DEDUP_CAPABILITY_CODES) == expected_codes, str(sorted(DEDUP_CAPABILITY_CODES)))
     check("非去重能力不判重（is_dedup_capability 与口径表同源）",
-          not dedup.is_dedup_capability("testpoint_generation")
+          not dedup.is_dedup_capability("bug_analysis")
           and not dedup.is_dedup_capability(""))
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
@@ -887,7 +896,7 @@ def section_coverage(db_path: pathlib.Path) -> None:
         seed_case(conn, project_id=9301, case_no="DUP-OUT", title=TITLE_SAME)
         seed_case(conn, project_id=9302, case_no="RG-OUT", title=TITLE_SAME, case_type="P0")
         conn.commit()
-        kept, report = dedup.dedup_output(conn, "testpoint_generation",
+        kept, report = dedup.dedup_output(conn, "bug_analysis",
                                           [case_item(TITLE_SAME, "i1")],
                                           project_id=9301, mode=dedup.MODE_INCREMENT)
         payload = report.as_dict()
@@ -931,7 +940,197 @@ def section_coverage(db_path: pathlib.Path) -> None:
         conn.close()
 
 
-# ---------------- 断言面 9：前端消费（默认不勾选 + 一键恢复） ----------------
+# ---------------- 断言面 9：扩面三能力（接口设计 / 需求拆分 / 测试点树） ----------------
+
+def requirement_item(title: str, tag: str) -> JsonDict:
+    return {
+        "title": title,
+        "description": f"需求描述{tag}",
+        "acceptance": f"验收标准{tag}",
+        "modulePath": f"模块/路径{tag}",
+        "priority": "P1",
+    }
+
+
+def api_case_item(title: str, case_type: str = "functional") -> JsonDict:
+    return {
+        "title": title,
+        "caseType": case_type,
+        "preconditions": "接口前置",
+        "steps": [{"action": "调用接口", "expected": "返回符合契约"}],
+        "expectedResult": "HTTP 200 且字段齐全",
+    }
+
+
+def seed_requirement(conn: sqlite3.Connection, *, project_id: int, req_no: str,
+                     title: str, content: str = "需求内容") -> None:
+    conn.execute(
+        "INSERT INTO biz_requirement"
+        " (project_id, req_no, title, content, status, priority, tags,"
+        "  created_at, updated_at, is_deleted)"
+        " VALUES (?, ?, ?, ?, 'approved', 'P1', '', ?, ?, 0)",
+        (project_id, req_no, title, content, STAMP, STAMP),
+    )
+
+
+def seed_module(conn: sqlite3.Connection, *, project_id: int, name: str,
+                description: str = "") -> int:
+    cur = conn.execute(
+        "INSERT INTO biz_module"
+        " (project_id, parent_id, node_type, name, code, description, status,"
+        "  created_at, updated_at, is_deleted)"
+        " VALUES (?, NULL, 'feature', ?, NULL, ?, 'active', ?, ?, 0)",
+        (project_id, name, description, STAMP, STAMP),
+    )
+    return int(cur.lastrowid or 0)
+
+
+def section_new_capabilities(db_path: pathlib.Path) -> None:
+    # ---- api_test_design：与用例同域，increment 下确定重复照摘 ----
+    api_comparable = dedup.comparable_of(
+        "api_test_design", api_case_item(TITLE_SAME), 0)
+    check("接口设计产出走用例可比串（前置/步骤/预期 + caseType 分桶）",
+          api_comparable is not None and api_comparable.case_type == "functional"
+          and "调用接口" in api_comparable.body, str(api_comparable))
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        seed_project(conn, 9401, "接口去重项目")
+        seed_project(conn, 9402, "需求去重项目")
+        seed_project(conn, 9403, "需求对照项目")
+        seed_project(conn, 9404, "测试点去重项目")
+        seed_project(conn, 9405, "测试点对照项目")
+        seed_case(conn, project_id=9401, case_no="API-DUP", title=TITLE_SAME)
+        seed_requirement(conn, project_id=9402, req_no="REQ-DUP", title=TITLE_SAME)
+        module_id = seed_module(conn, project_id=9404, name=TITLE_SAME, description="已有功能点")
+        conn.commit()
+
+        kept_api, api_report = dedup.dedup_output(
+            conn, "api_test_design", [api_case_item(TITLE_SAME)],
+            project_id=9401, mode=dedup.MODE_INCREMENT)
+        api_payload = api_report.as_dict()
+        check("接口设计：库内用例基线被召回并判重（matchedRef 引用用例编号）",
+              api_payload.get("existingTotal") == 1 and api_payload.get("hitCount") == 1
+              and hits_of(api_payload)[0].get("matchedRef") == "API-DUP",
+              str(api_payload))
+        check("接口设计：确定重复在 increment 下真的摘走（非 mark-only 能力）",
+              kept_api == [] and api_payload.get("droppedCount") == 1,
+              f"kept={len(kept_api)}")
+        check("接口设计的量词单位为「用例」",
+              api_payload.get("unit") == "用例", str(api_payload.get("unit")))
+        cross_api, cross_report = dedup.dedup_output(
+            conn, "api_test_design", [api_case_item(TITLE_SAME, "boundary")],
+            project_id=9401, mode=dedup.MODE_MARK)
+        cross_payload = cross_report.as_dict()
+        check("接口设计：跨 caseType 不判重（与用例生成同口径）",
+              cross_payload.get("hitCount") == 0 and len(cross_api) == 1,
+              str(hits_of(cross_payload)))
+
+        # ---- requirement_import：需求库召回，强制 mark-only ----
+        req_comparable = dedup.comparable_of(
+            "requirement_import", requirement_item(TITLE_SAME, "甲"), 0)
+        check("需求拆分可比串取描述/验收/归属路径，且无类型分桶",
+              req_comparable is not None and req_comparable.case_type == ""
+              and "需求描述甲" in req_comparable.body
+              and "验收标准甲" in req_comparable.body, str(req_comparable))
+        req_items = [requirement_item(TITLE_SAME, "乙")]
+        kept_req, req_report = dedup.dedup_output(
+            conn, "requirement_import", req_items,
+            project_id=9402, mode=dedup.MODE_INCREMENT)
+        req_payload = req_report.as_dict()
+        check("需求拆分：从 biz_requirement 召回基线并判重（matchedRef 用需求编号）",
+              req_payload.get("existingTotal") == 1 and req_payload.get("hitCount") == 1
+              and hits_of(req_payload)[0].get("matchedRef") == "REQ-DUP",
+              str(req_payload))
+        check("需求拆分：increment 也降级为只标记不摘除（人工勾选决定采纳）",
+              len(kept_req) == 1 and req_payload.get("droppedCount") == 0
+              and any("只标记不摘除" in str(note) for note in req_payload["notes"]),
+              str(req_payload["notes"]))
+        check("需求拆分的量词单位为「需求」",
+              req_payload.get("unit") == "需求", str(req_payload.get("unit")))
+        _, req_other = dedup.dedup_output(
+            conn, "requirement_import", [requirement_item(TITLE_SAME, "丙")],
+            project_id=9403, mode=dedup.MODE_MARK)
+        check("需求拆分：项目隔离，别的项目需求不串基线",
+              req_other.as_dict().get("existingTotal") == 0
+              and req_other.as_dict().get("hitCount") == 0)
+
+        # ---- testpoint_generation：树拍平 + 功能点基线，mark-only ----
+        tree = {
+            "name": "根",
+            "children": [
+                {"name": "分支", "children": [
+                    {"name": "叶子甲", "priority": "P0", "desc": "d", "children": []},
+                    {"name": "叶子乙", "children": []},
+                ]},
+                {"name": "叶子丙", "children": []},
+            ],
+        }
+        flat = dedup.flatten_testpoint_tree(tree)
+        check("测试点树拍平只取叶子并保留路径",
+          [item["name"] for item in flat] == ["叶子甲", "叶子乙", "叶子丙"]
+          and flat[0]["path"] == "根/分支/叶子甲", str(flat))
+        dup_tree = {
+            "name": "根",
+            "children": [
+                {"name": TITLE_SAME, "children": []},
+                {"name": f"{TITLE_SAME}（新场景）", "children": []},
+            ],
+        }
+        kept_tree, tp_report = dedup.dedup_output(
+            conn, "testpoint_generation", dup_tree,
+            project_id=9404, mode=dedup.MODE_INCREMENT)
+        tp_payload = tp_report.as_dict()
+        check("测试点：从 biz_module 召回功能点基线（ref 形如 M<id>）",
+              tp_payload.get("existingTotal") == 1
+              and hits_of(tp_payload)[0].get("matchedRef") == f"M{module_id}",
+              str(tp_payload))
+        check("测试点：树原样返回、只标记不摘除，increment 降级有中文说明",
+              isinstance(kept_tree, dict)
+              and len(dedup.flatten_testpoint_tree(kept_tree)) == 2
+              and tp_payload.get("droppedCount") == 0
+              and any("只标记不摘除" in str(note) for note in tp_payload["notes"]),
+              str(tp_payload["notes"]))
+        check("测试点的量词单位为「测试点」",
+              tp_payload.get("unit") == "测试点", str(tp_payload.get("unit")))
+        batch_tree = {
+            "name": "根",
+            "children": [
+                {"name": "批次内同名叶子", "children": []},
+                {"name": "批次内同名叶子", "children": []},
+            ],
+        }
+        _, batch_report = dedup.dedup_output(
+            conn, "testpoint_generation", batch_tree,
+            project_id=9405, mode=dedup.MODE_MARK)
+        check("测试点：批次内部同名叶子照样判重",
+              batch_report.as_dict().get("hitCount") == 1
+              and hits_of(batch_report.as_dict())[0].get("source") == "batch")
+        _, tp_other = dedup.dedup_output(
+            conn, "testpoint_generation", dup_tree,
+            project_id=9405, mode=dedup.MODE_MARK)
+        check("测试点：项目隔离，对照项目召回 0 条",
+              tp_other.as_dict().get("existingTotal") == 0)
+
+        # ---- 增量基线指令的量词随能力切换 ----
+        req_directive = dedup.baseline_directive(
+            "requirement_import",
+            [cast(dedup.ComparableCase,
+                  dedup.comparable_of("requirement_import",
+                                      requirement_item("基线需求", "丁"), 0))])
+        tp_directive = dedup.baseline_directive(
+            "testpoint_generation",
+            [cast(dedup.ComparableCase,
+                  dedup.comparable_of("testpoint_generation",
+                                      {"name": "基线测试点", "desc": ""}, 0))])
+        check("基线指令量词随能力切换（需求 / 测试点）",
+              "需求基线" in req_directive and "测试点基线" in tp_directive,
+              f"{req_directive} / {tp_directive}")
+    finally:
+        conn.close()
+
+
+# ---------------- 断言面 10：前端消费（默认不勾选 + 一键恢复） ----------------
 
 def section_frontend() -> None:
     if not CAPABILITY_VUE.is_file():
@@ -949,7 +1148,8 @@ def section_frontend() -> None:
     # 正控：这条规则必须能因「全部默认勾上」而开火，否则「默认不勾选」是空断言
     check("默认不勾选规则能开火（正控）",
           DEFAULT_UNCHECK_RE.search("table.toggleRowSelection(row, true)") is None
-          and DEFAULT_UNCHECK_RE.search("adoptSuspectRows.value.filter(r => r.dupHit)") is None)
+          and DEFAULT_UNCHECK_RE.search("adoptSuspectRows.value.filter(r => r.dupHit)") is None
+          and PIPELINE_UNCHECK_RE.search("table.toggleRowSelection(row, true)") is None)
     check("一键恢复与反向取消都在同一个开关上（恢复可逆）",
           "function toggleAdoptSuspects" in view
           and "const adoptSuspectsRestored" in view
@@ -964,6 +1164,10 @@ def section_frontend() -> None:
           "疑似重复" in view and "一键恢复" in view and "默认不勾选" in view)
     check("命中原因逐条给到用户（撞了谁、像到多少）",
           "dupHitTip" in view and "hit.matchedTitle" in view and "hit.similarity" in view)
+    # 需求导入 / 测试点等不走采纳弹窗的能力，也要在产出面板直接看到判重过程
+    check("产出面板展示生成去重结论块（非采纳弹窗路径同样可见）",
+          'v-if="dedupInfo?.applicable"' in view and "cap-dedup" in view
+          and "生成去重" in view)
 
     if TYPES_TS.is_file():
         types = TYPES_TS.read_text(encoding="utf-8")
@@ -974,11 +1178,55 @@ def section_frontend() -> None:
     else:
         check("前端类型文件存在", False, f"未找到 {TYPES_TS}")
 
-    owners = [p.name for p in (SRC / "views").rglob("*.vue")
-              if DEFAULT_UNCHECK_RE.search(
-                  p.read_text(encoding="utf-8", errors="ignore"))]
-    check("默认不勾选的落点只有采纳弹窗（别的表格不受本次口径影响）",
-          owners == ["CapabilityView.vue"], str(owners))
+    # 两个「默认不勾选」落点各归其主：采纳弹窗（dupHit）与流水线草稿表（dupSuspect）
+    hit_owners = sorted(p.name for p in (SRC / "views").rglob("*.vue")
+                        if DEFAULT_UNCHECK_RE.search(
+                            p.read_text(encoding="utf-8", errors="ignore")))
+    check("dupHit 默认不勾选只落在能力采纳弹窗",
+          hit_owners == ["CapabilityView.vue"], str(hit_owners))
+
+    _section_pipeline_frontend(types if TYPES_TS.is_file() else "")
+
+
+def _section_pipeline_frontend(types: str) -> None:
+    """需求→用例流水线：去重口径可选、结论块可见、草稿逐条勾选、采纳回传下标。"""
+    if not PIPELINE_VUE.is_file():
+        check("流水线视图文件存在", False, f"未找到 {PIPELINE_VUE}")
+        return
+    view = PIPELINE_VUE.read_text(encoding="utf-8")
+
+    check("流水线发起表单可显式选择去重口径",
+          'v-model="dedupMode"' in view and "增量去重" in view and "仅标记" in view)
+    check("发起请求把去重口径带给后端",
+          re.search(r"dedupMode:\s*dedupMode\.value\s*\|\|\s*null", view) is not None)
+    check("流水线读取 dedup_report 产物并渲染生成去重结论块",
+          "artifactPayload('dedup_report')" in view and "生成去重" in view
+          and "dedupCards" in view)
+    check("流水线草稿疑似重复默认不勾选（勾的是非命中行）",
+          PIPELINE_UNCHECK_RE.search(view) is not None,
+          "没找到 toggleRowSelection(row, !row.dupSuspect)")
+    check("流水线草稿表支持一键恢复/反向取消疑似重复",
+          "function toggleDraftSuspects" in view
+          and "const draftSuspectsRestored" in view
+          and '@click="toggleDraftSuspects"' in view)
+    check("空勾选被前端拦住（不发空采纳）",
+          "至少勾选一条用例草稿再采纳" in view)
+    check("采纳回传勾选草稿下标而不是全量",
+          re.search(r"adoptPipelineRun\(\s*run\.id,\s*useSelection\s*\?\s*\{\s*caseIndexes:", view)
+          is not None and "draftIndex" in view)
+    check("采纳按钮即时显示勾选条数",
+          "draftSelection.length }}/{{ caseDrafts.length" in view)
+    check("流水线去重类型复用 LabDedupConclusion 并钉住 cases/testpoints 双子报告",
+          "interface PipelineDedupReport" in types
+          and "cases: LabDedupConclusion" in types
+          and "testpoints: LabDedupConclusion" in types
+          and "'dedup_report'" in types)
+
+    suspect_owners = sorted(p.name for p in (SRC / "views").rglob("*.vue")
+                            if PIPELINE_UNCHECK_RE.search(
+                                p.read_text(encoding="utf-8", errors="ignore")))
+    check("dupSuspect 默认不勾选只落在流水线草稿表",
+          suspect_owners == ["PipelineView.vue"], str(suspect_owners))
 
 
 def main() -> int:
@@ -997,6 +1245,7 @@ def main() -> int:
         section_existing(db_path)
         section_directive()
         section_coverage(db_path)
+        section_new_capabilities(db_path)
         section_frontend()
     finally:
         conn.close()

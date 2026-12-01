@@ -431,6 +431,69 @@
             <el-empty v-if="!output && !mindNodes.length" :description="emptyDescription" :image-size="80" />
           </template>
 
+          <!-- 生成去重结论：参与判重的能力（含需求导入、测试点拆解）都在这里留痕 -->
+          <div v-if="dedupInfo?.applicable" class="cap-dedup">
+            <div class="cap-dedup__head">
+              <span class="cap-dedup__title">生成去重</span>
+              <el-tag size="small" effect="plain">{{ dedupInfo.modeLabel || dedupInfo.mode }}</el-tag>
+              <el-tag v-if="dedupInfo.error" size="small" type="danger" effect="plain">判定失败</el-tag>
+              <el-tag
+                v-else-if="Number(dedupInfo.hitCount ?? 0) > 0"
+                size="small"
+                type="warning"
+                effect="plain"
+              >
+                命中 {{ dedupInfo.hitCount }} {{ dedupInfo.unit || '条' }}
+              </el-tag>
+              <el-tag v-else size="small" type="success" effect="plain">未发现重复</el-tag>
+              <span class="muted cap-dedup__hint">本地确定性计算 · 不烧模型额度</span>
+            </div>
+            <el-alert
+              v-if="dedupInfo.error"
+              type="error"
+              show-icon
+              :closable="false"
+              :title="dedupInfo.error"
+              class="cap-dedup__alert"
+            />
+            <div class="cap-dedup__metrics">
+              <span class="muted">比对 <strong>{{ dedupInfo.compared ?? 0 }}</strong> 条</span>
+              <span class="muted">基线 <strong>{{ dedupInfo.existingTotal ?? 0 }}</strong> 条</span>
+              <span class="muted">疑似 <strong>{{ dedupInfo.suspectCount ?? 0 }}</strong></span>
+              <span class="muted">摘除 <strong>{{ dedupInfo.droppedCount ?? 0 }}</strong></span>
+            </div>
+            <ul v-if="dedupInfo.notes?.length" class="cap-dedup__notes">
+              <li v-for="(note, i) in dedupInfo.notes" :key="`dn-${i}`">{{ note }}</li>
+            </ul>
+            <el-table
+              v-if="dedupInfo.items?.length"
+              :data="dedupInfo.items"
+              border
+              size="small"
+              max-height="240"
+            >
+              <el-table-column prop="title" label="产出标题" min-width="160" show-overflow-tooltip />
+              <el-table-column label="撞上" min-width="140" show-overflow-tooltip>
+                <template #default="scope">
+                  {{ scope.row.matchedTitle || scope.row.matchedRef || '-' }}
+                </template>
+              </el-table-column>
+              <el-table-column label="相似度" width="84" align="center">
+                <template #default="scope">{{ similarityPercent(scope.row.similarity) }}</template>
+              </el-table-column>
+              <el-table-column label="来源" width="76" align="center">
+                <template #default="scope">{{ dedupSourceText(scope.row.source) }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="88" align="center">
+                <template #default="scope">
+                  <el-tag size="small" :type="scope.row.dropped ? 'danger' : 'warning'" effect="plain">
+                    {{ scope.row.dropped ? '已摘除' : '疑似重复' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
+
           <div v-if="refs.length" class="cap-refs">
             <span class="cap-refs__title">参考来源</span>
             <el-tag
@@ -2099,12 +2162,22 @@ function toggleAdoptSuspects(): void {
   )
 }
 
+/** 命中来源说人话。 */
+function dedupSourceText(source?: string): string {
+  if (source === 'batch') return '本批次'
+  if (source === 'existing') return '库内'
+  return source || '-'
+}
+
+/** 0–1 的相似度转百分比文案。 */
+function similarityPercent(similarity?: number): string {
+  return `${Math.round(Number(similarity ?? 0) * 100)}%`
+}
+
 /** 命中依据说人话：撞了谁、像到多少、为什么算重复。 */
 function dupHitTip(hit: LabDedupHit): string {
-  const where = hit.source === 'batch' ? '本批次' : '库内'
-  const percent = Math.round(Number(hit.similarity ?? 0) * 100)
   const target = hit.matchedTitle || hit.matchedRef || '未知用例'
-  return `${hit.reason || '标题或步骤高度相似'}｜相似度 ${percent}%｜撞于 ${where}「${target}」`
+  return `${hit.reason || '标题或步骤高度相似'}｜相似度 ${similarityPercent(hit.similarity)}｜撞于${dedupSourceText(hit.source)}「${target}」`
 }
 
 async function openAdopt(): Promise<void> {
@@ -2936,6 +3009,57 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* 生成去重结论块：需求导入/测试点等非采纳弹窗路径也能看到判重过程 */
+.cap-dedup {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--aitp-border);
+  border-left: 3px solid var(--el-color-info);
+  border-radius: 10px;
+  background: var(--aitp-panel);
+}
+
+.cap-dedup__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.cap-dedup__title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.cap-dedup__hint {
+  font-size: 12px;
+}
+
+.cap-dedup__alert {
+  margin-bottom: 8px;
+}
+
+.cap-dedup__metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.cap-dedup__metrics strong {
+  font-size: 14px;
+}
+
+.cap-dedup__notes {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--el-color-warning);
 }
 
 .mask-preview {

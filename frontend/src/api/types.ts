@@ -1741,7 +1741,13 @@ export interface PipelineCoverageAudit {
 /** 流水线步骤产物。 */
 export interface PipelineArtifact {
   id: Id
-  artifactType: 'requirement_review' | 'testpoints' | 'case_drafts' | 'coverage_audit' | 'review_result'
+  artifactType:
+    | 'requirement_review'
+    | 'testpoints'
+    | 'case_drafts'
+    | 'dedup_report'
+    | 'coverage_audit'
+    | 'review_result'
   stepOrder: number
   stepName: string
   status: string
@@ -1768,12 +1774,23 @@ export interface PipelineCaseDraft {
   tags: string
 }
 
+/**
+ * 流水线生成去重产物（artifact_type=dedup_report）。
+ * 用例草稿与测试点树各跑一次本地确定性判重，结论形状与 LabDedupConclusion 同构。
+ */
+export interface PipelineDedupReport {
+  cases: LabDedupConclusion
+  testpoints: LabDedupConclusion
+}
+
 /** 一次需求→用例流水线运行。 */
 export interface PipelineRun {
   id: Id
   projectId: Id
   requirementId: Id | null
   versionId: Id | null
+  versionCode?: string
+  versionName?: string
   sessionId: Id | null
   parentTaskId: Id | null
   templateCode: string

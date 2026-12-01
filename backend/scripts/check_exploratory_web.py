@@ -28,6 +28,7 @@ from aitp.app import create_app  # noqa: E402
 from aitp.config import AppConfig  # noqa: E402
 from aitp.db.migrator import applied_versions, init_db  # noqa: E402
 from aitp.errors import ErrorCode  # noqa: E402
+from aitp.repositories.sys_config_repo import SysConfigRepository  # noqa: E402
 from aitp.services import exploratory_service as es  # noqa: E402
 from flask import Flask  # noqa: E402
 
@@ -88,6 +89,16 @@ class Api:
 def build_app(workdir: pathlib.Path) -> Flask:
     db_path = workdir / "exploratory.db"
     init_db(db_path)
+    # 门禁串行化任务队列：默认并发=2 的 worker 线程会与进程级 os.environ
+    # （AITP_MCP_ANOMALY_STEPS/KIND、MISSING_TOOL，桩子进程 spawn 时继承）交叉，
+    # 满载时表现为「单跑绿、套内偶发红」。本门禁只关心单个会话，降到 1 即可确定性复现。
+    cfg_conn = sqlite3.connect(db_path)
+    try:
+        SysConfigRepository(cfg_conn).set_value(
+            "task.queue.concurrency", "1", "int", "探索门禁串行执行")
+        cfg_conn.commit()
+    finally:
+        cfg_conn.close()
     cfg = AppConfig(
         host="127.0.0.1", port=8771, debug=False, db_path=db_path,
         log_path=workdir / "exploratory.log", deploy_log_path=workdir / "deploy.log",
@@ -101,35 +112,69 @@ def mcp_command() -> str:
     return f'"{sys.executable}" "{STUB}"'
 
 
-def wait_session(api: Api, session_id: int, timeout: float = 60.0) -> JsonDict:
-    deadline = time.time() + timeout
+_TERMINAL = ("done", "failed", "cancelled")
+#: 轮询截止：worker 线程 + 桩子进程 + 5 步执行在满载 CI 上仍可能偏慢，
+#: 给足预算；可用 AITP_EXP_POLL_TIMEOUT 覆盖。
+_POLL_TIMEOUT = float(os.environ.get("AITP_EXP_POLL_TIMEOUT", "180") or 180)
+
+
+def _poll_session(api: Api, session_id: int) -> JsonDict | None:
+    """读会话详情；瞬时失败（DB 锁 / 500 / data 为空）返回 None 让调用方重试，不判死。
+
+    探索执行由后台 worker 线程写库，轮询读与写并发时可能撞 SQLite 锁并短暂返回非成功码；
+    这才是「单跑绿、套内偶发红」的来源——不能把一次抖动当成业务失败。
+    """
+    try:
+        _, body = api.call("GET", f"{V1}/exploratory/sessions/{session_id}")
+    except Exception:  # noqa: BLE001 - 读失败交给轮询重试
+        return None
+    if body.get("code") != ErrorCode.SUCCESS:
+        return None
+    data = body.get("data")
+    if not isinstance(data, dict) or "session" not in data:
+        return None
+    return cast(JsonDict, data)
+
+
+def wait_session(api: Api, session_id: int, timeout: float | None = None) -> JsonDict:
+    deadline = time.time() + (_POLL_TIMEOUT if timeout is None else timeout)
+    last = ""
     while time.time() < deadline:
-        detail = api.data("GET", f"{V1}/exploratory/sessions/{session_id}")
-        status = detail["session"]["status"]
-        if status in ("done", "failed", "cancelled"):
-            return cast(JsonDict, detail)
+        detail = _poll_session(api, session_id)
+        if detail is not None:
+            last = str(detail["session"].get("status") or last)
+            if last in _TERMINAL:
+                return detail
         time.sleep(0.4)
-    raise AssertionError(f"探索会话 {session_id} 执行超时")
+    raise AssertionError(f"探索会话 {session_id} 执行超时（最后状态 {last or '未知'}）")
 
 
-def wait_any(api: Api, session_id: int, timeout: float = 30.0) -> str:
+def wait_any(api: Api, session_id: int, timeout: float | None = None) -> str:
     """轮询直到收口，返回最终状态；不因 failed 抛错（测失败路径用）。"""
-    deadline = time.time() + timeout
+    deadline = time.time() + (_POLL_TIMEOUT if timeout is None else timeout)
     status = ""
     while time.time() < deadline:
-        detail = api.data("GET", f"{V1}/exploratory/sessions/{session_id}")
-        status = detail["session"]["status"]
-        if status in ("done", "failed", "cancelled"):
-            return str(status)
+        detail = _poll_session(api, session_id)
+        if detail is not None:
+            status = str(detail["session"].get("status") or status)
+            if status in _TERMINAL:
+                return status
         time.sleep(0.4)
-    raise AssertionError(f"探索会话 {session_id} 等待超时（最后 {status}）")
+    raise AssertionError(f"探索会话 {session_id} 等待超时（最后 {status or '未知'}）")
 
 
-def write_log(workdir: pathlib.Path) -> tuple[pathlib.Path, str, str]:
-    """写一份带时间戳的日志：off=-8 在窗口外，off=0 在窗口内。"""
+def write_log(workdir: pathlib.Path, window: int = es.MAX_LOG_WINDOW) -> tuple[pathlib.Path, str, str]:
+    """写一份带时间戳的日志：inside 用当前时刻（贴近即将发生的异常步），
+    outside 放到窗口（±window 秒）之外，保证切片只命中 inside。
+
+    切片窗口锚在 [min(detected,last_ok)-W, max(detected,last_ok)+W]，last_ok 是异常步前
+    的 OK 步；所以 inside 时间戳只要贴近「发起运行」时刻就必落在窗口内，与执行耗时的
+    绝对长短无关——这是消除「单跑绿、套内偶发红」的关键（提前很久写死的时间戳会随
+    负载漂出窗口）。
+    """
     now = datetime.now(timezone.utc)
-    inside = (now + timedelta(seconds=0)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    outside = (now + timedelta(seconds=-8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    inside = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    outside = (now - timedelta(seconds=window + 25)).strftime("%Y-%m-%dT%H:%M:%SZ")
     log_path = workdir / "app.log"
     log_path.write_text(
         f"{outside} INFO order service boot\n"
@@ -182,7 +227,7 @@ def main() -> int:
         check("日志来源上限 5", too_many_logs["code"] == ErrorCode.PARAM_ERROR, str(too_many_logs))
         log_path, _inside, outside = write_log(workdir)
         saved = api.data("PUT", f"{V1}/exploratory/settings", {
-            "mcpCommand": mcp_command(), "logWindowSeconds": 5,
+            "mcpCommand": mcp_command(), "logWindowSeconds": es.MAX_LOG_WINDOW,
             "logSources": [{"name": "app", "path": str(log_path), "source": "file"}],
         })
         check("配置保存成功", saved["mcpCommand"] == mcp_command() and len(saved["logSources"]) == 1,
@@ -259,6 +304,8 @@ def main() -> int:
             "driver": "scripted", "plan": main_plan, "maxSteps": 5,
         })
         check("会话编号 EX- 前缀", str(sess["sessionNo"]).startswith("EX-"), sess["sessionNo"])
+        # 贴近发起时刻刷新日志时间戳：inside 行锚到即将执行的 step1，避免随负载漂出 ±窗口
+        write_log(workdir)
         api.data("POST", f"{V1}/exploratory/sessions/{sess['id']}/run")
         detail = wait_session(api, sess["id"])
         srow = detail["session"]

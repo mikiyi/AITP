@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import os
 import pathlib
 import shutil
@@ -39,6 +41,7 @@ from aitp.errors import ErrorCode  # noqa: E402
 from aitp.repositories.module_repo import ModuleRepository, module_role_names  # noqa: E402
 from aitp.repositories.pipeline_repo import (  # noqa: E402
     ARTIFACT_CASE_DRAFTS,
+    ARTIFACT_DEDUP_REPORT,
     ARTIFACT_REQUIREMENT_REVIEW,
     ARTIFACT_TESTPOINTS,
     PipelineArtifactRepository,
@@ -52,6 +55,10 @@ from werkzeug.test import TestResponse  # noqa: E402
 JsonDict = dict[str, Any]
 #: mock_openai_server.MOCK_CASES 的实际条数（全链路打的是真实 mock 子进程）
 MOCK_SERVER_CASE_COUNT = 8
+#: 1x1 PNG，与 E2E 业务附件用例同源
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
 _passed = 0
 _failed = 0
 _failures: list[str] = []
@@ -278,6 +285,59 @@ def check_gate_mode_config(conn: sqlite3.Connection) -> None:
     check("阻断谓词-空产出审计不通过", not failing["passed"])
 
 
+def check_attachment_builder(conn: sqlite3.Connection) -> None:
+    """需求附件 → 提示词文本：文档抽文本、图片降级留痕、不支持格式跳过。"""
+    from aitp.services import business_attachment_service
+
+    now = "2026-12-01T00:00:00Z"
+    cur = conn.execute(
+        "INSERT INTO biz_requirement (project_id, req_no, title, status, priority,"
+        " created_at, updated_at) VALUES (1, 'REQ-GATE-ATT', '附件门禁需求', 'approved', 'P0', ?, ?)",
+        (now, now),
+    )
+    req_id = int(cur.lastrowid or 0)
+    folder = business_attachment_service.owner_dir(conn, "requirement", req_id)
+    doc_name, img_name, zip_name = "门禁需求规格.txt", "界面截图.png", "资料包.zip"
+    (folder / "doc.txt").write_text("附件专属标记-门禁核验：支付回调必须幂等", encoding="utf-8")
+    (folder / "img.png").write_bytes(PNG_BYTES)
+    (folder / "pack.zip").write_bytes(b"PK\x03\x04 binary")
+    for stored, original, mime, kind in (
+        ("doc.txt", doc_name, "text/plain", "file"),
+        ("img.png", img_name, "image/png", "image"),
+        ("pack.zip", zip_name, "application/zip", "file"),
+    ):
+        conn.execute(
+            "INSERT INTO biz_attachment (project_id, owner_type, owner_id, file_name, original_name,"
+            " mime, size_bytes, sha256, kind, stored_name, created_at, is_deleted)"
+            " VALUES (1, 'requirement', ?, ?, ?, ?, 0, '', ?, ?, ?, 0)",
+            (req_id, original, original, mime, kind, stored, now),
+        )
+    conn.commit()
+
+    text, summary = pipeline_service._requirement_attachment_input(conn, req_id, profile_id=None)
+    check("附件-文档文本与文件名拼入提示词",
+          "附件专属标记-门禁核验" in text and doc_name in text, text[:200])
+    check("附件-摘要分别登记文件与图片",
+          len(summary["files"]) == 1 and len(summary["images"]) == 1
+          and summary["images"][0]["fileName"] == img_name, str(summary))
+    check("附件-无模型上下文图片转写降级不抛异常且留痕",
+          any("跳过" in note for note in summary["notes"]), str(summary["notes"]))
+    check("附件-不支持解析的格式跳过留痕",
+          any(zip_name in note for note in summary["notes"]), str(summary["notes"]))
+
+    cur2 = conn.execute(
+        "INSERT INTO biz_requirement (project_id, req_no, title, status, priority,"
+        " created_at, updated_at) VALUES (1, 'REQ-GATE-NOATT', '无附件需求', 'draft', 'P2', ?, ?)",
+        (now, now),
+    )
+    empty_text, empty_summary = pipeline_service._requirement_attachment_input(
+        conn, int(cur2.lastrowid or 0), profile_id=None
+    )
+    check("附件-无附件时返回空文本与空摘要",
+          empty_text == "" and empty_summary == {"files": [], "images": [], "notes": []},
+          str(empty_summary))
+
+
 # ---------------- B. 全链路（mock 模型 + Flask 客户端） ----------------
 
 class Api:
@@ -314,7 +374,7 @@ def build_app(workdir: pathlib.Path) -> Flask:
     return create_app(cfg)
 
 
-def check_full_flow(api: Api, db_path: pathlib.Path) -> None:
+def check_full_flow(api: Api, db_path: pathlib.Path) -> int:
     # 项目与需求（mock 模型档案已在 main 中按动态端口建好）
     project = api.data("POST", "/api/v1/projects", {"code": "PIPE-EC", "name": "流水线电商"})
     project_id = int(project["id"])
@@ -328,15 +388,51 @@ def check_full_flow(api: Api, db_path: pathlib.Path) -> None:
     })
     requirement_id = int(req["id"])
 
+    # 目标版本：本项目一个、别的项目一个（用于跨项目守门负控）
+    version = api.data("POST", "/api/v1/project-versions",
+                       {"projectId": project_id, "versionCode": "v2.9-gate", "name": "门禁版本"})
+    version_id = int(version["id"])
+    other_version = api.data("POST", "/api/v1/project-versions",
+                             {"projectId": other_id, "versionCode": "v-other", "name": "别的项目版本"})
+    _, bad_version = api.call("POST", "/api/v1/lab/pipeline/runs", {
+        "projectId": project_id, "requirementId": requirement_id,
+        "versionId": int(other_version["id"]),
+    })
+    check("全链路-跨项目版本被拒", bad_version.get("code") == ErrorCode.ILLEGAL_OPERATION,
+          str(bad_version.get("code")))
+    _, missing_version = api.call("POST", "/api/v1/lab/pipeline/runs", {
+        "projectId": project_id, "requirementId": requirement_id, "versionId": 999999,
+    })
+    check("全链路-不存在版本按未找到处理",
+          missing_version.get("code") == ErrorCode.RESOURCE_NOT_FOUND,
+          str(missing_version.get("code")))
+
+    # 需求持久附件：一个文本文档 + 一张图片，走与业务界面同一个上传接口
+    upload_resp = api.client.post(
+        f"/api/v1/attachments?ownerType=requirement&ownerId={requirement_id}&projectId={project_id}",
+        data={"files": [
+            (io.BytesIO("附件专属标记-全链路核验：退款必须原路退回".encode("utf-8")), "全链路需求规格.txt"),
+            (io.BytesIO(PNG_BYTES), "全链路界面.png"),
+        ]},
+        content_type="multipart/form-data",
+    )
+    upload_body = cast(JsonDict, upload_resp.get_json(silent=True) or {})
+    check("全链路-需求附件上传成功",
+          upload_body.get("code") == ErrorCode.SUCCESS
+          and len((upload_body.get("data") or {}).get("list") or []) == 2,
+          str(upload_body)[:200])
+
     run = api.data("POST", "/api/v1/lab/pipeline/runs", {
         "projectId": project_id, "requirementId": requirement_id, "gateMode": "warn",
+        "versionId": version_id,
     })
     run_id = int(run["id"])
     check("全链路-跑完进入待审核", run["status"] == "awaiting_review", str(run.get("status")))
     check("全链路-评审初始为待处理", run["reviewStatus"] == "pending", str(run.get("reviewStatus")))
     artifact_types = {a["artifactType"] for a in run["artifacts"]}
-    check("全链路-四类产物齐全",
-          {"requirement_review", "testpoints", "case_drafts", "coverage_audit"} <= artifact_types,
+    check("全链路-五类产物齐全（含生成去重报告）",
+          {"requirement_review", "testpoints", "case_drafts", "coverage_audit",
+           ARTIFACT_DEDUP_REPORT} <= artifact_types,
           str(artifact_types))
     gate = next(a["payload"] for a in run["artifacts"] if a["artifactType"] == "coverage_audit")
     check("全链路-覆盖门禁通过且用例数与 mock 一致",
@@ -344,13 +440,44 @@ def check_full_flow(api: Api, db_path: pathlib.Path) -> None:
           str(gate.get("metrics")))
     check("全链路-关联了父 AI 任务", bool(run.get("parentTaskId")), str(run.get("parentTaskId")))
 
+    # 版本：运行快照带 versionId，列表/详情补 versionCode
+    check("全链路-运行快照目标版本", int(run.get("versionId") or 0) == version_id,
+          str(run.get("versionId")))
+    check("全链路-运行详情带出版本号", run.get("versionCode") == "v2.9-gate",
+          str(run.get("versionCode")))
+    attachment_summary = (run.get("input") or {}).get("attachments") or {}
+    check("全链路-附件摘要随运行留档",
+          len(attachment_summary.get("files") or []) == 1
+          and len(attachment_summary.get("images") or []) == 1,
+          str(attachment_summary))
+    # 附件内容必须真的进了第一步模型输入，而不只是登记在摘要里
+    task_rows = sqlite3.connect(str(db_path)).execute(
+        "SELECT request_json FROM biz_ai_task WHERE parent_id = ? AND capability = 'requirement_confirm'",
+        (run.get("parentTaskId"),),
+    ).fetchall()
+    first_request = str(task_rows[0][0] if task_rows else "")
+    check("全链路-文档附件文本进入模型输入", "附件专属标记-全链路核验" in first_request,
+          first_request[:200])
+    check("全链路-图片附件转写块进入模型输入", "【图片附件：全链路界面.png】" in first_request,
+          first_request[:200])
+    log_text = (db_path.parent / "pipeline.log").read_text(encoding="utf-8")
+    check("全链路-日志记录文件/图片附件一并处理",
+          "pipeline_attachments_included" in log_text
+          and "fileCount=1" in log_text and "imageCount=1" in log_text,
+          "日志未找到附件处理事件")
+
     # 列表与详情、跨项目隔离
     listing = api.data("GET", f"/api/v1/lab/pipeline/runs?projectId={project_id}")
     check("全链路-列表能查到该运行",
           listing["total"] >= 1 and any(int(item["id"]) == run_id for item in listing["list"]),
           str(listing.get("total")))
+    listed_run: JsonDict = next(
+        (item for item in listing["list"] if int(item["id"]) == run_id), {}
+    )
+    check("全链路-列表带出版本号", listed_run.get("versionCode") == "v2.9-gate",
+          str(listed_run.get("versionCode")))
     detail = api.data("GET", f"/api/v1/lab/pipeline/runs/{run_id}?projectId={project_id}")
-    check("全链路-详情回读产物", len(detail["artifacts"]) == 4, str(len(detail["artifacts"])))
+    check("全链路-详情回读产物", len(detail["artifacts"]) == 5, str(len(detail["artifacts"])))
     _, blocked = api.call("GET", f"/api/v1/lab/pipeline/runs/{run_id}?projectId={other_id}")
     check("全链路-跨项目详情按不存在处理", blocked.get("code") == ErrorCode.RESOURCE_NOT_FOUND,
           str(blocked.get("code")))
@@ -392,6 +519,9 @@ def check_full_flow(api: Api, db_path: pathlib.Path) -> None:
     check("采纳-用例都挂到了模块或根节点",
           all(r["module_id"] is not None for r in case_rows),
           str([r["module_id"] for r in case_rows]))
+    check("采纳-用例继承运行快照的目标版本",
+          all(r["version_id"] == version_id for r in case_rows),
+          str([r["version_id"] for r in case_rows]))
     module_count = conn.execute(
         "SELECT COUNT(*) AS c FROM biz_module WHERE project_id=? AND is_deleted=0", (project_id,)
     ).fetchone()["c"]
@@ -424,6 +554,192 @@ def check_full_flow(api: Api, db_path: pathlib.Path) -> None:
     check("全链路-终态运行取消不改状态", cancelled["status"] == "adopted",
           str(cancelled.get("status")))
 
+    def review_and_adopt(target_run: JsonDict) -> JsonDict:
+        rid = int(target_run["id"])
+        api.data("POST", f"/api/v1/lab/pipeline/runs/{rid}/review",
+                 {"decision": "approved", "comment": "门禁自动通过"})
+        return cast(JsonDict, api.data("POST", f"/api/v1/lab/pipeline/runs/{rid}/adopt", {}))
+
+    # 版本语义：不传 versionId 时跟随需求自身版本
+    follow_req = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "title": "跟随版本需求", "versionId": version_id,
+        "status": "approved",
+    })
+    follow_run = api.data("POST", "/api/v1/lab/pipeline/runs", {
+        "projectId": project_id, "requirementId": int(follow_req["id"]), "gateMode": "warn",
+    })
+    check("全链路-未传 versionId 时跟随需求版本",
+          int(follow_run.get("versionId") or 0) == version_id, str(follow_run.get("versionId")))
+    review_and_adopt(follow_run)
+    follow_cases = sqlite3.connect(str(db_path)).execute(
+        "SELECT DISTINCT version_id FROM biz_test_case WHERE requirement_id = ? AND is_deleted = 0",
+        (int(follow_req["id"]),),
+    ).fetchall()
+    check("全链路-跟随版本落到正式用例",
+          len(follow_cases) == 1 and follow_cases[0][0] == version_id, str(follow_cases))
+
+    # 显式 versionId=null：需求挂着版本也能明确落到「未分配」
+    null_req = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "title": "显式未分配需求", "versionId": version_id,
+        "status": "approved",
+    })
+    null_run = api.data("POST", "/api/v1/lab/pipeline/runs", {
+        "projectId": project_id, "requirementId": int(null_req["id"]), "versionId": None,
+    })
+    check("全链路-显式 null 版本落未分配", null_run.get("versionId") is None,
+          str(null_run.get("versionId")))
+    review_and_adopt(null_run)
+    null_cases = sqlite3.connect(str(db_path)).execute(
+        "SELECT DISTINCT version_id FROM biz_test_case WHERE requirement_id = ? AND is_deleted = 0",
+        (int(null_req["id"]),),
+    ).fetchall()
+    check("全链路-未分配用例 version_id 为空",
+          len(null_cases) == 1 and null_cases[0][0] is None, str(null_cases))
+
+    return project_id
+
+
+#: 与 mock_openai_server.MOCK_CASES 第一条同标题：增量模式下应被精确摘除
+SEED_DUP_TITLE = "验证码登录-正常场景-输入有效验证码"
+MARK_ONLY_NOTE = "只标记不摘除"
+
+
+def seed_baseline_case(
+    db_path: pathlib.Path, project_id: int, requirement_id: int, case_no: str, title: str
+) -> None:
+    """直接往临时库插一条正式用例，作为去重比对的库内基线。"""
+    now = "2026-12-01T00:00:00Z"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "INSERT INTO biz_test_case (project_id, requirement_id, case_no, title, case_type,"
+            " priority, status, preconditions, steps_json, expected_result, tags, source, creator,"
+            " created_at, updated_at, is_deleted)"
+            " VALUES (?, ?, ?, ?, 'functional', 'P0', 'not_executed', '手机号已注册',"
+            " '[]', '登录成功并跳转首页', '登录,验证码', 'manual', 'gate', ?, ?, 0)",
+            (project_id, requirement_id, case_no, title, now, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _artifact(run: JsonDict, artifact_type: str) -> JsonDict:
+    return cast(
+        JsonDict,
+        next(a["payload"] for a in run["artifacts"] if a["artifactType"] == artifact_type),
+    )
+
+
+def check_dedup_flow(api: Api, db_path: pathlib.Path, project_id: int) -> None:
+    """生成去重全链路：mark 只标不摘 + 勾选子集采纳；increment 精确摘除 + 非法下标守门。"""
+    # ---- 运行 A：mark 模式，疑似/精确重复都只标注，草稿一条不少 ----
+    req_a = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "title": "去重标记需求", "status": "approved",
+    })
+    req_a_id = int(req_a["id"])
+    seed_baseline_case(db_path, project_id, req_a_id, "TC-DUP-A1", SEED_DUP_TITLE)
+
+    run_a = api.data("POST", "/api/v1/lab/pipeline/runs", {
+        "projectId": project_id, "requirementId": req_a_id,
+        "gateMode": "warn", "dedupMode": "mark",
+    })
+    rid_a = int(run_a["id"])
+    check("去重-mark-运行快照记录去重口径",
+          (run_a.get("input") or {}).get("dedupMode") == "mark",
+          str(run_a.get("input")))
+    check("去重-mark-产出 dedup_report 产物",
+          {a["artifactType"] for a in run_a["artifacts"]} >= {ARTIFACT_DEDUP_REPORT},
+          str({a["artifactType"] for a in run_a["artifacts"]}))
+    report_a = _artifact(run_a, ARTIFACT_DEDUP_REPORT)
+    cases_a, testpoints_a = report_a["cases"], report_a["testpoints"]
+    check("去重-mark-用例子报告口径与计数单位",
+          cases_a["mode"] == "mark" and cases_a["unit"] == "用例"
+          and cases_a["compared"] == MOCK_SERVER_CASE_COUNT
+          and int(cases_a["existingTotal"]) >= 1,
+          str(cases_a)[:300])
+    check("去重-mark-库内基线命中且只标记不摘除",
+          int(cases_a["hitCount"]) >= 1 and int(cases_a["droppedCount"]) == 0
+          and any(item.get("source") == "existing" for item in cases_a.get("items", []))
+          and all(not item.get("dropped") for item in cases_a.get("items", [])),
+          str(cases_a)[:300])
+    check("去重-mark-草稿一条不摘",
+          len(_artifact(run_a, ARTIFACT_CASE_DRAFTS)) == MOCK_SERVER_CASE_COUNT,
+          "草稿数与 mock 不一致")
+    check("去重-mark-测试点子报告树形只标记不摘除",
+          testpoints_a["unit"] == "测试点" and testpoints_a["mode"] == "mark"
+          and int(testpoints_a["droppedCount"]) == 0
+          and len(_artifact(run_a, ARTIFACT_TESTPOINTS).get("children", [])) == 2,
+          str(testpoints_a)[:300])
+    log_text = (db_path.parent / "pipeline.log").read_text(encoding="utf-8")
+    check("去重-mark-日志留痕 pipeline_dedup_applied",
+          "pipeline_dedup_applied" in log_text and "caseMode=mark" in log_text,
+          "日志未找到去重事件")
+
+    api.data("POST", f"/api/v1/lab/pipeline/runs/{rid_a}/review",
+             {"decision": "approved", "comment": "去重门禁通过"})
+    # 采纳守门：空数组 / 越界 / 非整数都被拒
+    _, empty_resp = api.call("POST", f"/api/v1/lab/pipeline/runs/{rid_a}/adopt",
+                             {"caseIndexes": []})
+    check("去重-采纳-空勾选被拒", empty_resp.get("code") == ErrorCode.PARAM_ERROR,
+          str(empty_resp.get("code")))
+    _, range_resp = api.call("POST", f"/api/v1/lab/pipeline/runs/{rid_a}/adopt",
+                             {"caseIndexes": [MOCK_SERVER_CASE_COUNT + 10]})
+    check("去重-采纳-越界下标被拒", range_resp.get("code") == ErrorCode.PARAM_ERROR,
+          str(range_resp.get("code")))
+    _, type_resp = api.call("POST", f"/api/v1/lab/pipeline/runs/{rid_a}/adopt",
+                            {"caseIndexes": ["0", "2"]})
+    check("去重-采纳-非整数下标被拒", type_resp.get("code") == ErrorCode.PARAM_ERROR,
+          str(type_resp.get("code")))
+    # 只勾选第 1、3 条（下标 0、2），只物化这两条
+    adopted_a = api.data("POST", f"/api/v1/lab/pipeline/runs/{rid_a}/adopt",
+                         {"caseIndexes": [0, 2]})
+    check("去重-采纳-只物化勾选的 2 条草稿",
+          adopted_a["adopted"]["casesCreated"] == 2, str(adopted_a["adopted"]))
+    conn = sqlite3.connect(str(db_path))
+    req_a_rows = conn.execute(
+        "SELECT COUNT(*) AS c FROM biz_test_case WHERE requirement_id=? AND is_deleted=0",
+        (req_a_id,),
+    ).fetchone()[0]
+    conn.close()
+    check("去重-采纳-基线保留且勾选草稿落正式用例", req_a_rows == 3, f"count={req_a_rows}")
+
+    # ---- 运行 B：increment 模式，与库内完全重复的草稿被精确摘除 ----
+    req_b = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "title": "去重增量需求", "status": "approved",
+    })
+    req_b_id = int(req_b["id"])
+    seed_baseline_case(db_path, project_id, req_b_id, "TC-DUP-B1", SEED_DUP_TITLE)
+
+    run_b = api.data("POST", "/api/v1/lab/pipeline/runs", {
+        "projectId": project_id, "requirementId": req_b_id,
+        "gateMode": "warn", "dedupMode": "increment",
+    })
+    rid_b = int(run_b["id"])
+    report_b = _artifact(run_b, ARTIFACT_DEDUP_REPORT)
+    cases_b = report_b["cases"]
+    check("去重-increment-完全重复被精确摘除",
+          cases_b["mode"] == "increment" and int(cases_b["droppedCount"]) >= 1
+          and any(item.get("dropped") for item in cases_b.get("items", [])),
+          str(cases_b)[:300])
+    check("去重-increment-草稿数组同步少一条",
+          len(_artifact(run_b, ARTIFACT_CASE_DRAFTS)) == MOCK_SERVER_CASE_COUNT - 1,
+          "摘除后草稿数应为 7")
+    check("去重-increment-测试点树仍只标记不摘除",
+          any(MARK_ONLY_NOTE in note for note in report_b["testpoints"].get("notes", [])),
+          str(report_b["testpoints"])[:300])
+    log_text = (db_path.parent / "pipeline.log").read_text(encoding="utf-8")
+    check("去重-increment-日志记录摘除事件",
+          "caseMode=increment" in log_text and "caseDropped=" in log_text,
+          "日志未找到增量摘除事件")
+
+    api.data("POST", f"/api/v1/lab/pipeline/runs/{rid_b}/review",
+             {"decision": "approved", "comment": "增量去重通过"})
+    adopted_b = api.data("POST", f"/api/v1/lab/pipeline/runs/{rid_b}/adopt", {})
+    check("去重-increment-全量采纳只剩摘除后的 7 条",
+          adopted_b["adopted"]["casesCreated"] == MOCK_SERVER_CASE_COUNT - 1,
+          str(adopted_b["adopted"]))
+
 
 def main() -> int:
     # A. 纯领域层（独立临时库）
@@ -436,6 +752,7 @@ def main() -> int:
         check_resolver_and_hook(pure_conn)
         check_materialization(pure_conn)
         check_gate_mode_config(pure_conn)
+        check_attachment_builder(pure_conn)
     finally:
         pure_conn.close()
         shutil.rmtree(pure_dir, ignore_errors=True)
@@ -461,7 +778,9 @@ def main() -> int:
             "model": "mock-model", "apiKey": "sk-test",
             "isDefault": True, "isActive": True, "priority": 100,
         })
-        check_full_flow(api, workdir / "check_pipeline.db")
+        project_id = check_full_flow(api, workdir / "check_pipeline.db")
+        db_file = workdir / "check_pipeline.db"
+        check_dedup_flow(api, db_file, project_id)
     finally:
         mock.terminate()
         try:

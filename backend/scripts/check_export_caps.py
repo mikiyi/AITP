@@ -26,11 +26,12 @@ sys.path.insert(0, str(ROOT / "backend"))
 from aitp.ai import capability_codes  # noqa: E402
 from aitp.common.enums import is_case_no  # noqa: E402
 from aitp.errors import AppError  # noqa: E402
-from aitp.services import output_exporter  # noqa: E402
+from aitp.services import dedup_service, output_exporter  # noqa: E402
 import importlib.util
 from openpyxl import load_workbook  # noqa: E402
 
 HELP_TS = ROOT / "frontend" / "src" / "views" / "settings" / "productHelpContent.ts"
+LAB_HOME_VUE = ROOT / "frontend" / "src" / "views" / "lab" / "LabHomeView.vue"
 
 #: 「用例生成」「XMind 转用例」可导出 Excel —— 只吃紧邻的引号串，避免把前文也扫进来
 CLAIM_RE = re.compile(r"((?:「[^」]+」)+)\s*可导出\s*(Excel|Word)")
@@ -81,6 +82,65 @@ def help_claims(text: str) -> dict[str, set[str]]:
     for run, fmt in CLAIM_RE.findall(text):
         claims[fmt] |= set(QUOTE_RE.findall(run))
     return claims
+
+
+def check_process_tags() -> None:
+    """能力卡过程标签（输出校验 / 生成去重 / 覆盖评审）必须与后端真实能力同源。
+
+    卡片是「宣称面」：多标 = 骗用户，少标 = 真实能力看不见。三处口径逐一对齐：
+    capability_codes 的白名单常量、dedup_service 的去重能力集、卡片 features 文案。
+    """
+    codes = capability_codes.CAPABILITY_CODES
+    # 去重能力集与判重服务必须同源（任一处扩面，另一处漏改都要红）
+    check("去重能力卡片与 dedup_service 同源",
+          set(capability_codes.DEDUP_CAPABILITY_CODES) == set(dedup_service.DEDUP_CAPABILITIES),
+          f"{set(capability_codes.DEDUP_CAPABILITY_CODES)} != {set(dedup_service.DEDUP_CAPABILITIES)}")
+
+    dedup_mismatch = [
+        capability_codes.label_of(code) for code in codes
+        if claimed_labels(code, "生成去重")
+        != (code in capability_codes.DEDUP_CAPABILITY_CODES)
+    ]
+    schema_mismatch = [
+        capability_codes.label_of(code) for code in codes
+        if claimed_labels(code, "输出校验")
+        != (code in capability_codes.SCHEMA_CHECK_CAPABILITIES)
+    ]
+    review_mismatch = [
+        capability_codes.label_of(code) for code in codes
+        if claimed_labels(code, "覆盖评审") != (code == capability_codes.CAP_CASE_REVIEW)
+    ]
+    check("能力卡「生成去重」标签 == 真实接入去重的能力", not dedup_mismatch,
+          f"不符={dedup_mismatch}")
+    check("能力卡「输出校验」标签 == 真实走 schema 校验的能力", not schema_mismatch,
+          f"不符={schema_mismatch}")
+    check("能力卡「覆盖评审」标签只在用例评审出现", not review_mismatch,
+          f"不符={review_mismatch}")
+    # 正控：标签规则本身要能命中，否则上面三条是空转
+    check("过程标签规则能开火（正控）",
+          claimed_labels(capability_codes.CAP_CASE_GENERATION, "生成去重")
+          and not claimed_labels(capability_codes.CAP_BUG_CLASSIFICATION, "生成去重")
+          and claimed_labels(capability_codes.CAP_CASE_REVIEW, "覆盖评审"))
+
+    # 每个能力的 features 不能出现同名字段重复（误抄会重复渲染）
+    dup_keys = [
+        capability_codes.label_of(code)
+        for code in codes
+        if len({item["key"] for item in capability_codes.features_of(
+            code, capability_codes.CAPABILITIES[code])})
+        != len(capability_codes.features_of(code, capability_codes.CAPABILITIES[code]))
+    ]
+    check("能力卡特性没有重复字段", not dup_keys, f"重复={dup_keys}")
+
+    # 前端要真把这些标签渲染出来：卡片按 features 动态出标签，去重配色走 warning
+    if LAB_HOME_VUE.is_file():
+        view = LAB_HOME_VUE.read_text(encoding="utf-8")
+        check("能力卡动态渲染 features 标签",
+              'v-for="feature in item.features' in view and "feature.label" in view)
+        check("去重标签有独立配色（与导出/采纳区分）",
+              re.search(r"key === 'dedup'", view) is not None)
+    else:
+        check("能力卡视图文件存在", False, f"未找到 {LAB_HOME_VUE}")
 
 
 def main() -> int:
@@ -175,6 +235,7 @@ def main() -> int:
           all(str(value).startswith(output_exporter.DRAFT_NO_PREFIX) for value in leaked),
           str(leaked))
 
+    check_process_tags()
     print("-" * 40)
     print(f"PASS={_passed} FAIL={_failed}")
     return 0 if _failed == 0 else 1

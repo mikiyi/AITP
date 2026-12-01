@@ -32,6 +32,8 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
+from ..ai.capability_codes import DEDUP_CAPABILITY_CODES
+
 #: 比对模式
 MODE_MARK = "mark"
 MODE_INCREMENT = "increment"
@@ -50,16 +52,34 @@ MAX_EXISTING = 60
 #: 返回体里最多带多少条判定明细
 MAX_ITEMS_IN_PAYLOAD = 60
 
-#: 做过去重标记的能力：产出是「一条条可比对的条目」的能力
+#: 做过去重标记的能力：产出是「一条条可比对的条目」的能力。
+#: 键集合必须与 capability_codes.DEDUP_CAPABILITY_CODES 同源，模块加载时自检。
 DEDUP_CAPABILITIES: dict[str, str] = {
     "case_generation": "用例",
     "xmind_to_case": "用例",
+    "api_test_design": "用例",
     "regression_generation": "回归点",
+    "requirement_import": "需求",
+    "testpoint_generation": "测试点",
 }
+
+#: 用例形状（标题+前置+步骤+预期）的能力，comparable_of 走同一条提取分支
+CASE_SHAPED_CAPABILITIES: tuple[str, ...] = (
+    "case_generation", "xmind_to_case", "api_test_design",
+)
+#: 树形 / 需求清单能力：只标记不摘除（树不能安全剪枝，需求采纳本身有人工勾选）
+MARK_ONLY_CAPABILITIES: tuple[str, ...] = (
+    "testpoint_generation", "requirement_import",
+)
 
 #: 系统配置 / 功能点绑定里覆盖模式的键（口径与上下文档位一致：请求 > 绑定 > 系统配置 > 默认）
 CONFIG_MODE_KEY = "ai.dedup.mode"
 BINDING_MODE_KEY = "dedupMode"
+
+#: 口径表与能力目录同源：任一边抄漏，建模块时就炸，不让漂移带到运行期
+assert set(DEDUP_CAPABILITIES) == set(DEDUP_CAPABILITY_CODES), (
+    f"dedup 口径表 {set(DEDUP_CAPABILITIES)} 与能力目录 {set(DEDUP_CAPABILITY_CODES)} 不一致"
+)
 
 _PUNCT_RE = re.compile(r"[\s，。、；：！？,.;:!?\"'“”‘’()（）\[\]{}<>《》/\\|~`@#$%^&*_=+-]+")
 #: 全角标点/字母数字（U+FF01–U+FF5E）整体平移半角（U+0021–U+007E），
@@ -299,13 +319,29 @@ def comparable_of(capability: str, item: Any, index: int) -> ComparableCase | No
     title = str(item.get("title") or item.get("name") or "").strip()
     if not title:
         return None
-    if capability in ("case_generation", "xmind_to_case"):
+    if capability in CASE_SHAPED_CAPABILITIES:
         body = "｜".join((
             str(item.get("preconditions") or ""),
             _steps_text(item.get("steps")),
             str(item.get("expectedResult") or ""),
         ))
         case_type = str(item.get("caseType") or "")
+    elif capability == "requirement_import":
+        # 需求没有「类型分桶」维度：优先级不同的同名需求仍是重复，case_type 留空不豁免
+        body = "｜".join((
+            str(item.get("description") or item.get("content") or ""),
+            str(item.get("acceptance") or ""),
+            str(item.get("modulePath") or ""),
+            str(item.get("tags") or ""),
+        ))
+        case_type = ""
+    elif capability == "testpoint_generation":
+        # 入参是 flatten_testpoint_tree 拍平后的叶子字典
+        body = "｜".join((
+            str(item.get("desc") or item.get("description") or ""),
+            str(item.get("path") or ""),
+        ))
+        case_type = ""
     else:
         body = "｜".join((
             str(item.get("module") or ""),
@@ -402,6 +438,118 @@ def existing_cases(
             "expected_result": item.get("expected_result") or "",
         }))
     return picked, scope
+
+
+def existing_requirements(
+    conn: sqlite3.Connection,
+    project_id: int | None,
+    *,
+    limit: int = MAX_EXISTING,
+) -> tuple[list[ComparableCase], dict[str, Any]]:
+    """召回同项目已有需求作为「需求批量拆分」的比对基线。"""
+    scope: dict[str, Any] = {"projectId": project_id, "kind": "requirement"}
+    if project_id is None:
+        return [], scope
+    rows = conn.execute(
+        "SELECT req_no, title, content, tags FROM biz_requirement"
+        " WHERE is_deleted = 0 AND project_id = ?"
+        " ORDER BY updated_at DESC, id DESC LIMIT ?",
+        [project_id, max(1, min(int(limit or MAX_EXISTING), MAX_EXISTING))],
+    ).fetchall()
+    picked: list[ComparableCase] = []
+    for row in rows:
+        item = dict(row)
+        picked.append(ComparableCase(
+            ref=str(item.get("req_no") or ""),
+            title=str(item.get("title") or ""),
+            body="｜".join((str(item.get("content") or ""), str(item.get("tags") or ""))),
+            case_type="",
+        ))
+    return picked, scope
+
+
+def existing_testpoints(
+    conn: sqlite3.Connection,
+    project_id: int | None,
+    *,
+    limit: int = MAX_EXISTING,
+) -> tuple[list[ComparableCase], dict[str, Any]]:
+    """召回同项目功能点（测试点物化后的落点）作为测试点树的比对基线。"""
+    scope = {"projectId": project_id, "kind": "testpoint"}
+    if project_id is None:
+        return [], scope
+    rows = conn.execute(
+        "SELECT id, name, node_type, description FROM biz_module"
+        " WHERE is_deleted = 0 AND project_id = ?"
+        " ORDER BY updated_at DESC, id DESC LIMIT ?",
+        [project_id, max(1, min(int(limit or MAX_EXISTING), MAX_EXISTING))],
+    ).fetchall()
+    picked: list[ComparableCase] = []
+    for row in rows:
+        item = dict(row)
+        picked.append(ComparableCase(
+            ref=f"M{item.get('id')}",
+            title=str(item.get("name") or ""),
+            body="｜".join((str(item.get("node_type") or ""),
+                            str(item.get("description") or ""))),
+            case_type="",
+        ))
+    return picked, scope
+
+
+def flatten_testpoint_tree(tree: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """把测试点树拍平成叶子条目（与覆盖审计的叶子口径一致：没有 children 的节点）。
+
+    内部节点只是分组结构，不参与判重；返回的每条带 path，便于报告里说清撞在哪个分支。
+    """
+    leaves: list[dict[str, Any]] = []
+    if not isinstance(tree, dict):
+        return leaves
+
+    def walk(node: dict[str, Any], path: list[str]) -> None:
+        name = str(node.get("name") or "").strip()
+        if not name:
+            return
+        current = path + [name]
+        children = [child for child in (node.get("children") or []) if isinstance(child, dict)]
+        if not children:
+            leaves.append({
+                "title": name,
+                "name": name,
+                "desc": str(node.get("desc") or node.get("description") or ""),
+                "priority": str(node.get("priority") or ""),
+                "path": "/".join(current),
+            })
+            return
+        for child in children:
+            walk(child, current)
+
+    walk(tree, [])
+    return leaves
+
+
+def dedup_testpoint_tree(
+    conn: sqlite3.Connection,
+    tree: dict[str, Any],
+    *,
+    project_id: int | None,
+    mode: str,
+) -> tuple[dict[str, Any], DedupReport]:
+    """测试点树去重：拍平叶子后判重，**只标记不摘除**。
+
+    树节点没法安全剪枝（剪一个内部节点要连带处理子孙），且流水线采纳物化时
+    同名兄弟本来就复用同一功能点，所以即使请求 increment 也降级为 mark，并在报告里说明。
+    """
+    flat = flatten_testpoint_tree(tree)
+    existing, scope = existing_testpoints(conn, project_id)
+    _, report = dedup_items(
+        "testpoint_generation", flat, existing, mode=MODE_MARK, scope=scope,
+    )
+    if normalize_mode(mode) == MODE_INCREMENT:
+        report.notes.append(
+            "测试点是树形产物，增量模式下也只标记不摘除；同名叶子采纳物化时自动复用同一功能点"
+        )
+    return tree, report
 
 
 # ---------------- 判定主流程 ----------------
@@ -537,19 +685,33 @@ def dedup_items(
 def dedup_output(
     conn: sqlite3.Connection,
     capability: str,
-    items: list[Any],
+    items: list[Any] | dict[str, Any],
     *,
     project_id: int | None,
     module_id: int | None = None,
     requirement_id: int | None = None,
     mode: str = MODE_MARK,
-) -> tuple[list[Any], DedupReport]:
+) -> tuple[Any, DedupReport]:
     """带库内召回的去重入口：先按比较域取基线，再逐条判定。"""
     if capability not in DEDUP_CAPABILITIES:
         report = DedupReport(capability=capability, unit="条目", mode=normalize_mode(mode))
         report.notes.append("该能力未纳入去重口径，本次不比对")
         return items, report
-    types = {str(item.get("caseType") or "") for item in items if isinstance(item, dict)}
+    if capability == "testpoint_generation":
+        tree = items if isinstance(items, dict) else {}
+        return dedup_testpoint_tree(conn, tree, project_id=project_id, mode=mode)
+    if capability == "requirement_import":
+        existing, scope = existing_requirements(conn, project_id)
+        flat_items = items if isinstance(items, list) else []
+        effective_mode = MODE_MARK  # 需求采纳有人工勾选，只标记不摘除
+        kept, report = dedup_items(
+            capability, flat_items, existing, mode=effective_mode, scope=scope,
+        )
+        if normalize_mode(mode) == MODE_INCREMENT:
+            report.notes.append("需求拆分为清单产物，增量模式下也只标记不摘除，由人工勾选决定采纳范围")
+        return kept, report
+    list_items = items if isinstance(items, list) else []
+    types = {str(item.get("caseType") or "") for item in list_items if isinstance(item, dict)}
     existing, scope = existing_cases(
         conn,
         project_id=project_id,
@@ -557,16 +719,16 @@ def dedup_output(
         requirement_id=requirement_id if capability != "regression_generation" else None,
         case_types=sorted(t for t in types if t),
     )
-    return dedup_items(capability, items, existing, mode=mode, scope=scope)
+    return dedup_items(capability, list_items, existing, mode=mode, scope=scope)
 
 
 def baseline_directive(capability: str, items: list[ComparableCase], limit: int = 20) -> str:
     """增量模式给模型的基线说明：列出已有标题，并明确要求只补新场景。"""
     if not items:
         return ""
+    unit = DEDUP_CAPABILITIES.get(capability, "条目")
     titles = "；".join(item.title for item in items[:limit])
     return (
-        f"本次为增量补充模式：以下是已有的{'用例' if capability != 'regression_generation' else '回归点'}"
-        f"基线（共 {min(len(items), limit)} 条列出），只写它们没有覆盖的新场景，"
-        f"标题与步骤都不得与其重复。\n基线：{titles}"
+        f"本次为增量补充模式：以下是已有的{unit}基线（共 {min(len(items), limit)} 条列出），"
+        f"只写它们没有覆盖的新场景，标题与内容都不得与其重复。\n基线：{titles}"
     )

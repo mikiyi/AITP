@@ -4,10 +4,6 @@
       <h2 class="page-title">AI 流水线</h2>
       <div class="toolbar" style="margin: 0">
         <ProjectSwitcher />
-        <el-radio-group v-model="mode" size="default">
-          <el-radio-button value="free">自由编排</el-radio-button>
-          <el-radio-button value="requirement">需求→用例</el-radio-button>
-        </el-radio-group>
         <template v-if="mode === 'free'">
           <el-button :icon="MagicStick" @click="generateFromPreflight">预检生成步骤</el-button>
           <el-button :icon="FolderAdd" :disabled="!steps.length" @click="openSaveEntry">
@@ -30,6 +26,11 @@
         </template>
       </div>
     </div>
+
+    <el-tabs v-model="modeTab" class="ia-page-tabs pipeline-mode-tabs">
+      <el-tab-pane label="需求→用例" name="requirement" />
+      <el-tab-pane label="自由编排" name="free" />
+    </el-tabs>
 
     <template v-if="mode === 'free'">
     <el-alert
@@ -332,11 +333,44 @@
                   </el-option>
                 </el-select>
               </el-form-item>
+              <el-form-item label="目标版本">
+                <el-select
+                  v-model="selectedVersionId"
+                  clearable
+                  filterable
+                  placeholder="默认跟随需求版本，留空＝未分配版本"
+                  style="width: 100%"
+                >
+                  <el-option
+                    v-for="opt in versionOptions"
+                    :key="opt.value"
+                    :label="opt.label"
+                    :value="opt.value"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item v-if="selectedRequirementId" label="需求附件">
+                <el-alert
+                  v-if="attachmentCounts.files + attachmentCounts.images > 0"
+                  type="info"
+                  show-icon
+                  :closable="false"
+                  :title="`该需求含 ${attachmentCounts.files} 个文件附件、${attachmentCounts.images} 个图片附件，发起后将一并纳入解析`"
+                />
+                <span v-else class="muted">该需求暂无附件</span>
+              </el-form-item>
               <el-form-item label="覆盖门禁">
                 <el-radio-group v-model="gateMode">
                   <el-radio-button value="warn">仅告警</el-radio-button>
                   <el-radio-button value="block">不过即失败</el-radio-button>
                 </el-radio-group>
+              </el-form-item>
+              <el-form-item label="去重口径">
+                <el-select v-model="dedupMode" style="width: 100%">
+                  <el-option label="跟随功能点配置（默认）" :value="''" />
+                  <el-option label="仅标记：疑似重复只标注、不摘除" value="mark" />
+                  <el-option label="增量去重：完全重复自动摘除" value="increment" />
+                </el-select>
               </el-form-item>
               <el-form-item label="用例类型">
                 <el-select
@@ -371,7 +405,7 @@
               </el-form-item>
             </el-form>
             <p class="muted req-tip">
-              覆盖审计为本地确定性计算，不烧模型额度；草稿阶段不写正式资产，评审通过并采纳后才一次性物化。
+              覆盖审计与生成去重均为本地确定性计算，不烧模型额度；草稿阶段不写正式资产，评审通过并采纳后才一次性物化。
             </p>
           </div>
 
@@ -414,7 +448,9 @@
               >
                 <div class="req-run__main">
                   <span class="req-run__title">{{ run.requirementTitle || run.title }}</span>
-                  <span class="muted req-run__meta">{{ dateTimeText(run.createdAt) }}</span>
+                  <span class="muted req-run__meta">
+                    {{ dateTimeText(run.createdAt) }}<template v-if="run.versionCode"> ｜ {{ run.versionCode }}</template>
+                  </span>
                 </div>
                 <el-tag size="small" :type="runStatusMeta(run.status).type">
                   {{ runStatusMeta(run.status).text }}
@@ -441,7 +477,9 @@
                   </el-tag>
                 </h3>
                 <p class="muted req-detail__sub">
-                  需求：{{ selectedRun.requirementTitle || '-' }} ｜ 创建：{{ dateTimeText(selectedRun.createdAt) }}
+                  需求：{{ selectedRun.requirementTitle || '-' }}
+                  ｜ 版本：{{ selectedRun.versionCode || '未分配' }}
+                  ｜ 创建：{{ dateTimeText(selectedRun.createdAt) }}
                 </p>
               </div>
               <div class="req-detail__actions">
@@ -481,7 +519,7 @@
                     :loading="actionLoading"
                     @click="adoptCurrent"
                   >
-                    采纳为正式资产
+                    采纳为正式资产（{{ draftSelection.length }}/{{ caseDrafts.length }} 条）
                   </el-button>
                 </template>
               </div>
@@ -502,6 +540,16 @@
               :closable="false"
               class="req-block"
               :title="`评审驳回：${selectedRun.review?.comment || '未填写意见'}`"
+            />
+            <el-alert
+              v-if="attachmentEvidence"
+              type="success"
+              plain
+              show-icon
+              :closable="false"
+              class="req-block"
+              :title="`需求附件已一并纳入解析：文件 ${attachmentEvidence.files.length} 个、图片 ${attachmentEvidence.images.length} 个`"
+              :description="attachmentEvidence.notes.join('；')"
             />
 
             <div class="req-steps">
@@ -583,6 +631,88 @@
               </el-table>
             </div>
 
+            <div v-if="dedupReport" class="req-block">
+              <div class="req-block__head">
+                <span class="req-block__title">生成去重</span>
+                <el-tag size="small" type="info" effect="plain">本地确定性计算 · 不烧模型额度</el-tag>
+              </div>
+              <div class="req-dedup-grid">
+                <div v-for="card in dedupCards" :key="card.key" class="req-dedup-card">
+                  <div class="req-dedup-card__head">
+                    <span>{{ card.title }}</span>
+                    <el-tag size="small" effect="plain">
+                      {{ card.conclusion.modeLabel || card.conclusion.mode }}
+                    </el-tag>
+                    <el-tag
+                      v-if="card.conclusion.error"
+                      size="small"
+                      type="danger"
+                      effect="plain"
+                    >
+                      判定失败
+                    </el-tag>
+                    <el-tag
+                      v-else-if="Number(card.conclusion.hitCount ?? 0) > 0"
+                      size="small"
+                      type="warning"
+                      effect="plain"
+                    >
+                      命中 {{ card.conclusion.hitCount }} 条
+                    </el-tag>
+                    <el-tag v-else size="small" type="success" effect="plain">未发现重复</el-tag>
+                  </div>
+                  <el-alert
+                    v-if="card.conclusion.error"
+                    type="error"
+                    show-icon
+                    :closable="false"
+                    :title="card.conclusion.error"
+                    class="req-dedup-card__alert"
+                  />
+                  <div class="req-dedup-card__metrics">
+                    <span class="muted">比对 <strong>{{ card.conclusion.compared ?? 0 }}</strong> 条</span>
+                    <span class="muted">基线 <strong>{{ card.conclusion.existingTotal ?? 0 }}</strong> 条</span>
+                    <span class="muted">疑似 <strong>{{ card.conclusion.suspectCount ?? 0 }}</strong></span>
+                    <span class="muted">摘除 <strong>{{ card.conclusion.droppedCount ?? 0 }}</strong></span>
+                  </div>
+                  <ul v-if="card.conclusion.notes?.length" class="req-dedup-card__notes">
+                    <li v-for="(note, i) in card.conclusion.notes" :key="`n-${i}`">{{ note }}</li>
+                  </ul>
+                  <el-table
+                    v-if="card.conclusion.items?.length"
+                    :data="card.conclusion.items"
+                    border
+                    size="small"
+                    max-height="220"
+                  >
+                    <el-table-column prop="title" label="产出标题" min-width="160" show-overflow-tooltip />
+                    <el-table-column label="撞上" min-width="140" show-overflow-tooltip>
+                      <template #default="scope">
+                        {{ scope.row.matchedTitle || scope.row.matchedRef || '-' }}
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="相似度" width="84" align="center">
+                      <template #default="scope">{{ similarityPercent(scope.row.similarity) }}</template>
+                    </el-table-column>
+                    <el-table-column label="来源" width="76" align="center">
+                      <template #default="scope">{{ dedupSourceText(scope.row.source) }}</template>
+                    </el-table-column>
+                    <el-table-column label="状态" width="88" align="center">
+                      <template #default="scope">
+                        <el-tag
+                          size="small"
+                          :type="scope.row.dropped ? 'danger' : 'warning'"
+                          effect="plain"
+                        >
+                          {{ scope.row.dropped ? '已摘除' : '疑似重复' }}
+                        </el-tag>
+                      </template>
+                    </el-table-column>
+                  </el-table>
+                </div>
+              </div>
+            </div>
+
             <div v-if="selectedRun.status === 'adopted'" class="req-block">
               <div class="req-block__head">
                 <span class="req-block__title">采纳结论</span>
@@ -618,9 +748,47 @@
                 </el-tree>
                 <span v-else class="muted">暂无测试点产物</span>
               </el-collapse-item>
-              <el-collapse-item :title="`用例草稿（${caseDrafts.length} 条，采纳前不写正式用例）`" name="case_drafts">
-                <el-table v-if="caseDrafts.length" :data="caseDrafts" border size="small" max-height="360">
-                  <el-table-column prop="title" label="用例标题" min-width="180" show-overflow-tooltip />
+              <el-collapse-item
+                :title="`用例草稿（${caseDrafts.length} 条，采纳前不写正式用例）`"
+                name="case_drafts"
+              >
+                <div v-if="canAdoptDrafts && draftSuspectRows.length" class="req-draft-dedup">
+                  <span class="req-draft-dedup__text">
+                    疑似重复 {{ draftSuspectRows.length }} 条已默认不勾选，确认不是重复可一键恢复；
+                    当前勾选 {{ draftSelection.length }} 条。
+                  </span>
+                  <el-button
+                    size="small"
+                    :type="draftSuspectsRestored ? 'default' : 'warning'"
+                    @click="toggleDraftSuspects"
+                  >
+                    {{ draftSuspectsRestored ? '取消勾选疑似重复' : `一键恢复 ${draftSuspectRows.length} 条` }}
+                  </el-button>
+                </div>
+                <el-table
+                  v-if="caseDraftRows.length"
+                  ref="draftTable"
+                  :data="caseDraftRows"
+                  border
+                  size="small"
+                  max-height="360"
+                  @selection-change="onDraftSelectionChange"
+                >
+                  <el-table-column v-if="canAdoptDrafts" type="selection" width="42" />
+                  <el-table-column label="用例标题" min-width="180" show-overflow-tooltip>
+                    <template #default="scope">
+                      <span class="req-draft-title">
+                        <span>{{ scope.row.title }}</span>
+                        <el-tooltip
+                          v-if="scope.row.dupSuspect"
+                          :content="dedupHitTip(scope.row.dupSuspect)"
+                          placement="top"
+                        >
+                          <el-tag size="small" type="warning" effect="plain">疑似重复</el-tag>
+                        </el-tooltip>
+                      </span>
+                    </template>
+                  </el-table-column>
                   <el-table-column label="类型" width="96">
                     <template #default="scope">{{ caseTypeText(scope.row.caseType) }}</template>
                   </el-table-column>
@@ -717,7 +885,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -738,15 +906,20 @@ import {
 } from '@element-plus/icons-vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
-import { labApi, requirementApi, workbenchApi } from '@/api'
+import { attachmentApi, labApi, requirementApi, workbenchApi } from '@/api'
+import { useProjectVersionOptions } from '@/composables/useProjectOptions'
 import { caseTypeText, dateTimeText, percentText } from '@/utils/format'
 import { textareaHint } from '@/utils/inputHints'
 import { buildPreflightVariables, CAPABILITY_FORMS, variableLabel } from './capabilityForms'
 import { useAiGuardStore } from '@/stores/aiGuard'
 import type {
+  BusinessAttachment,
+  LabDedupConclusion,
+  LabDedupHit,
   PipelineArtifact,
   PipelineCaseDraft,
   PipelineCoverageAudit,
+  PipelineDedupReport,
   PipelineResult,
   PipelineRun,
   PreflightResult,
@@ -773,7 +946,23 @@ const aiGuard = useAiGuardStore()
 const appStore = useAppStore()
 const { variablesOf, loadMany } = usePromptTemplates()
 
-const mode = ref<'free' | 'requirement'>('free')
+function initialMode(): 'free' | 'requirement' {
+  const requested = String(route.query.mode ?? '')
+  if (requested === 'free' || requested === 'requirement') return requested
+  const hasTask =
+    route.query.auto === '1' ||
+    String(route.query.text ?? '').trim() !== '' ||
+    String(route.query.capabilities ?? '').trim() !== ''
+  return hasTask ? 'free' : 'requirement'
+}
+
+const mode = ref<'free' | 'requirement'>(initialMode())
+const modeTab = computed({
+  get: () => mode.value,
+  set: (value: string | number) => {
+    if (value === 'free' || value === 'requirement') mode.value = value
+  },
+})
 
 const steps = ref<StepForm[]>([])
 const result = ref<PipelineResult | null>(null)
@@ -818,7 +1007,12 @@ const runStatusOptions = [
 const requirementOptions = ref<Requirement[]>([])
 const requirementsLoading = ref(false)
 const selectedRequirementId = ref<number | null>(null)
+const { versionOptions, loadVersionOptions } = useProjectVersionOptions()
+const selectedVersionId = ref<number | null>(null)
+const requirementAttachments = ref<BusinessAttachment[]>([])
 const gateMode = ref<'warn' | 'block'>('warn')
+// 空串＝跟随功能点配置；mark/increment 显式覆盖本次运行的去重口径
+const dedupMode = ref<'' | 'mark' | 'increment'>('')
 const caseTypes = ref<string[]>(['functional', 'exception', 'boundary', 'interface', 'security', 'ui'])
 const caseCount = ref(10)
 const starting = ref(false)
@@ -902,9 +1096,48 @@ async function loadRuns(): Promise<void> {
   }
 }
 
+const reqDataProjectId = ref<number | null>(null)
+
 async function ensureRequirementData(): Promise<void> {
-  await Promise.all([loadRequirements(), loadRuns()])
+  await Promise.all([loadRequirements(), loadRuns(), loadVersionOptions()])
+  reqDataProjectId.value = appStore.currentProjectId
 }
+
+const attachmentCounts = computed(() => ({
+  files: requirementAttachments.value.filter((item) => item.kind === 'file').length,
+  images: requirementAttachments.value.filter((item) => item.kind === 'image').length,
+}))
+
+interface AttachmentSummary {
+  files: Array<{ fileName: string; chars?: number }>
+  images: Array<{ fileName: string }>
+  notes: string[]
+}
+
+const attachmentEvidence = computed<AttachmentSummary | null>(() => {
+  const raw = selectedRun.value?.input?.attachments
+  if (!raw || typeof raw !== 'object') return null
+  const summary = raw as Partial<AttachmentSummary>
+  if (!Array.isArray(summary.files) && !Array.isArray(summary.images)) return null
+  return {
+    files: Array.isArray(summary.files) ? summary.files : [],
+    images: Array.isArray(summary.images) ? summary.images : [],
+    notes: Array.isArray(summary.notes) ? summary.notes : [],
+  }
+})
+
+watch(selectedRequirementId, async (id) => {
+  const matched = requirementOptions.value.find((item) => item.id === id)
+  selectedVersionId.value = matched?.versionId ?? null
+  requirementAttachments.value = []
+  if (!id) return
+  try {
+    const result = await attachmentApi.list('requirement', id)
+    requirementAttachments.value = result.list
+  } catch {
+    requirementAttachments.value = []
+  }
+})
 
 async function selectRun(run: PipelineRun): Promise<void> {
   const pid = appStore.currentProjectId
@@ -945,6 +1178,8 @@ async function startRequirementPipeline(): Promise<void> {
       gateMode: gateMode.value,
       caseTypes: [...caseTypes.value],
       count: caseCount.value,
+      versionId: selectedVersionId.value,
+      dedupMode: dedupMode.value || null,
     })
     if (run.status === 'awaiting_review') {
       ElMessage.success('流水线执行完成，等待人工审核')
@@ -999,9 +1234,19 @@ async function reviewCurrent(decision: 'approved' | 'rejected'): Promise<void> {
 async function adoptCurrent(): Promise<void> {
   const run = selectedRun.value
   if (!run) return
+  // 勾选表只在可采纳状态渲染；有草稿却一条没勾时拦住，后端同样会拒绝空采纳
+  const useSelection = canAdoptDrafts.value && caseDraftRows.value.length > 0
+  const selectedIndexes = Array.from(
+    new Set(draftSelection.value.map((row) => row.draftIndex)),
+  ).sort((a, b) => a - b)
+  if (useSelection && !selectedIndexes.length) {
+    ElMessage.warning('至少勾选一条用例草稿再采纳')
+    return
+  }
+  const plannedCount = useSelection ? selectedIndexes.length : caseDrafts.value.length
   try {
     await ElMessageBox.confirm(
-      `采纳后测试点物化进功能点树、用例草稿转正式用例（草稿不会提前写入）。预计生成用例 ${caseDrafts.value.length} 条，是否继续？`,
+      `采纳后测试点物化进功能点树、用例草稿转正式用例（草稿不会提前写入）。本次采纳用例 ${plannedCount} 条，是否继续？`,
       '采纳流水线产物',
       { type: 'warning', confirmButtonText: '采纳', cancelButtonText: '取消' },
     )
@@ -1010,7 +1255,10 @@ async function adoptCurrent(): Promise<void> {
   }
   actionLoading.value = true
   try {
-    const updated = await labApi.adoptPipelineRun(run.id)
+    const updated = await labApi.adoptPipelineRun(
+      run.id,
+      useSelection ? { caseIndexes: selectedIndexes } : {},
+    )
     selectedRun.value = updated
     await loadRuns()
     ElMessage.success(
@@ -1089,23 +1337,159 @@ const caseDrafts = computed<PipelineCaseDraft[]>(() => {
   return Array.isArray(payload) ? (payload as PipelineCaseDraft[]) : []
 })
 
+// ---------------- 生成去重结论 + 草稿逐条勾选 ----------------
+
+/** 用例草稿表格行：保留下标（采纳时回传 caseIndexes）并贴本次判重命中。 */
+interface CaseDraftRow extends PipelineCaseDraft {
+  draftIndex: number
+  dupSuspect?: LabDedupHit
+}
+
+const dedupReport = computed<PipelineDedupReport | null>(() => {
+  const payload = artifactPayload('dedup_report')
+  if (!payload || typeof payload !== 'object') return null
+  const candidate = payload as Partial<PipelineDedupReport>
+  if (!candidate.cases || !candidate.testpoints) return null
+  return candidate as PipelineDedupReport
+})
+
+const dedupCards = computed<Array<{ key: string; title: string; conclusion: LabDedupConclusion }>>(() => {
+  const report = dedupReport.value
+  if (!report) return []
+  return [
+    { key: 'cases', title: '用例草稿去重', conclusion: report.cases },
+    { key: 'testpoints', title: '测试点去重', conclusion: report.testpoints },
+  ]
+})
+
+/** 只有待审核且评审通过的运行才能勾选采纳；其余状态表格只读。 */
+const canAdoptDrafts = computed(
+  () =>
+    selectedRun.value?.status === 'awaiting_review' &&
+    selectedRun.value?.reviewStatus === 'approved',
+)
+
+/**
+ * 命中按标题贴行（不用 hit.index）：增量模式摘除后下标会错位，
+ * 标题是去重比对主键，同标题副本一起标——宁可多标，不漏标。
+ */
+const caseDraftRows = computed<CaseDraftRow[]>(() => {
+  const hits = (dedupReport.value?.cases.items ?? []).filter((hit) => hit.dropped !== true)
+  const byTitle = new Map<string, LabDedupHit>()
+  for (const hit of hits) {
+    const key = String(hit.title ?? '').trim()
+    if (key && !byTitle.has(key)) byTitle.set(key, hit)
+  }
+  return caseDrafts.value.map((draft, index) => {
+    const hit = byTitle.get(String(draft.title ?? '').trim())
+    return hit ? { ...draft, draftIndex: index, dupSuspect: hit } : { ...draft, draftIndex: index }
+  })
+})
+
+const draftSuspectRows = computed(() => caseDraftRows.value.filter((row) => row.dupSuspect))
+
+const draftTable = ref<{
+  clearSelection: () => void
+  toggleRowSelection: (row: CaseDraftRow, selected: boolean) => void
+} | null>(null)
+const draftSelection = ref<CaseDraftRow[]>([])
+const selectedDraftIndexes = computed(
+  () => new Set(draftSelection.value.map((row) => row.draftIndex)),
+)
+
+// 按草稿下标比较而非对象引用：caseDraftRows 每次重算都会产生新对象，
+// 用 includes 判「是否已勾回」会永远判不到，开关标签就翻不过来。
+const draftSuspectsRestored = computed(
+  () =>
+    draftSuspectRows.value.length > 0 &&
+    draftSuspectRows.value.every((row) => selectedDraftIndexes.value.has(row.draftIndex)),
+)
+
+function onDraftSelectionChange(rows: CaseDraftRow[]): void {
+  draftSelection.value = rows
+}
+
+/** 疑似重复默认不勾选：勾的是非命中行。 */
+function applyDraftSelection(): void {
+  const table = draftTable.value
+  if (!table) return
+  table.clearSelection()
+  for (const row of caseDraftRows.value) {
+    table.toggleRowSelection(row, !row.dupSuspect)
+  }
+}
+
+/** 表格与勾选列都在条件渲染里，实例要等渲染完；重试几轮比赌一次 nextTick 稳。 */
+async function applyDraftSelectionWhenMounted(): Promise<void> {
+  for (let tick = 0; tick < 5; tick += 1) {
+    await nextTick()
+    if (draftTable.value) {
+      applyDraftSelection()
+      return
+    }
+  }
+}
+
+/** 同一个开关负责恢复与反向取消，只动命中行。 */
+function toggleDraftSuspects(): void {
+  const table = draftTable.value
+  if (!table) return
+  const pick = !draftSuspectsRestored.value
+  for (const row of draftSuspectRows.value) {
+    table.toggleRowSelection(row, pick)
+  }
+  ElMessage.success(
+    pick
+      ? `已恢复勾选 ${draftSuspectRows.value.length} 条疑似重复`
+      : '已取消勾选疑似重复',
+  )
+}
+
+function dedupSourceText(source?: string): string {
+  if (source === 'batch') return '本批次'
+  if (source === 'existing') return '库内'
+  return source || '-'
+}
+
+function similarityPercent(similarity?: number): string {
+  return `${Math.round(Number(similarity ?? 0) * 100)}%`
+}
+
+function dedupHitTip(hit: LabDedupHit): string {
+  const target = hit.matchedTitle || hit.matchedRef || '未知条目'
+  return `${hit.reason || '标题或内容高度相似'}｜相似度 ${similarityPercent(hit.similarity)}｜撞于${dedupSourceText(hit.source)}「${target}」`
+}
+
+// 切换运行 / 草稿变化 / 评审通过后变为可采纳时，重新按「疑似默认不勾」初始化勾选集
+watch(
+  [selectedRunId, caseDraftRows, canAdoptDrafts],
+  () => {
+    if (!canAdoptDrafts.value) return
+    void applyDraftSelectionWhenMounted()
+  },
+  { immediate: true },
+)
+
 watch(
   mode,
   (value) => {
-    if (value === 'requirement' && !runs.value.length && !runsLoading.value) {
-      void ensureRequirementData()
-    }
+    if (value !== 'requirement' || runsLoading.value) return
+    // 在自由编排里切过项目时，需求侧数据仍是旧项目的，切回时按项目重新拉取
+    const stale = reqDataProjectId.value !== appStore.currentProjectId || !runs.value.length
+    if (stale) void ensureRequirementData()
   },
 )
 
 watch(
   () => appStore.currentProjectId,
   () => {
-    if (mode.value !== 'requirement') return
+    if (mode.value !== 'requirement') {
+      reqDataProjectId.value = null
+      return
+    }
     selectedRun.value = null
     selectedRunId.value = null
-    void loadRequirements()
-    void loadRuns()
+    void ensureRequirementData()
   },
 )
 
@@ -1673,6 +2057,7 @@ onMounted(async () => {
     })
   })
   await loadEntries()
+  if (mode.value === 'requirement') await ensureRequirementData()
   preflightText.value = String(route.query.text ?? '')
   if (route.query.auto === '1' && preflightText.value.trim()) {
     await confirmPreflight()
@@ -2119,5 +2504,80 @@ onMounted(async () => {
 
 .req-tree-node__tag {
   transform: scale(0.9);
+}
+
+.req-dedup-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+@media (min-width: 1180px) {
+  .req-dedup-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.req-dedup-card {
+  border: 1px solid var(--aitp-border);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--aitp-subtle);
+}
+
+.req-dedup-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.req-dedup-card__alert {
+  margin-bottom: 8px;
+}
+
+.req-dedup-card__metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.req-dedup-card__metrics strong {
+  font-size: 14px;
+}
+
+.req-dedup-card__notes {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--el-color-warning);
+}
+
+.req-draft-dedup {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--aitp-border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--el-color-warning) 6%, var(--aitp-panel));
+}
+
+.req-draft-dedup__text {
+  flex: 1;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.req-draft-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 </style>

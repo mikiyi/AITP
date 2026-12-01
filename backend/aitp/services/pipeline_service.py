@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from collections.abc import Callable
@@ -29,12 +30,14 @@ from ..ai.capability_codes import (
 from ..common.enums import CASE_PRIORITY, CASE_TYPE
 from ..common.time_utils import utcnow_iso
 from ..errors import AppError, ErrorCode
+from ..logging_setup import log_event
 from ..repositories.ai_session_repo import AISessionRepository, AITaskRepository
 from ..repositories.base import dumps
 from ..repositories.module_repo import ModuleRepository, module_role_names
 from ..repositories.pipeline_repo import (
     ARTIFACT_CASE_DRAFTS,
     ARTIFACT_COVERAGE_AUDIT,
+    ARTIFACT_DEDUP_REPORT,
     ARTIFACT_REQUIREMENT_REVIEW,
     ARTIFACT_REVIEW_RESULT,
     ARTIFACT_TESTPOINTS,
@@ -52,7 +55,16 @@ from ..repositories.project_repo import ProjectRepository
 from ..repositories.requirement_repo import RequirementRepository
 from ..repositories.sys_config_repo import SysConfigRepository
 from ..repositories.test_case_repo import TestCaseRepository
-from . import composite_service, lab_service, nav_badge_service
+from . import (
+    ai_input_service,
+    attachment_service,
+    business_attachment_service,
+    composite_service,
+    dedup_service,
+    lab_service,
+    nav_badge_service,
+    prompt_guard_service,
+)
 from .pipeline_coverage import (
     LEAF_MATCH_THRESHOLD,
     audit_coverage,
@@ -60,10 +72,15 @@ from .pipeline_coverage import (
     tokenize,
 )
 
+logger = logging.getLogger(__name__)
+
 TEMPLATE_CODE = "requirement_to_cases"
 CONFIG_GATE_MODE_KEY = "ai.pipeline.coverage_gate_mode"
 GATE_WARN = "warn"
 GATE_BLOCK = "block"
+
+#: 版本参数哨兵：未显式传 versionId 时跟随需求自身版本
+FOLLOW_REQUIREMENT_VERSION = object()
 
 _DEFAULT_CASE_TYPES = ("functional", "exception", "boundary", "interface", "security", "ui")
 _DEFAULT_CASE_COUNT = 10
@@ -83,6 +100,98 @@ def _requirement_text(req: dict[str, Any]) -> str:
     if req.get("priority"):
         parts.append(f"优先级：{req['priority']}")
     return "\n".join(part for part in parts if part.strip())
+
+
+def _requirement_attachment_input(
+    conn: sqlite3.Connection,
+    requirement_id: int,
+    *,
+    profile_id: int | None,
+) -> tuple[str, dict[str, Any]]:
+    """把需求的持久附件收敛成可拼进提示词的文本与留档摘要。
+
+    文档复用 ``attachment_service`` 抽文本，图片复用 ``ai_input_service`` 的
+    转写链路（视觉不可用 / 转写失败只留说明，不阻塞流水线）；两类内容都过同一套
+    提示词注入守卫，与 AI 入口的口径保持一致。
+    """
+    rows = conn.execute(
+        "SELECT * FROM biz_attachment"
+        " WHERE owner_type = 'requirement' AND owner_id = ? AND is_deleted = 0"
+        " ORDER BY id LIMIT ?",
+        (int(requirement_id), ai_input_service.MAX_ATTACHMENTS),
+    ).fetchall()
+    summary: dict[str, Any] = {"files": [], "images": [], "notes": []}
+    if not rows:
+        return "", summary
+
+    blocks: list[str] = []
+    image_urls: list[str] = []
+    image_names: list[str] = []
+    for row in rows:
+        item = dict(row)
+        name = str(item.get("original_name") or item.get("file_name") or "附件")
+        try:
+            raw = business_attachment_service.file_path(conn, item).read_bytes()
+        except OSError:
+            summary["notes"].append(f"《{name}》文件已丢失，已跳过")
+            continue
+        kind = str(item.get("kind") or "")
+        if kind == "image" or attachment_service.is_image(name):
+            if len(image_urls) >= ai_input_service.MAX_IMAGES:
+                summary["notes"].append(
+                    f"图片最多 {ai_input_service.MAX_IMAGES} 张，《{name}》已忽略"
+                )
+                continue
+            media_type = str(item.get("mime") or "").lower()
+            if media_type not in attachment_service.VISION_IMAGE_TYPES:
+                summary["notes"].append(
+                    f"《{name}》的 {media_type or '未知格式'} 暂不支持多模态输入，已跳过图片"
+                )
+                continue
+            image_urls.append(attachment_service.to_data_url(media_type, raw))
+            image_names.append(name)
+            summary["images"].append({"fileName": name})
+            continue
+        if not attachment_service.is_document(name):
+            summary["notes"].append(f"《{name}》不是可解析的文档格式，已跳过")
+            continue
+        extracted = attachment_service.extract_document(name, raw)
+        if extracted.note:
+            summary["notes"].append(f"《{name}》{extracted.note}")
+        text = extracted.text.strip()
+        if not text:
+            summary["notes"].append(f"《{name}》没有抽取到文本，已跳过")
+            continue
+        guarded = prompt_guard_service.sanitize(text, source=name)
+        note = guarded.note(name)
+        if note:
+            summary["notes"].append(note)
+        body = guarded.text[: ai_input_service.MAX_DOC_CHARS]
+        blocks.append(
+            f"{ai_input_service.DOC_PREFIX}{name}】\n（{ai_input_service.ATTACHMENT_GUARD}）\n{body}"
+        )
+        summary["files"].append({"fileName": name, "chars": len(body)})
+
+    if image_urls:
+        try:
+            transcribed, image_note = ai_input_service.describe_images(
+                conn, image_urls, profile_id=profile_id
+            )
+        except Exception as exc:  # noqa: BLE001 - 图片预处理是附加项，失败不得阻断主流水线
+            transcribed, image_note = "", f"图片转写失败，已跳过：{exc.__class__.__name__}"
+        if image_note:
+            summary["notes"].append(image_note)
+        transcribed = transcribed.strip()
+        if transcribed:
+            guarded = prompt_guard_service.sanitize(transcribed, source="图片转写")
+            note = guarded.note("图片转写")
+            if note:
+                summary["notes"].append(note)
+            blocks.append(
+                f"【图片附件：{'、'.join(image_names)}】\n"
+                f"（{ai_input_service.IMAGE_GUARD_NOTE}）\n{guarded.text}"
+            )
+    return "\n\n".join(blocks), summary
 
 
 def build_template_steps(
@@ -225,6 +334,8 @@ def start_requirement_pipeline(
     session_id: int | None = None,
     case_types: list[str] | None = None,
     count: int | None = None,
+    version_id: Any = FOLLOW_REQUIREMENT_VERSION,
+    dedup_mode: str | None = None,
 ) -> dict[str, Any]:
     project = ProjectRepository(conn).get(project_id)
     if project is None:
@@ -238,7 +349,19 @@ def start_requirement_pipeline(
     project_name = str(project.get("name") or "")
     types = tuple(t for t in (case_types or _DEFAULT_CASE_TYPES) if t in CASE_TYPE) or _DEFAULT_CASE_TYPES
     case_count = max(1, min(int(count or _DEFAULT_CASE_COUNT), 50))
+    if version_id is FOLLOW_REQUIREMENT_VERSION:
+        target_version_id = req.get("version_id")
+    else:
+        target_version_id = version_id
+    resolved_dedup_mode = dedup_service.resolve_mode(
+        conn, CAP_CASE_GENERATION, requested=dedup_mode,
+    )
     requirement_text = _requirement_text(dict(req))
+    attachment_text, attachment_summary = _requirement_attachment_input(
+        conn, requirement_id, profile_id=profile_id
+    )
+    if attachment_text:
+        requirement_text = f"{requirement_text}\n\n{attachment_text}"
 
     raw_steps = build_template_steps(requirement_text, project_name, types, case_count)
     steps = composite_service.normalize_steps(raw_steps)
@@ -248,7 +371,7 @@ def start_requirement_pipeline(
     run_id = run_repo.create_run(
         project_id=project_id,
         requirement_id=requirement_id,
-        version_id=req.get("version_id"),
+        version_id=target_version_id,
         session_id=session_id,
         title=f"需求→用例：{req.get('title') or ''}"[:200],
         requirement_title=str(req.get("title") or ""),
@@ -257,11 +380,29 @@ def start_requirement_pipeline(
             "caseTypes": list(types),
             "count": case_count,
             "gateMode": _gate_mode(conn, gate_mode),
+            "versionId": target_version_id,
+            "dedupMode": resolved_dedup_mode,
+            "attachments": attachment_summary,
         },
         steps=[{"order": s["order"], "capability": s["capability"], "stepName": s["name"]}
                for s in steps],
     )
     conn.commit()
+
+    file_count = len(attachment_summary["files"])
+    image_count = len(attachment_summary["images"])
+    if file_count or image_count:
+        log_event(
+            logger,
+            "pipeline_attachments_included",
+            runId=run_id,
+            requirementId=requirement_id,
+            fileCount=file_count,
+            imageCount=image_count,
+            fileNames="；".join(str(item.get("fileName") or "") for item in attachment_summary["files"]),
+            imageNames="；".join(str(item.get("fileName") or "") for item in attachment_summary["images"]),
+            skipped=len(attachment_summary["notes"]),
+        )
 
     session_repo = AISessionRepository(conn)
     if session_id is None or session_repo.get(session_id) is None:
@@ -303,11 +444,51 @@ def start_requirement_pipeline(
         [item for item in cases_raw if isinstance(item, dict)]
         if isinstance(cases_raw, list) else []
     )
+
+    # 生成去重（纯本地确定性计算，不烧额度）：用例草稿逐条判重，测试点树拍平叶子判重。
+    # 读库失败只留痕、不判死流水线——草稿按原样进入人工审核。
+    try:
+        kept_cases, case_dedup = dedup_service.dedup_output(
+            conn, CAP_CASE_GENERATION, cases,
+            project_id=project_id, module_id=req.get("module_id"),
+            requirement_id=requirement_id, mode=resolved_dedup_mode,
+        )
+        if len(kept_cases) != len(cases):
+            cases = [item for item in kept_cases if isinstance(item, dict)]
+            artifacts[ARTIFACT_CASE_DRAFTS] = cases
+            artifact_repo.upsert(run_id, ARTIFACT_CASE_DRAFTS, cases,
+                                 step_order=len(steps), step_name="用例生成")
+        _, testpoint_dedup = dedup_service.dedup_output(
+            conn, CAP_TESTPOINT_GENERATION, tree,
+            project_id=project_id, mode=resolved_dedup_mode,
+        )
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.warning("流水线生成去重失败（runId=%s）: %s", run_id, exc)
+        case_dedup = dedup_service.DedupReport(
+            capability=CAP_CASE_GENERATION, unit="用例", mode=resolved_dedup_mode)
+        case_dedup.notes.append(f"去重比对失败（{exc.__class__.__name__}），草稿按原样进入审核")
+        testpoint_dedup = dedup_service.DedupReport(
+            capability=CAP_TESTPOINT_GENERATION, unit="测试点", mode=resolved_dedup_mode)
+        testpoint_dedup.notes.append("测试点去重未能执行，按原样进入审核")
+    dedup_payload = {
+        "cases": case_dedup.as_dict(),
+        "testpoints": testpoint_dedup.as_dict(),
+    }
+    artifact_repo.upsert(run_id, ARTIFACT_DEDUP_REPORT, dedup_payload,
+                         step_order=len(steps) + 1, step_name="生成去重")
+    conn.commit()
+    log_event(
+        logger, "pipeline_dedup_applied", runId=run_id, requirementId=requirement_id,
+        caseMode=case_dedup.mode, caseCompared=case_dedup.compared,
+        caseSuspect=len(case_dedup.suspected), caseDropped=case_dedup.dropped_count,
+        testpointCompared=testpoint_dedup.compared, testpointHits=len(testpoint_dedup.hits),
+    )
+
     audit = audit_coverage(tree, cases)
     audit["mode"] = mode
     run_repo.save_gate(run_id, audit)
     artifact_repo.upsert(run_id, ARTIFACT_COVERAGE_AUDIT, audit,
-                         step_order=len(steps) + 1, step_name="覆盖门禁")
+                         step_order=len(steps) + 2, step_name="覆盖门禁")
     conn.commit()
 
     if mode == GATE_BLOCK and not audit["passed"]:
@@ -499,7 +680,11 @@ def _coerce_steps(raw_steps: Any) -> list[dict[str, str]]:
     return steps
 
 
-def adopt_run(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
+def adopt_run(
+    conn: sqlite3.Connection,
+    run_id: int,
+    selected_indexes: list[int] | None = None,
+) -> dict[str, Any]:
     run_repo = PipelineRunRepository(conn)
     artifact_repo = PipelineArtifactRepository(conn)
     run = run_repo.get_detail(run_id)
@@ -525,6 +710,14 @@ def adopt_run(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
         tree = {}
     if not isinstance(cases, list):
         cases = []
+    if selected_indexes is not None:
+        # 前端逐条勾选后提交下标集（对齐去重后的草稿数组）；显式传了就只物化勾选的
+        normalized = [int(index) for index in selected_indexes]
+        if any(not 0 <= index < len(cases) for index in normalized):
+            raise AppError(ErrorCode.PARAM_ERROR, "勾选的用例下标越界，请刷新后重试")
+        if not normalized:
+            raise AppError(ErrorCode.PARAM_ERROR, "至少勾选一条用例草稿再采纳")
+        cases = [cases[index] for index in dict.fromkeys(normalized)]
 
     requirement = RequirementRepository(conn).get(requirement_id) if requirement_id else None
     base_parent_id = requirement.get("module_id") if requirement else None

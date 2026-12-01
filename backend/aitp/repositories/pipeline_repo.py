@@ -20,6 +20,7 @@ REVIEW_REJECTED = "rejected"
 ARTIFACT_REQUIREMENT_REVIEW = "requirement_review"
 ARTIFACT_TESTPOINTS = "testpoints"
 ARTIFACT_CASE_DRAFTS = "case_drafts"
+ARTIFACT_DEDUP_REPORT = "dedup_report"
 ARTIFACT_COVERAGE_AUDIT = "coverage_audit"
 ARTIFACT_REVIEW_RESULT = "review_result"
 

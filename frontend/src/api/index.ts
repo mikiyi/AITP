@@ -1009,6 +1009,9 @@ export const labApi = {
     count?: number
     profileId?: number | null
     sessionId?: number | null
+    versionId?: number | null
+    /** 去重口径：null/缺省跟随功能点配置，mark=仅标记，increment=摘除完全重复。 */
+    dedupMode?: 'mark' | 'increment' | null
   }) => postLong<PipelineRun>('/lab/pipeline/runs', body),
   /** 按项目列流水线运行。 */
   pipelineRuns: (projectId: number, query: { status?: string; pageNum?: number; pageSize?: number } = {}) =>
@@ -1019,8 +1022,9 @@ export const labApi = {
   /** 人工评审：approved 才能采纳。 */
   reviewPipelineRun: (id: number, body: { decision: 'approved' | 'rejected'; comment?: string }) =>
     post<PipelineRun>(`/lab/pipeline/runs/${id}/review`, body),
-  /** 评审通过后采纳：测试点物化进模块树、草稿转正式用例。 */
-  adoptPipelineRun: (id: number) => post<PipelineRun>(`/lab/pipeline/runs/${id}/adopt`, {}),
+  /** 评审通过后采纳：测试点物化进模块树、草稿转正式用例；给 caseIndexes 只采纳勾选草稿。 */
+  adoptPipelineRun: (id: number, body: { caseIndexes?: number[] } = {}) =>
+    post<PipelineRun>(`/lab/pipeline/runs/${id}/adopt`, body),
   /** 取消运行中的流水线。 */
   cancelPipelineRun: (id: number) => post<PipelineRun>(`/lab/pipeline/runs/${id}/cancel`, {}),
   prompt: (code: string) => get<PromptTemplate>(`/lab/prompts/${encodeURIComponent(code)}`),

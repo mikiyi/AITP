@@ -75,6 +75,21 @@ TEMPLATE_CAPABILITIES = (
     CAP_CASE_GENERATION, CAP_XMIND_TO_CASE, CAP_API_TEST_DESIGN,
     CAP_REPORT_GENERATION, CAP_TESTPOINT_GENERATION,
 )
+#: 接入生成去重的能力：产出是可逐条/逐叶子比对的条目（树形能力只标记不摘除）
+DEDUP_CAPABILITY_CODES: tuple[str, ...] = (
+    CAP_CASE_GENERATION,
+    CAP_XMIND_TO_CASE,
+    CAP_API_TEST_DESIGN,
+    CAP_REGRESSION_GENERATION,
+    CAP_REQUIREMENT_IMPORT,
+    CAP_TESTPOINT_GENERATION,
+)
+#: 走「解析 → schema 校验 → 修正重试」的 JSON 产出能力
+SCHEMA_CHECK_CAPABILITIES: tuple[str, ...] = (
+    CAP_TESTPOINT_GENERATION, CAP_CASE_GENERATION, CAP_XMIND_TO_CASE,
+    CAP_REGRESSION_GENERATION, CAP_API_TEST_DESIGN, CAP_FIX_SUGGESTION,
+    CAP_REQUIREMENT_IMPORT, CAP_CASE_PATCH,
+)
 #: 产物可直接并入自动化资产的能力
 AUTOMATION_CAPABILITIES = (CAP_AUTOMATION_SCRIPT, CAP_PERFORMANCE_SCRIPT)
 
@@ -129,6 +144,13 @@ def _with_context_variables(spec: "CapabilitySpec") -> "CapabilitySpec":
 def features_of(code: str, spec: "CapabilitySpec") -> list[dict[str, str]]:
     """卡片上展示的能力特性；只列真实支持的功能，避免文案与实际不符。"""
     items: list[dict[str, str]] = []
+    # 质量过程标签放最前：让用户先看到这条产出经过哪些自动校验
+    if code in SCHEMA_CHECK_CAPABILITIES:
+        items.append({"key": "schema_check", "label": "输出校验"})
+    if code in DEDUP_CAPABILITY_CODES:
+        items.append({"key": "dedup", "label": "生成去重"})
+    if code == CAP_CASE_REVIEW:
+        items.append({"key": "coverage_review", "label": "覆盖评审"})
     if code in EXPORT_EXCEL_CAPABILITIES:
         items.append({"key": "excel", "label": "导出 Excel"})
     if code in EXPORT_WORD_CAPABILITIES:

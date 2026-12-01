@@ -334,6 +334,26 @@ def _apply_dedup(finalization: OutputFinalization, scope: DedupScope, capability
     绝不因为「比对没做成」把已经生成的产出判死。
     """
     items = finalization.parsed
+    if capability == "testpoint_generation" and isinstance(items, dict):
+        # 测试点是树：拍平叶子判重、只标记不摘除，产出本体保持原样
+        try:
+            _, report = dedup_service.dedup_output(
+                scope.conn, capability, items,
+                project_id=scope.project_id, mode=scope.mode,
+            )
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            logger.warning("测试点去重比对失败（capability=%s）: %s", capability, exc)
+            finalization.dedup = {
+                "capability": capability, "mode": scope.mode,
+                "modeLabel": dedup_service.MODE_LABELS.get(scope.mode, scope.mode),
+                "applicable": True, "compared": 0, "suspectCount": 0,
+                "droppedCount": 0, "error": f"去重比对失败（{type(exc).__name__}），本次未做判定",
+                "notes": ["去重比对读库失败，产出按原样返回"],
+            }
+            return
+        finalization.dedup = report.as_dict()
+        finalization.dedup["applicable"] = True
+        return
     if not isinstance(items, list):
         finalization.dedup = {
             "capability": capability,
@@ -611,12 +631,17 @@ def _prepare_dedup(
     if scope_project is None:
         return mode, 0, None, None, ""
     try:
-        existing, _scope = dedup_service.existing_cases(
-            conn,
-            project_id=scope_project,
-            module_id=module_id,
-            requirement_id=requirement_id if spec.code != "regression_generation" else None,
-        )
+        if spec.code == "requirement_import":
+            existing, _scope = dedup_service.existing_requirements(conn, scope_project)
+        elif spec.code == "testpoint_generation":
+            existing, _scope = dedup_service.existing_testpoints(conn, scope_project)
+        else:
+            existing, _scope = dedup_service.existing_cases(
+                conn,
+                project_id=scope_project,
+                module_id=module_id,
+                requirement_id=requirement_id if spec.code != "regression_generation" else None,
+            )
     except sqlite3.Error as exc:  # noqa: BLE001 - 没有基线就按普通生成走
         logger.warning("增量基线召回失败: %s", exc)
         return mode, 0, scope_project, requirement_id, ""

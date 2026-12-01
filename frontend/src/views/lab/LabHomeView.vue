@@ -106,8 +106,13 @@
           <div class="lab-card__row">
             <span class="lab-card__row-label">输出</span>
             <span class="lab-card__vars">
-              <el-tag size="small" effect="plain">Markdown</el-tag>
-              <el-tag size="small" effect="plain" type="info">JSON</el-tag>
+              <el-tag
+                size="small"
+                effect="plain"
+                :type="item.outputFormat === 'json' ? 'info' : 'primary'"
+              >
+                {{ item.outputFormat === 'json' ? 'JSON' : 'Markdown' }}
+              </el-tag>
             </span>
           </div>
 
@@ -257,13 +262,16 @@ function optionalVars(item: CapabilitySpec): string[] {
   return (item.optionalVariables ?? []).filter((name) => !SYSTEM_VARIABLES.has(name))
 }
 
-/** 特性标签配色：导出 = 蓝，采纳 = 绿，其余 = 中性。 */
-function featureType(key: string): 'primary' | 'success' | 'info' {
+/** 特性标签配色：导出 = 蓝，采纳/评审 = 绿，去重 = 橙，其余 = 中性。 */
+function featureType(key: string): 'primary' | 'success' | 'info' | 'warning' {
   if (key === 'excel' || key === 'word' || key === 'xmind') {
     return 'primary'
   }
-  if (key === 'adopt' || key === 'adopt_report') {
+  if (key === 'adopt' || key === 'adopt_report' || key === 'coverage_review') {
     return 'success'
+  }
+  if (key === 'dedup') {
+    return 'warning'
   }
   return 'info'
 }
