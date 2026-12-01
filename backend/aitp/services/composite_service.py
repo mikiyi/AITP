@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from typing import Any
 
 from ..ai.capability_codes import CAP_COMPOSITE, label_of, spec_of
@@ -138,6 +139,7 @@ def normalize_steps(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(variables, dict):
             raise AppError(ErrorCode.PARAM_ERROR, f"steps[{index}].variables 必须是对象")
         steps.append({
+            "order": index,
             "capability": capability,
             "name": str(item.get("name") or label_of(capability)),
             "moduleId": item.get("moduleId"),
@@ -154,11 +156,19 @@ def run_composite(
     session_id: int | None = None,
     profile_id: int | None = None,
     module_id: int | None = None,
+    project_id: int | None = None,
     title: str = "",
     route: list[dict[str, Any]] | None = None,
     continue_on_error: bool = False,
+    variable_resolver: Callable[[dict[str, Any], dict[int, str]], dict[str, Any]] | None = None,
+    step_success_hook: Callable[[dict[str, Any], Any], None] | None = None,
 ) -> dict[str, Any]:
-    """按顺序跑一条能力流水线，返回父任务与每一步的结果。"""
+    """按顺序跑一条能力流水线，返回父任务与每一步的结果。
+
+    `variable_resolver` / `step_success_hook` 是 V2.9.0 需求流水线的扩展点：
+    前者在每步执行前把 `{{steps.N.output}}`、`artifact:*` 解析成真实输入；
+    后者在模型成功返回后立即落步骤产物。普通顺序执行不传这两个回调，行为不变。
+    """
     _validate_steps(steps)
     task_repo = AITaskRepository(conn)
     step_repo = AIStepRepository(conn)
@@ -180,9 +190,12 @@ def run_composite(
     failed = False
     error_message = ""
 
+    step_outputs: dict[int, str] = {}
     for index, step in enumerate(steps, start=1):
         capability = str(step["capability"])
         variables = dict(step.get("variables") or {})
+        if variable_resolver is not None:
+            variables = variable_resolver(step, step_outputs)
         step_module_id = step.get("moduleId") or module_id
         step_name = str(step.get("name") or label_of(capability))
 
@@ -216,7 +229,10 @@ def run_composite(
             result = lab_service.run_capability(
                 conn, capability, variables,
                 module_id=step_module_id, profile_id=profile_id,
+                project_id=project_id,
             )
+            if step_success_hook is not None:
+                step_success_hook(step, result)
         except Exception as exc:  # noqa: BLE001 - 单步失败不让整条流水线崩掉
             code = getattr(exc, "code", ErrorCode.INTERNAL_ERROR)
             message = str(exc)
@@ -279,6 +295,7 @@ def run_composite(
             }],
         ))
         records.append(record_id)
+        step_outputs[index] = result.output
         mask_snapshots.append(result.mask)
         outputs.append(f"【{step_name}】\n{result.output}")
         trajectories.append({

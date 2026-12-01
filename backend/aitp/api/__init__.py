@@ -52,6 +52,7 @@ def register_blueprints(app: Flask) -> None:
     from .test_plans import bp as test_plans_bp
     from .test_runs import bp as test_runs_bp
     from .todos import bp as todos_bp
+    from .ui_heal import bp as ui_heal_bp
     from .update import bp as update_bp
     from .traceability import bp as traceability_bp
     from .validation import bp as validation_bp
@@ -96,6 +97,7 @@ def register_blueprints(app: Flask) -> None:
         (evals_bp, "/api/v1/evals"),
         (relations_bp, "/api/v1/relations"),
         (todos_bp, "/api/v1/todos"),
+        (ui_heal_bp, "/api/v1/ui-heal"),
         (update_bp, "/api/v1/system"),
         (test_data_bp, "/api/v1/test-data"),
         (test_envs_bp, "/api/v1/test-envs"),

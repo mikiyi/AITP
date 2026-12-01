@@ -560,7 +560,10 @@ def review_script_version(pk: str, vid: str) -> Response:
 def _element_public(r: dict[str, Any]) -> dict[str, Any]:
     return {"id": r.get("id"), "projectId": r.get("project_id"), "page": r.get("page"),
             "name": r.get("name"), "selector": r.get("selector"), "kind": r.get("kind"),
-            "description": r.get("description"), "createdAt": r.get("created_at")}
+            "description": r.get("description"), "createdAt": r.get("created_at"),
+            # V2.9.0 UI 自愈：这条元素被自动救过几次、最近一次什么时候
+            "lastHealedAt": r.get("last_healed_at") or "",
+            "healCount": int(r.get("heal_count") or 0)}
 
 
 @bp.get("/ui-elements")
@@ -677,6 +680,7 @@ def run_script(pk: str) -> Response:
     commit(conn)
     payload = run_summary(result)
     payload["caseResults"] = automation_writeback.case_results(conn, int(result.get("id") or 0))
+    payload["healSuggestion"] = result.get("healSuggestion")
     return ok(payload)
 
 

@@ -479,6 +479,15 @@
         <el-table-column prop="name" label="元素名" width="140" />
         <el-table-column prop="selector" label="选择器" min-width="200" show-overflow-tooltip />
         <el-table-column prop="kind" label="类型" width="80" />
+        <el-table-column label="自愈次数" width="90" align="center">
+          <template #default="{ row }">{{ row.healCount ?? 0 }}</template>
+        </el-table-column>
+        <el-table-column label="最近自愈" width="165">
+          <template #default="{ row }">
+            <span v-if="row.lastHealedAt">{{ row.lastHealedAt }}</span>
+            <span v-else class="muted">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="80">
           <template #default="{ row }">
             <el-button link type="danger" @click="removeElement(row)">删除</el-button>
@@ -487,6 +496,7 @@
       </el-table>
       <p class="muted" style="font-size: 12px; margin-top: 8px">
         Web/App 脚本执行时自动注入 AITP_ELEMENTS_JSON，脚本可按名称取选择器，避免硬编码。
+        定位失效自愈确认写回后，会在这里留下自愈次数与最近自愈时间。
       </p>
       <template #footer>
         <el-button @click="elementVisible = false">关闭</el-button>
@@ -873,6 +883,9 @@ async function execute(row: AutomationScript): Promise<void> {
       ElMessage.success('执行成功')
     } else {
       ElMessage.warning(`执行未通过：${runStatusText(result.status)}`)
+    }
+    if (result.healSuggestion?.attempted && result.healSuggestion.status === 'suggested') {
+      ElMessage.info(`定位器疑似改版，已生成自愈建议 ${result.healSuggestion.newLocator || ''}，请到「UI 自愈」确认写回`)
     }
     tableRef.value?.reload()
   } catch (err) {

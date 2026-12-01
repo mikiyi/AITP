@@ -15,6 +15,7 @@ backend/aitp/static/
 
 # Python
 /build/
+/dist/
 __pycache__/
 *.py[cod]
 .venv/

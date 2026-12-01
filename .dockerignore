@@ -1,0 +1,37 @@
+# 版本控制与本地环境
+.git
+.gitignore
+.github
+.workflow
+.venv
+venv
+__pycache__
+*.py[cod]
+.mypy_cache
+.mypy_cache/
+
+# 依赖与构建产物（前端在镜像内重新构建）
+node_modules
+frontend/node_modules
+frontend/dist
+backend/aitp/static
+build
+dist
+
+# 运行时数据与用户资产（容器内走挂卷）
+data
+knowledge
+logs
+*.db
+*.log
+.env
+.env.*
+eval_outputs
+
+# 测试与过程产物
+test-results
+frontend/test-results
+.screenshots
+docs
+playwright-mcp
+.playwright-mcp

@@ -25,9 +25,10 @@ SECTIONS: tuple[str, ...] = (
     "automation_performance",
     "sql_analyses",
     "sql_scripts",
-    # 知识库待审数与任务中心未完成数都是实时状态，不走未读累加
+    # 知识库待审数、任务中心未完成数、自愈待确认数都是实时状态，不走未读累加
     "knowledge",
     "todos",
+    "ui_heal",
 )
 
 
@@ -40,11 +41,12 @@ def _check(section: str) -> str:
 
 def list_badges(
     conn: sqlite3.Connection, todo_stats: dict[str, int] | None = None,
+    project_id: int | None = None,
 ) -> dict[str, int]:
     """返回全部分区计数；没记录的按 0 处理。
 
-    knowledge 与 todos 是实时状态，分别读待审池和全部未完成任务，
-    不随进入页面清零，也不受项目、筛选或分页限制。
+    knowledge / todos / ui_heal 是实时状态，分别读待审池、全部未完成任务、
+    待确认自愈事件，不随进入页面清零，也不受筛选或分页限制。
     """
     counts = {section: 0 for section in SECTIONS}
     for row in conn.execute("SELECT section, unread FROM sys_nav_badge"):
@@ -54,7 +56,20 @@ def list_badges(
     counts["knowledge"] = pending_knowledge_count(conn)
     stats = todo_stats if todo_stats is not None else TodoRepository(conn).badge_stats()
     counts["todos"] = stats["active"]
+    counts["ui_heal"] = pending_ui_heal_count(conn, project_id)
     return counts
+
+
+def pending_ui_heal_count(conn: sqlite3.Connection, project_id: int | None = None) -> int:
+    """待人工处理的自愈事件：建议待确认与已自愈待写回都算。"""
+    sql = ("SELECT COUNT(*) FROM biz_ui_heal_event"
+           " WHERE status IN ('suggested', 'healed')")
+    params: list[Any] = []
+    if project_id:
+        sql += " AND project_id = ?"
+        params.append(int(project_id))
+    row = conn.execute(sql, params).fetchone()
+    return int(row[0]) if row else 0
 
 
 def pending_knowledge_count(conn: sqlite3.Connection) -> int:
@@ -110,7 +125,7 @@ def increase_for(conn: sqlite3.Connection, section: str, count: int = 1) -> None
 def as_dict(conn: sqlite3.Connection, todos_project_id: int | None = None) -> dict[str, Any]:
     todo_stats = TodoRepository(conn).badge_stats(todos_project_id)
     return {
-        "items": list_badges(conn, todo_stats),
+        "items": list_badges(conn, todo_stats, todos_project_id),
         "sections": list(SECTIONS),
         "overdue": {"todos": todo_stats["overdue"] > 0},
     }

@@ -4,27 +4,34 @@
       <h2 class="page-title">AI 流水线</h2>
       <div class="toolbar" style="margin: 0">
         <ProjectSwitcher />
-        <el-button :icon="MagicStick" @click="generateFromPreflight">预检生成步骤</el-button>
-        <el-button :icon="FolderAdd" :disabled="!steps.length" @click="openSaveEntry">
-          保存为编排
-        </el-button>
-        <el-button :icon="RefreshLeft" @click="resetSteps">清空</el-button>
-        <el-switch
-          v-model="continueOnError"
-          active-text="失败继续"
-          inactive-text="失败中断"
-          inline-prompt
-          style="margin: 0 8px"
-        />
-        <el-button type="primary" :icon="Promotion" :loading="running" @click="run">
-          顺序执行
-        </el-button>
-        <el-button v-if="running" type="warning" :icon="CircleClose" :loading="stopping" @click="stop">
-          停止
-        </el-button>
+        <el-radio-group v-model="mode" size="default">
+          <el-radio-button value="free">自由编排</el-radio-button>
+          <el-radio-button value="requirement">需求→用例</el-radio-button>
+        </el-radio-group>
+        <template v-if="mode === 'free'">
+          <el-button :icon="MagicStick" @click="generateFromPreflight">预检生成步骤</el-button>
+          <el-button :icon="FolderAdd" :disabled="!steps.length" @click="openSaveEntry">
+            保存为编排
+          </el-button>
+          <el-button :icon="RefreshLeft" @click="resetSteps">清空</el-button>
+          <el-switch
+            v-model="continueOnError"
+            active-text="失败继续"
+            inactive-text="失败中断"
+            inline-prompt
+            style="margin: 0 8px"
+          />
+          <el-button type="primary" :icon="Promotion" :loading="running" @click="run">
+            顺序执行
+          </el-button>
+          <el-button v-if="running" type="warning" :icon="CircleClose" :loading="stopping" @click="stop">
+            停止
+          </el-button>
+        </template>
       </div>
     </div>
 
+    <template v-if="mode === 'free'">
     <el-alert
       type="info"
       show-icon
@@ -289,6 +296,363 @@
         </div>
       </div>
     </div>
+    </template>
+
+    <template v-else>
+      <el-alert
+        type="info"
+        show-icon
+        :closable="false"
+        class="pipeline-alert"
+        title="固定模板：六维需求评审 → 测试点拆解 → 用例生成 → 覆盖审计；模型跑完先进人工审核，采纳后才写入功能点与正式用例。"
+      />
+      <div class="req-layout">
+        <div class="req-left">
+          <div class="panel panel-pad">
+            <h3 class="section-title">发起需求→用例流水线</h3>
+            <el-form label-width="84px" label-position="right">
+              <el-form-item label="需求" required>
+                <el-select
+                  v-model="selectedRequirementId"
+                  filterable
+                  placeholder="选择当前项目下的需求"
+                  :loading="requirementsLoading"
+                  style="width: 100%"
+                >
+                  <el-option
+                    v-for="item in requirementOptions"
+                    :key="item.id"
+                    :label="`${item.reqNo} ${item.title}`"
+                    :value="item.id"
+                  >
+                    <span class="req-option__label">{{ item.reqNo }} {{ item.title }}</span>
+                    <el-tag size="small" effect="plain" class="req-option__tag">
+                      {{ requirementStatusText(item.status) }}
+                    </el-tag>
+                  </el-option>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="覆盖门禁">
+                <el-radio-group v-model="gateMode">
+                  <el-radio-button value="warn">仅告警</el-radio-button>
+                  <el-radio-button value="block">不过即失败</el-radio-button>
+                </el-radio-group>
+              </el-form-item>
+              <el-form-item label="用例类型">
+                <el-select
+                  v-model="caseTypes"
+                  multiple
+                  collapse-tags
+                  collapse-tags-tooltip
+                  placeholder="用例类型"
+                  style="width: 100%"
+                >
+                  <el-option
+                    v-for="opt in caseTypeOptions"
+                    :key="opt.value"
+                    :label="opt.label"
+                    :value="opt.value"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="用例数量">
+                <el-input-number v-model="caseCount" :min="1" :max="50" :step="1" />
+              </el-form-item>
+              <el-form-item>
+                <el-button
+                  type="primary"
+                  :icon="Promotion"
+                  :loading="starting"
+                  :disabled="!selectedRequirementId"
+                  @click="startRequirementPipeline"
+                >
+                  开始生成
+                </el-button>
+              </el-form-item>
+            </el-form>
+            <p class="muted req-tip">
+              覆盖审计为本地确定性计算，不烧模型额度；草稿阶段不写正式资产，评审通过并采纳后才一次性物化。
+            </p>
+          </div>
+
+          <div class="panel panel-pad">
+            <h3 class="section-title">
+              运行历史
+              <el-tag size="small" effect="plain">{{ runs.length }}</el-tag>
+              <el-button
+                link
+                type="primary"
+                class="req-runs__refresh"
+                :loading="runsLoading"
+                @click="loadRuns"
+              >
+                刷新
+              </el-button>
+            </h3>
+            <el-select
+              v-model="runFilter"
+              clearable
+              placeholder="全部状态"
+              size="small"
+              style="width: 100%; margin-bottom: 8px"
+              @change="loadRuns"
+            >
+              <el-option
+                v-for="opt in runStatusOptions"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </el-select>
+            <div v-loading="runsLoading" class="req-run-list">
+              <div
+                v-for="run in runs"
+                :key="run.id"
+                class="req-run"
+                :class="{ 'is-active': selectedRunId === run.id }"
+                @click="selectRun(run)"
+              >
+                <div class="req-run__main">
+                  <span class="req-run__title">{{ run.requirementTitle || run.title }}</span>
+                  <span class="muted req-run__meta">{{ dateTimeText(run.createdAt) }}</span>
+                </div>
+                <el-tag size="small" :type="runStatusMeta(run.status).type">
+                  {{ runStatusMeta(run.status).text }}
+                </el-tag>
+              </div>
+              <span v-if="!runs.length && !runsLoading" class="muted req-run-empty">
+                当前项目还没有流水线运行
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div v-loading="detailLoading" class="panel panel-pad req-detail">
+          <template v-if="selectedRun">
+            <div class="req-detail__head">
+              <div class="req-detail__heading">
+                <h3 class="section-title">
+                  {{ selectedRun.title }}
+                  <el-tag size="small" :type="runStatusMeta(selectedRun.status).type">
+                    {{ runStatusMeta(selectedRun.status).text }}
+                  </el-tag>
+                  <el-tag size="small" :type="reviewStatusMeta(selectedRun.reviewStatus).type" effect="plain">
+                    {{ reviewStatusMeta(selectedRun.reviewStatus).text }}
+                  </el-tag>
+                </h3>
+                <p class="muted req-detail__sub">
+                  需求：{{ selectedRun.requirementTitle || '-' }} ｜ 创建：{{ dateTimeText(selectedRun.createdAt) }}
+                </p>
+              </div>
+              <div class="req-detail__actions">
+                <el-button
+                  v-if="selectedRun.status === 'running'"
+                  type="warning"
+                  :icon="CircleClose"
+                  :loading="actionLoading"
+                  @click="cancelCurrent"
+                >
+                  取消运行
+                </el-button>
+                <template v-if="selectedRun.status === 'awaiting_review'">
+                  <el-button
+                    v-if="selectedRun.reviewStatus === 'pending'"
+                    type="success"
+                    :icon="Check"
+                    :loading="actionLoading"
+                    @click="reviewCurrent('approved')"
+                  >
+                    评审通过
+                  </el-button>
+                  <el-button
+                    v-if="selectedRun.reviewStatus === 'pending'"
+                    type="danger"
+                    plain
+                    :icon="CircleClose"
+                    :loading="actionLoading"
+                    @click="reviewCurrent('rejected')"
+                  >
+                    评审驳回
+                  </el-button>
+                  <el-button
+                    v-if="selectedRun.reviewStatus === 'approved'"
+                    type="primary"
+                    :icon="Promotion"
+                    :loading="actionLoading"
+                    @click="adoptCurrent"
+                  >
+                    采纳为正式资产
+                  </el-button>
+                </template>
+              </div>
+            </div>
+
+            <el-alert
+              v-if="selectedRun.status === 'failed'"
+              type="error"
+              show-icon
+              :closable="false"
+              class="req-block"
+              :title="`运行失败：${selectedRun.errorMessage || '未返回原因'}`"
+            />
+            <el-alert
+              v-if="selectedRun.reviewStatus === 'rejected'"
+              type="warning"
+              show-icon
+              :closable="false"
+              class="req-block"
+              :title="`评审驳回：${selectedRun.review?.comment || '未填写意见'}`"
+            />
+
+            <div class="req-steps">
+              <div v-for="(step, idx) in selectedRun.steps" :key="step.order" class="req-step">
+                <el-tag size="small" type="info">{{ idx + 1 }}</el-tag>
+                <span class="req-step__name">{{ step.stepName }}</span>
+                <span class="muted req-step__cap">{{ capabilityLabel(step.capability) }}</span>
+              </div>
+            </div>
+
+            <div v-if="gateAudit" class="req-block">
+              <div class="req-block__head">
+                <span class="req-block__title">覆盖审计</span>
+                <el-tag size="small" :type="gateAudit.passed ? 'success' : 'danger'">
+                  {{ gateAudit.passed ? '门禁通过' : '门禁不通过' }}
+                </el-tag>
+                <el-tag size="small" effect="plain">
+                  {{ gateAudit.mode === 'block' ? '阻断模式' : '告警模式' }}
+                </el-tag>
+              </div>
+              <ul v-if="gateAudit.critical.length" class="req-issues req-issues--danger">
+                <li v-for="(msg, i) in gateAudit.critical" :key="`c-${i}`">{{ msg }}</li>
+              </ul>
+              <ul v-if="gateAudit.warnings.length" class="req-issues req-issues--warning">
+                <li v-for="(msg, i) in gateAudit.warnings" :key="`w-${i}`">{{ msg }}</li>
+              </ul>
+              <div class="req-metrics">
+                <div class="req-metric">
+                  <span class="muted">叶子覆盖率</span>
+                  <strong>{{ percentText(gateAudit.metrics.leafCoverage * 100) }}</strong>
+                  <em>{{ gateAudit.metrics.coveredLeaves }}/{{ gateAudit.metrics.totalLeaves }}</em>
+                </div>
+                <div class="req-metric">
+                  <span class="muted">需求覆盖率</span>
+                  <strong>{{ percentText(gateAudit.metrics.requirementCoverage * 100) }}</strong>
+                </div>
+                <div class="req-metric">
+                  <span class="muted">用例完整度</span>
+                  <strong>{{ percentText(gateAudit.metrics.caseCompleteness * 100) }}</strong>
+                  <em>{{ gateAudit.metrics.completeCases }}/{{ gateAudit.metrics.totalCases }}</em>
+                </div>
+                <div class="req-metric">
+                  <span class="muted">重复率</span>
+                  <strong>{{ percentText(gateAudit.metrics.duplicateRate * 100) }}</strong>
+                </div>
+                <div class="req-metric">
+                  <span class="muted">P0 覆盖</span>
+                  <strong>{{ percentText(gateAudit.metrics.requirementCoverage * 100) }}</strong>
+                  <em>{{ gateAudit.metrics.p0Covered }}/{{ gateAudit.metrics.p0Leaves }}</em>
+                </div>
+                <div class="req-metric">
+                  <span class="muted">优先级覆盖</span>
+                  <strong>{{ percentText(gateAudit.metrics.priorityCoverage * 100) }}</strong>
+                </div>
+                <div class="req-metric">
+                  <span class="muted">异常/边界</span>
+                  <strong>{{ gateAudit.metrics.exceptionBoundaryCovered ? '已覆盖' : '缺失' }}</strong>
+                </div>
+              </div>
+              <el-table
+                :data="gateAudit.leafDetails"
+                border
+                size="small"
+                class="req-leaf-table"
+                max-height="260"
+              >
+                <el-table-column prop="path" label="测试点路径" min-width="220" show-overflow-tooltip />
+                <el-table-column prop="priority" label="优先级" width="80" />
+                <el-table-column label="覆盖" width="90">
+                  <template #default="scope">
+                    <el-tag size="small" :type="scope.row.covered ? 'success' : 'info'">
+                      {{ scope.row.covered ? '已覆盖' : '未覆盖' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="对应用例" min-width="160" show-overflow-tooltip>
+                  <template #default="scope">{{ scope.row.matchedCase || '-' }}</template>
+                </el-table-column>
+              </el-table>
+            </div>
+
+            <div v-if="selectedRun.status === 'adopted'" class="req-block">
+              <div class="req-block__head">
+                <span class="req-block__title">采纳结论</span>
+                <el-tag size="small" type="success">已采纳</el-tag>
+              </div>
+              <p class="muted req-adopted-text">
+                新增功能点 {{ selectedRun.adopted.modulesCreated ?? 0 }} 个，正式用例
+                {{ selectedRun.adopted.casesCreated ?? 0 }} 条；采纳时间
+                {{ dateTimeText(selectedRun.adopted.adoptedAt) }}
+              </p>
+            </div>
+
+            <el-collapse v-model="activeArtifacts" class="req-artifacts">
+              <el-collapse-item title="六维需求评审" name="requirement_review">
+                <MarkdownView v-if="reviewMarkdown" :source="reviewMarkdown" />
+                <span v-else class="muted">暂无评审产物</span>
+              </el-collapse-item>
+              <el-collapse-item :title="`测试点树（${testpointLeafCount} 个叶子）`" name="testpoints">
+                <el-tree
+                  v-if="testpointTree.length"
+                  :data="testpointTree"
+                  :props="treeProps"
+                  default-expand-all
+                >
+                  <template #default="{ data }">
+                    <span class="req-tree-node">
+                      <span>{{ data.name }}</span>
+                      <el-tag v-if="data.priority" size="small" effect="plain" class="req-tree-node__tag">
+                        {{ data.priority }}
+                      </el-tag>
+                    </span>
+                  </template>
+                </el-tree>
+                <span v-else class="muted">暂无测试点产物</span>
+              </el-collapse-item>
+              <el-collapse-item :title="`用例草稿（${caseDrafts.length} 条，采纳前不写正式用例）`" name="case_drafts">
+                <el-table v-if="caseDrafts.length" :data="caseDrafts" border size="small" max-height="360">
+                  <el-table-column prop="title" label="用例标题" min-width="180" show-overflow-tooltip />
+                  <el-table-column label="类型" width="96">
+                    <template #default="scope">{{ caseTypeText(scope.row.caseType) }}</template>
+                  </el-table-column>
+                  <el-table-column prop="priority" label="优先级" width="80" />
+                  <el-table-column
+                    prop="preconditions"
+                    label="前置条件"
+                    min-width="140"
+                    show-overflow-tooltip
+                  >
+                    <template #default="scope">{{ scope.row.preconditions || '-' }}</template>
+                  </el-table-column>
+                  <el-table-column label="步骤" width="70" align="center">
+                    <template #default="scope">{{ scope.row.steps?.length ?? 0 }}</template>
+                  </el-table-column>
+                  <el-table-column
+                    prop="expectedResult"
+                    label="预期结果"
+                    min-width="160"
+                    show-overflow-tooltip
+                  >
+                    <template #default="scope">{{ scope.row.expectedResult || '-' }}</template>
+                  </el-table-column>
+                </el-table>
+                <span v-else class="muted">暂无用例草稿</span>
+              </el-collapse-item>
+            </el-collapse>
+          </template>
+          <el-empty v-else description="选择左侧运行查看步骤、门禁与产物" :image-size="90" />
+        </div>
+      </div>
+    </template>
 
     <el-dialog v-model="preflightVisible" title="预检生成步骤" width="620px">
       <el-form label-width="96px">
@@ -353,11 +717,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Bottom,
+  Check,
   CircleClose,
   Close,
   Delete,
@@ -372,12 +737,23 @@ import {
   View,
 } from '@element-plus/icons-vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
-import { labApi, workbenchApi } from '@/api'
-import { percentText } from '@/utils/format'
+import MarkdownView from '@/components/MarkdownView.vue'
+import { labApi, requirementApi, workbenchApi } from '@/api'
+import { caseTypeText, dateTimeText, percentText } from '@/utils/format'
 import { textareaHint } from '@/utils/inputHints'
 import { buildPreflightVariables, CAPABILITY_FORMS, variableLabel } from './capabilityForms'
 import { useAiGuardStore } from '@/stores/aiGuard'
-import type { PipelineResult, PreflightResult, WorkbenchEntry } from '@/api/types'
+import type {
+  PipelineArtifact,
+  PipelineCaseDraft,
+  PipelineCoverageAudit,
+  PipelineResult,
+  PipelineRun,
+  PreflightResult,
+  Requirement,
+  TestpointNode,
+  WorkbenchEntry,
+} from '@/api/types'
 import { usePromptTemplates } from '@/composables/usePromptTemplates'
 import { useAppStore } from '@/stores/app'
 import { useLabStore } from '@/stores/lab'
@@ -397,6 +773,8 @@ const aiGuard = useAiGuardStore()
 const appStore = useAppStore()
 const { variablesOf, loadMany } = usePromptTemplates()
 
+const mode = ref<'free' | 'requirement'>('free')
+
 const steps = ref<StepForm[]>([])
 const result = ref<PipelineResult | null>(null)
 const runError = ref('')
@@ -409,6 +787,327 @@ const preflightText = ref('')
 const preflighting = ref(false)
 const checking = ref(false)
 const stepsFullscreen = ref(false)
+
+// ---------------- 需求→用例流水线（固定模板模式） ----------------
+
+const caseTypeOptions = [
+  { label: '功能测试', value: 'functional' },
+  { label: '异常测试', value: 'exception' },
+  { label: '边界测试', value: 'boundary' },
+  { label: '接口测试', value: 'interface' },
+  { label: '安全测试', value: 'security' },
+  { label: 'UI 测试', value: 'ui' },
+]
+
+const requirementStatusOptions = [
+  { value: 'draft', label: '草稿' },
+  { value: 'reviewing', label: '评审中' },
+  { value: 'approved', label: '已通过' },
+  { value: 'implemented', label: '已实现' },
+  { value: 'rejected', label: '已否决' },
+]
+
+const runStatusOptions = [
+  { value: 'running', label: '执行中' },
+  { value: 'awaiting_review', label: '待审核' },
+  { value: 'adopted', label: '已采纳' },
+  { value: 'failed', label: '失败' },
+  { value: 'cancelled', label: '已取消' },
+]
+
+const requirementOptions = ref<Requirement[]>([])
+const requirementsLoading = ref(false)
+const selectedRequirementId = ref<number | null>(null)
+const gateMode = ref<'warn' | 'block'>('warn')
+const caseTypes = ref<string[]>(['functional', 'exception', 'boundary', 'interface', 'security', 'ui'])
+const caseCount = ref(10)
+const starting = ref(false)
+
+const runs = ref<PipelineRun[]>([])
+const runsLoading = ref(false)
+const runFilter = ref('')
+const selectedRunId = ref<number | null>(null)
+const selectedRun = ref<PipelineRun | null>(null)
+const detailLoading = ref(false)
+const actionLoading = ref(false)
+const activeArtifacts = ref<string[]>(['requirement_review', 'testpoints', 'case_drafts'])
+const treeProps = { label: 'name', children: 'children' }
+
+function requirementStatusText(status: string): string {
+  return requirementStatusOptions.find((item) => item.value === status)?.label ?? status
+}
+
+function runStatusMeta(
+  status: PipelineRun['status'],
+): { text: string; type: 'success' | 'danger' | 'warning' | 'info' } {
+  switch (status) {
+    case 'running':
+      return { text: '执行中', type: 'warning' }
+    case 'awaiting_review':
+      return { text: '待审核', type: 'warning' }
+    case 'adopted':
+      return { text: '已采纳', type: 'success' }
+    case 'failed':
+      return { text: '失败', type: 'danger' }
+    default:
+      return { text: '已取消', type: 'info' }
+  }
+}
+
+function reviewStatusMeta(
+  status: PipelineRun['reviewStatus'],
+): { text: string; type: 'success' | 'danger' | 'info' } {
+  if (status === 'approved') return { text: '评审通过', type: 'success' }
+  if (status === 'rejected') return { text: '评审驳回', type: 'danger' }
+  return { text: '待评审', type: 'info' }
+}
+
+function capabilityLabel(code: string): string {
+  return labStore.capabilities.find((item) => item.code === code)?.label ?? code
+}
+
+async function loadRequirements(): Promise<void> {
+  const pid = appStore.currentProjectId
+  requirementOptions.value = []
+  selectedRequirementId.value = null
+  if (!pid) return
+  requirementsLoading.value = true
+  try {
+    const page = await requirementApi.list({ projectId: pid, pageSize: 100 })
+    requirementOptions.value = page.list ?? []
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载需求失败')
+  } finally {
+    requirementsLoading.value = false
+  }
+}
+
+async function loadRuns(): Promise<void> {
+  const pid = appStore.currentProjectId
+  if (!pid) {
+    runs.value = []
+    return
+  }
+  runsLoading.value = true
+  try {
+    const data = await labApi.pipelineRuns(pid, {
+      pageSize: 50,
+      ...(runFilter.value ? { status: runFilter.value } : {}),
+    })
+    runs.value = data.list ?? []
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载运行历史失败')
+  } finally {
+    runsLoading.value = false
+  }
+}
+
+async function ensureRequirementData(): Promise<void> {
+  await Promise.all([loadRequirements(), loadRuns()])
+}
+
+async function selectRun(run: PipelineRun): Promise<void> {
+  const pid = appStore.currentProjectId
+  if (!pid) return
+  selectedRunId.value = run.id
+  detailLoading.value = true
+  try {
+    selectedRun.value = await labApi.pipelineRun(run.id, pid)
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载运行详情失败')
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+async function startRequirementPipeline(): Promise<void> {
+  const pid = appStore.currentProjectId
+  if (!pid) {
+    ElMessage.warning('请先选择项目')
+    return
+  }
+  if (!selectedRequirementId.value) {
+    ElMessage.warning('请选择需求')
+    return
+  }
+  if (!caseTypes.value.length) {
+    ElMessage.warning('至少选择一种用例类型')
+    return
+  }
+  if (!(await aiGuard.ensureExternalConfirmed())) {
+    return
+  }
+  starting.value = true
+  try {
+    const run = await labApi.startPipeline({
+      projectId: pid,
+      requirementId: selectedRequirementId.value,
+      gateMode: gateMode.value,
+      caseTypes: [...caseTypes.value],
+      count: caseCount.value,
+    })
+    if (run.status === 'awaiting_review') {
+      ElMessage.success('流水线执行完成，等待人工审核')
+    } else if (run.status === 'failed') {
+      ElMessage.error(`流水线未通过门禁：${run.errorMessage || '详见覆盖审计'}`)
+    } else {
+      ElMessage.info(`流水线状态：${runStatusMeta(run.status).text}`)
+    }
+    await loadRuns()
+    selectedRunId.value = run.id
+    selectedRun.value = run
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '启动流水线失败')
+  } finally {
+    starting.value = false
+  }
+}
+
+async function reviewCurrent(decision: 'approved' | 'rejected'): Promise<void> {
+  const run = selectedRun.value
+  if (!run) return
+  let comment = ''
+  try {
+    const result = await ElMessageBox.prompt(
+      decision === 'approved'
+        ? '确认评审通过？通过后可采纳为正式资产。'
+        : '请填写驳回原因（可选）',
+      decision === 'approved' ? '评审通过' : '评审驳回',
+      {
+        confirmButtonText: decision === 'approved' ? '通过' : '驳回',
+        cancelButtonText: '取消',
+        inputType: 'textarea',
+        inputPlaceholder: '评审意见（可选）',
+      },
+    )
+    comment = (result.value || '').trim()
+  } catch {
+    return
+  }
+  actionLoading.value = true
+  try {
+    selectedRun.value = await labApi.reviewPipelineRun(run.id, { decision, comment })
+    await loadRuns()
+    ElMessage.success(decision === 'approved' ? '已通过评审，可采纳' : '已驳回')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '评审失败')
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function adoptCurrent(): Promise<void> {
+  const run = selectedRun.value
+  if (!run) return
+  try {
+    await ElMessageBox.confirm(
+      `采纳后测试点物化进功能点树、用例草稿转正式用例（草稿不会提前写入）。预计生成用例 ${caseDrafts.value.length} 条，是否继续？`,
+      '采纳流水线产物',
+      { type: 'warning', confirmButtonText: '采纳', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  actionLoading.value = true
+  try {
+    const updated = await labApi.adoptPipelineRun(run.id)
+    selectedRun.value = updated
+    await loadRuns()
+    ElMessage.success(
+      `已采纳：新增功能点 ${updated.adopted.modulesCreated ?? 0} 个、正式用例 ${updated.adopted.casesCreated ?? 0} 条`,
+    )
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '采纳失败')
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function cancelCurrent(): Promise<void> {
+  const run = selectedRun.value
+  if (!run) return
+  try {
+    await ElMessageBox.confirm('确认取消当前流水线？当前步骤跑完后结束。', '取消流水线', {
+      type: 'warning',
+      confirmButtonText: '取消运行',
+      cancelButtonText: '保留',
+    })
+  } catch {
+    return
+  }
+  actionLoading.value = true
+  try {
+    selectedRun.value = await labApi.cancelPipelineRun(run.id)
+    await loadRuns()
+    ElMessage.warning('流水线已取消')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '取消失败')
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+const gateAudit = computed<PipelineCoverageAudit | null>(() => {
+  const gate = selectedRun.value?.gate
+  if (gate && typeof gate === 'object' && 'passed' in gate) {
+    return gate as PipelineCoverageAudit
+  }
+  return null
+})
+
+function artifactPayload(type: PipelineArtifact['artifactType']): unknown {
+  return selectedRun.value?.artifacts?.find((item) => item.artifactType === type)?.payload
+}
+
+const reviewMarkdown = computed(() => {
+  const payload = artifactPayload('requirement_review') as { markdown?: string } | undefined
+  return payload?.markdown ?? ''
+})
+
+const testpointTree = computed<TestpointNode[]>(() => {
+  const payload = artifactPayload('testpoints') as TestpointNode | undefined
+  return payload?.name ? [payload] : []
+})
+
+function countLeaves(nodes: TestpointNode[]): number {
+  let total = 0
+  const walk = (node: TestpointNode): void => {
+    if (!node.children?.length) {
+      total += 1
+      return
+    }
+    node.children.forEach(walk)
+  }
+  nodes.forEach(walk)
+  return total
+}
+
+const testpointLeafCount = computed(() => countLeaves(testpointTree.value))
+
+const caseDrafts = computed<PipelineCaseDraft[]>(() => {
+  const payload = artifactPayload('case_drafts')
+  return Array.isArray(payload) ? (payload as PipelineCaseDraft[]) : []
+})
+
+watch(
+  mode,
+  (value) => {
+    if (value === 'requirement' && !runs.value.length && !runsLoading.value) {
+      void ensureRequirementData()
+    }
+  },
+)
+
+watch(
+  () => appStore.currentProjectId,
+  () => {
+    if (mode.value !== 'requirement') return
+    selectedRun.value = null
+    selectedRunId.value = null
+    void loadRequirements()
+    void loadRuns()
+  },
+)
 
 const entries = ref<WorkbenchEntry[]>([])
 const entryKeyword = ref('')
@@ -1208,5 +1907,217 @@ onMounted(async () => {
   margin: 0 0 10px;
   max-height: 420px;
   overflow-y: auto;
+}
+
+/* 需求→用例流水线（固定模板模式） */
+.req-layout {
+  display: grid;
+  grid-template-columns: minmax(340px, 420px) 1fr;
+  gap: 12px;
+  align-items: start;
+}
+
+.req-left {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.req-tip {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.req-option__label {
+  margin-right: 8px;
+}
+
+.req-option__tag {
+  float: right;
+}
+
+.req-runs__refresh {
+  margin-left: auto;
+}
+
+.req-run-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.req-run {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--aitp-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.req-run.is-active {
+  border-color: var(--el-color-primary);
+  background: var(--aitp-hover);
+}
+
+.req-run__main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.req-run__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.req-run__meta {
+  font-size: 12px;
+}
+
+.req-run-empty {
+  font-size: 12px;
+}
+
+.req-detail {
+  min-height: 420px;
+}
+
+.req-detail__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.req-detail__heading {
+  min-width: 0;
+}
+
+.req-detail__sub {
+  margin: 0;
+  font-size: 12px;
+}
+
+.req-detail__actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.req-block {
+  border: 1px solid var(--aitp-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: var(--aitp-panel);
+}
+
+.req-block__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.req-block__title {
+  font-size: 14px;
+}
+
+.req-issues {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.req-issues--danger li {
+  color: var(--el-color-danger);
+}
+
+.req-issues--warning li {
+  color: var(--el-color-warning);
+}
+
+.req-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.req-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.req-step__name {
+  font-weight: 600;
+}
+
+.req-step__cap {
+  font-size: 12px;
+}
+
+.req-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.req-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--aitp-border);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--aitp-subtle);
+}
+
+.req-metric strong {
+  font-size: 15px;
+}
+
+.req-metric em {
+  font-style: normal;
+  font-size: 12px;
+}
+
+.req-leaf-table {
+  margin-top: 8px;
+}
+
+.req-adopted-text {
+  margin: 0;
+  font-size: 13px;
+}
+
+.req-artifacts {
+  margin-top: 4px;
+}
+
+.req-tree-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.req-tree-node__tag {
+  transform: scale(0.9);
 }
 </style>

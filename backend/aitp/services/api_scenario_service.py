@@ -24,6 +24,7 @@ from . import (
     case_test_data,
     db_checkpoint_service,
     interface_runner,
+    ui_heal_service,
 )
 
 MAX_RECORDS = 20
@@ -50,11 +51,26 @@ def _extract(body: str, parsed: Any, extract: list[dict[str, Any]]) -> dict[str,
     return extracted
 
 
-def _run_browser_step(conn: sqlite3.Connection, step: dict[str, Any],
-                      variables: dict[str, str]) -> dict[str, Any]:
-    """P2 Web/App 场景步骤：复用探索性 MCP 客户端驱动真实浏览器（不另造引擎）。"""
-    from . import exploratory_service
+def _dispatch_browser(client: Any, action: str, url: str, selector: str, value: str) -> None:
+    if action == "navigate":
+        client.call_tool("browser_navigate", {"url": url})
+    elif action == "click":
+        client.call_tool("browser_click", {"selector": selector})
+    elif action == "type":
+        client.call_tool("browser_type", {"selector": selector, "value": value})
 
+
+def _run_browser_step(conn: sqlite3.Connection, step: dict[str, Any],
+                      variables: dict[str, str],
+                      context: dict[str, Any] | None = None) -> dict[str, Any]:
+    """P2 Web/App 场景步骤：复用探索性 MCP 客户端驱动真实浏览器（不另造引擎）。
+
+    定位失败时在同一个浏览器会话内走一次 UI 自愈（候选 → 只读验证 → 重试本步），
+    救回来就带 `healed` 标记，救不回来维持原失败行为。
+    """
+    from . import exploratory_service, ui_heal_service
+
+    ctx = context or {}
     t0 = time.monotonic()
     settings = exploratory_service.get_settings(conn)
     command = str(settings.get("mcpCommand") or "")
@@ -66,22 +82,44 @@ def _run_browser_step(conn: sqlite3.Connection, step: dict[str, Any],
     url = interface_runner._substitute(str(step.get("url") or ""), variables)
     selector = interface_runner._substitute(str(step.get("selector") or ""), variables)
     value = interface_runner._substitute(str(step.get("value") or ""), variables)
+    step_name = str(step.get("name") or "")
     client = exploratory_service.McpClient(command)
     try:
         client.initialize()
         client.ensure_pinned()
-        if action == "navigate":
-            client.call_tool("browser_navigate", {"url": url})
-        elif action == "click":
-            client.call_tool("browser_click", {"selector": selector})
-        elif action == "type":
-            client.call_tool("browser_type", {"selector": selector, "value": value})
+        heal: dict[str, Any] = {}
+        try:
+            _dispatch_browser(client, action, url, selector, value)
+        except Exception as exc:  # noqa: BLE001 - 先交给自愈，救不回来才算步骤失败
+            heal = ui_heal_service.heal_step(
+                conn, client,
+                project_id=int(ctx.get("project_id") or 0),
+                action=action, selector=selector, value=value, error=str(exc),
+                page_url=url, step_name=step_name,
+                scenario_id=ctx.get("scenario_id"), step_no=ctx.get("step_no"),
+                env_id=int(ctx.get("env_id") or 0),
+            )
+            if not heal.get("healed"):
+                message = str(exc)
+                if heal.get("status") == ui_heal_service.STATUS_SUGGESTED:
+                    message = f"{str(exc)}（已给出自愈建议 {heal.get('newLocator')}，当前模式不自动重试）"
+                elif heal.get("attempted"):
+                    message = f"{str(exc)}（自愈未成功：{heal.get('reason')}）"
+                return {"passed": False, "statusCode": None,
+                        "durationMs": int((time.monotonic() - t0) * 1000),
+                        "request": {"method": "BROWSER", "url": url or selector},
+                        "response": {"body": ""}, "assertions": [],
+                        "message": message,
+                        "healed": heal if heal.get("attempted") else None}
         snap = client.call_tool("browser_snapshot", {})
+        message = ""
+        if heal.get("healed"):
+            message = f"元素定位失效已自愈：{heal.get('newLocator')}"
         return {"passed": True, "statusCode": None,
                 "durationMs": int((time.monotonic() - t0) * 1000),
                 "request": {"method": "BROWSER", "url": url or selector},
                 "response": {"body": str(snap.get("snapshot") or "")},
-                "assertions": [], "message": ""}
+                "assertions": [], "message": message, "healed": heal}
     except Exception as exc:  # noqa: BLE001 - 浏览器步骤失败记入轨迹
         return {"passed": False, "statusCode": None,
                 "durationMs": int((time.monotonic() - t0) * 1000),
@@ -240,7 +278,12 @@ def run_scenario(
         extra = step.get("extra") or {}
         stype = str(step.get("type") or "interface")
         if stype == "browser":
-            detail = _run_browser_step(conn, step, variables)
+            detail = _run_browser_step(conn, step, variables, {
+                "project_id": scenario.get("project_id"),
+                "scenario_id": scenario.get("id"),
+                "step_no": idx,
+                "env_id": env_id,
+            })
         elif stype == "database":
             detail = _run_database_step(conn, step, env, variables, scenario.get("project_id"))
         elif stype == "automation":
@@ -274,6 +317,8 @@ def run_scenario(
             "request": detail.get("request"),
             "response": detail.get("response"),
             "message": detail.get("message"),
+            # V2.9.0 UI 自愈：步骤被救回来时带证据（定位器、可信度、事件 id）
+            "healed": detail.get("healed") or None,
         })
         if not passed:
             overall = False
@@ -327,6 +372,13 @@ def run_with_data(
         "summary_json": json.dumps({"runs": runs, "failedRecords": failed_records}, ensure_ascii=False),
         "duration_ms": duration,
     })
+    # 自愈事件产生于执行过程中，比执行记录早，这里回填关联，事件页才能跳回这一次跑
+    heal_ids = [
+        int(step["healed"]["eventId"])
+        for one in runs for step in (one.get("steps") or [])
+        if isinstance(step.get("healed"), dict) and step["healed"].get("eventId")
+    ]
+    ui_heal_service.bind_run(conn, run_id=run_id, event_ids=heal_ids)
     conn.commit()
     result = {
         "runId": run_id, "runNo": run_no, "passed": passed,

@@ -384,9 +384,11 @@ watch(mode, () => {
 })
 
 onMounted(async () => {
-  const touched = modeTouched
+  const initialMode = mode.value
   await Promise.all([assistantStore.load(), assistantStore.loadHistory()])
-  if (!touched) {
+  // 加载期间用户可能已经切过模式（v-model 同步更新 ref，watcher 却要等下一拍），
+  // 只看 modeTouched 会漏掉这段竞态，把用户选的知识库直答覆盖回默认模式。
+  if (!modeTouched && mode.value === initialMode) {
     mode.value = assistantStore.defaultMode
   }
   if (messages.value.length) {

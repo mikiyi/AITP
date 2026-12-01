@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import shutil
 import sqlite3
 import sys
@@ -321,9 +322,15 @@ def section_frontend() -> None:
           and "projectApi.restore" in projects and "已删除（可恢复）" in projects)
     badge_store = source("stores/badges.ts")
     layout = source("layouts/AppLayout.vue")
+    # 持久分区集合会随业务扩（如 ui_heal 待确认事件），只断言 knowledge/todos 仍是
+    # 「进入页面不清零」的成员，不再把整个 Set 字面量写死成精确匹配。
+    persistent_match = re.search(r"PERSISTENT_SECTIONS\s*=\s*new Set\(\[([^\]]*)\]\)", badge_store)
+    persistent_members = persistent_match.group(1) if persistent_match else ""
     check("任务角标使用全量实时计数且进入页面不清零",
           "'/todos': 'todos'" in badge_store
-          and "new Set(['knowledge', 'todos'])" in badge_store
+          and persistent_match is not None
+          and "'knowledge'" in persistent_members
+          and "'todos'" in persistent_members
           and "function isOverdue" in badge_store,
           "待办是实时状态，不能走进入页面清零的未读累加")
     check("任务中心同时覆盖折叠分组与展开子项角标",

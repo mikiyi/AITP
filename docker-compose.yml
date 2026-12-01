@@ -1,0 +1,30 @@
+# AITP 本地容器部署：默认只映射到回环地址，数据与知识库落在宿主目录，便于备份与迁移。
+#
+#   docker compose up -d --build
+#   docker compose logs -f
+#   docker compose down
+#
+# 已有本机数据可直接复用：把 data/ 与 knowledge/ 放到 compose 同级目录即可。
+services:
+  aitp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aitp:${AITP_VERSION:-latest}
+    container_name: aitp
+    init: true
+    ports:
+      - "127.0.0.1:8760:8760"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ./data:/app/data
+      - ./knowledge:/app/knowledge
+      - ./logs:/app/logs
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8760/api/v1/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s

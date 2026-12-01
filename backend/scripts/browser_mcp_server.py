@@ -23,10 +23,116 @@ from typing import Any
 PINNED = [
     "browser_navigate", "browser_click", "browser_type", "browser_snapshot",
     "browser_screenshot", "browser_console_messages", "browser_network_requests",
+    "browser_find", "browser_probe",
 ]
 
 MAX_SNAPSHOT_CHARS = 4000
 MAX_EVENTS = 200
+MAX_CANDIDATES = 60
+
+#: 找候选元素时在页面上扫哪些节点：可交互 + 有身份标识的
+_FIND_SCOPE = (
+    'a,button,input,select,textarea,[role="button"],[role="link"],[role="textbox"],'
+    '[onclick],[contenteditable="true"],[data-testid],[id],[name]'
+)
+
+_FIND_JS = """(args) => {
+  const norm = (v) => String(v === null || v === undefined ? '' : v).replace(/\\s+/g, ' ').trim();
+  const cssEscape = (v) => (window.CSS && CSS.escape)
+    ? CSS.escape(String(v)) : String(v).replace(/([^\\w-])/g, '\\\\$1');
+  const cssPath = (node) => {
+    const parts = [];
+    let cur = node;
+    while (cur && cur.nodeType === 1 && parts.length < 6) {
+      if (cur.id) return '#' + cssEscape(cur.id);
+      let part = cur.tagName.toLowerCase();
+      const parent = cur.parentElement;
+      if (parent) {
+        const same = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+        if (same.length > 1) part += ':nth-child(' + (Array.from(parent.children).indexOf(cur) + 1) + ')';
+      }
+      parts.unshift(part);
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ');
+  };
+  let nodes = [];
+  let error = '';
+  if (args.selector) {
+    try { nodes = Array.from(document.querySelectorAll(args.selector)); }
+    catch (e) { error = norm(e && e.message ? e.message : e); }
+  } else {
+    nodes = Array.from(document.querySelectorAll('%s'));
+  }
+  if (args.text) {
+    const t = norm(args.text).toLowerCase();
+    nodes = nodes.filter((n) => [norm(n.innerText), norm(n.value), norm(n.getAttribute('aria-label')),
+      norm(n.getAttribute('placeholder')), norm(n.getAttribute('title')), norm(n.getAttribute('name'))]
+      .join(' ').toLowerCase().includes(t));
+  }
+  const out = [];
+  for (const n of nodes.slice(0, %d)) {
+    const rect = n.getBoundingClientRect();
+    const style = window.getComputedStyle(n);
+    out.push({
+      tag: n.tagName.toLowerCase(),
+      id: norm(n.id),
+      name: norm(n.getAttribute('name')),
+      type: norm(n.getAttribute('type')),
+      testid: norm(n.getAttribute('data-testid')),
+      aria: norm(n.getAttribute('aria-label')),
+      placeholder: norm(n.getAttribute('placeholder')),
+      title: norm(n.getAttribute('title')),
+      text: norm(n.innerText || n.value).slice(0, 120),
+      visible: rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none',
+      disabled: !!n.disabled,
+      cssPath: cssPath(n),
+    });
+  }
+  return { elements: out, total: nodes.length, error, url: location.href };
+}""" % (_FIND_SCOPE, MAX_CANDIDATES)
+
+
+def _attr(value: str) -> str:
+    """CSS 属性选择器取值：JSON 引号转义与 CSS 字符串字面量兼容。"""
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _candidates(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把 DOM 描述转成 Playwright 定位器候选，按可信度从高到低排。
+
+    id / data-testid 最稳，其次 name、aria-label、placeholder，再次可见文本，
+    最后才是位置路径——位置路径改版即失效，只当兜底。
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(selector: str, kind: str, element: dict[str, Any], score: float) -> None:
+        if not selector or selector in seen:
+            return
+        seen.add(selector)
+        out.append({"selector": selector, "kind": kind, "score": score,
+                    "text": element.get("text") or "", "visible": bool(element.get("visible"))})
+
+    for el in elements:
+        tag = str(el.get("tag") or "")
+        if el.get("id"):
+            add("#" + str(el["id"]), "id", el, 0.95)
+        if el.get("testid"):
+            add(f"[data-testid={_attr(el['testid'])}]", "testid", el, 0.9)
+        if el.get("name"):
+            add(f"{tag}[name={_attr(el['name'])}]" if tag else f"[name={_attr(el['name'])}]",
+                "name", el, 0.8)
+        if el.get("aria"):
+            add(f"[aria-label={_attr(el['aria'])}]", "aria", el, 0.7)
+        if el.get("placeholder"):
+            add(f"[placeholder={_attr(el['placeholder'])}]", "placeholder", el, 0.65)
+        if el.get("text") and tag in ("a", "button", "label", "span", "div", "li", "td"):
+            # 松散文本匹配：不引号包裹，取前 60 字符，避免长文本被截断后永远匹配不上
+            add(f'text={str(el["text"])[:60].replace(chr(34), "").strip()}', "text", el, 0.55)
+        if el.get("cssPath"):
+            add(str(el["cssPath"]), "path", el, 0.3)
+    return out
 
 
 class RealBrowser:
@@ -115,10 +221,48 @@ class RealBrowser:
         elif name == "browser_network_requests":
             payload = {"requests": self._requests}
             self._requests = []
+        elif name == "browser_find":
+            # 只读：扫一遍 DOM 给出候选定位器，不点击、不改页面
+            found = page.evaluate(_FIND_JS, {
+                "selector": str(args.get("selector") or ""),
+                "text": str(args.get("text") or ""),
+            })
+            elements = found.get("elements") if isinstance(found, dict) else []
+            payload = {
+                "candidates": _candidates(list(elements or [])),
+                "elements": list(elements or []),
+                "total": int(found.get("total") or 0) if isinstance(found, dict) else 0,
+                "error": str(found.get("error") or "") if isinstance(found, dict) else "",
+                "url": str(page.url),
+            }
+        elif name == "browser_probe":
+            # 只读：验证一个定位器是否唯一命中且可见，作为重试前的判据
+            selector = str(args.get("selector") or "")
+            payload = self._probe(page, selector)
         else:
             raise ValueError(f"未知工具：{name}")
         return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
                 "isError": False}
+
+    @staticmethod
+    def _probe(page: Any, selector: str) -> dict[str, Any]:
+        import contextlib
+
+        if not selector:
+            return {"ok": False, "matched": 0, "visible": False, "error": "定位器为空"}
+        try:
+            locator = page.locator(selector)
+            matched = int(locator.count())
+            visible = bool(matched and locator.first.is_visible())
+            text = ""
+            if matched:
+                with contextlib.suppress(Exception):
+                    text = str(locator.first.inner_text(timeout=2000))[:200]
+            return {"ok": matched == 1 and visible, "matched": matched, "visible": visible,
+                    "ambiguous": matched > 1, "text": text, "url": str(page.url)}
+        except Exception as exc:  # noqa: BLE001 - 定位器非法是自愈的常态，不作为调用失败
+            return {"ok": False, "matched": 0, "visible": False,
+                    "error": str(exc).splitlines()[0][:200]}
 
     def close(self) -> None:
         import contextlib

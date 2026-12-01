@@ -321,9 +321,11 @@
         </div>
         <div v-for="(run, ri) in result.runs" :key="ri" class="scenario-replay__run">
           <div v-if="result.runs.length > 1" class="scenario-replay__record muted">数据记录 {{ ri + 1 }}</div>
-          <div v-for="s in run.steps" :key="s.stepNo" class="scenario-replay__step" :class="{ 'is-fail': !s.passed }">
+          <div v-for="s in run.steps" :key="s.stepNo" class="scenario-replay__step" :class="{ 'is-fail': !s.passed, 'is-healed': !!s.healed?.healed }">
             <div class="scenario-replay__step-head">
               <el-tag size="small" :type="s.passed ? 'success' : 'danger'" effect="plain">{{ s.passed ? '通过' : '失败' }}</el-tag>
+              <el-tag v-if="s.healed?.healed" size="small" type="warning" effect="plain">已自愈</el-tag>
+              <el-tag v-else-if="s.healed?.attempted" size="small" type="info" effect="plain">自愈未成功</el-tag>
               <strong>{{ s.stepNo }}. {{ s.name }}</strong>
               <span class="muted">
                 <template v-if="s.request.method !== 'APP'">HTTP {{ s.statusCode ?? '-' }} · </template>{{ s.durationMs }} ms
@@ -334,6 +336,12 @@
             <div v-if="s.request.method === 'DB' && s.request.body" class="muted text-mono scenario-replay__url">{{ s.request.body }}</div>
             <div v-if="s.request.method === 'SCRIPT'" class="muted text-mono scenario-replay__url">自动化脚本 {{ s.request.url }}</div>
             <div v-if="s.request.method === 'APP'" class="muted text-mono scenario-replay__url">App 动作 {{ s.request.url }}</div>
+            <div v-if="s.healed?.attempted" class="muted scenario-replay__healed">
+              <template v-if="s.healed.healed">
+                原定位器已失效，本轮改用 {{ s.healed.newLocator }}（可信度 {{ (s.healed.confidence ?? 0).toFixed(2) }}）重试通过。元素库未自动改动，请到「UI 自愈」页确认写回。
+              </template>
+              <template v-else>自愈未生效：{{ s.healed.reason || '候选均未通过验证' }}</template>
+            </div>
             <div class="scenario-replay__waterfall" :title="`${s.durationMs} ms`">
               <i :style="{ width: waterfallWidth(s) + '%' }" :class="s.passed ? 'ok' : 'bad'" />
               <span class="muted">{{ s.durationMs }} ms</span>
@@ -364,6 +372,7 @@ import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { apiScenarioApi, automationApi, reportApi, settingsApi, sqlScriptApi, testEnvApi } from '@/api'
 import type {
   ApiScenario,
+  ApiScenarioRunRecord,
   ApiScenarioRunResult,
   ApiScenarioStep,
   ApiScenarioStepResult,
@@ -417,7 +426,7 @@ const replayVisible = ref(false)
 const result = ref<ApiScenarioRunResult | null>(null)
 const runScenarioId = ref<number | null>(null)
 const trend = ref<{ points: { runNo: string; passed: boolean; durationMs: number; createdAt: string }[]; total: number; passRate: number | null } | null>(null)
-const prevRun = ref<ApiScenarioRunResult | null>(null)
+const prevRun = ref<ApiScenarioRunRecord | null>(null)
 const bugging = ref(false)
 const reporting = ref(false)
 
@@ -445,7 +454,7 @@ const clusters = computed(() => {
 
 const diff = computed(() => {
   const cur = result.value?.runs[0]?.steps ?? []
-  const prev = prevRun.value?.runs[0]?.steps ?? []
+  const prev = prevRun.value?.summary?.runs?.[0]?.steps ?? []
   if (!prev.length) return []
   return cur.map((s, i) => ({ name: s.name, now: s.passed, prev: prev[i]?.passed ?? false }))
     .filter((d) => d.now !== d.prev)
@@ -735,8 +744,10 @@ watch(() => appStore.currentProjectId, () => reload())
 .scenario-replay__record { font-size: 12px; margin-bottom: 4px; }
 .scenario-replay__step { border: 1px solid var(--aitp-border); border-left: 3px solid var(--el-color-success); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
 .scenario-replay__step.is-fail { border-left-color: var(--el-color-danger); }
+.scenario-replay__step.is-healed { border-left-color: var(--el-color-warning); }
 .scenario-replay__step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .scenario-replay__url { font-size: 12px; margin: 4px 0; word-break: break-all; }
+.scenario-replay__healed { font-size: 12px; margin: 4px 0; }
 .scenario-replay__asserts { font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
 .scenario-replay__asserts .ok { color: var(--el-color-success); }
 .scenario-replay__asserts .bad { color: var(--el-color-danger); }

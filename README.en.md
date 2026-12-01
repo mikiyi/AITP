@@ -4,7 +4,7 @@ English | [简体中文](README.md)
 
 A personal AI testing workstation — **single-user, local-first, offline-capable** — a quality-control tool built around **prompt engineering and data masking for LLM calls**.
 
-Current version **v2.8.1**: the same value served by `aitp.__version__`, `db/migrator.py::APP_VERSION`,
+Current version **v2.9.1**: the same value served by `aitp.__version__`, `db/migrator.py::APP_VERSION`,
 the `appVersion` field of `GET /api/v1/health` and the `app_version` recorded by each migration.
 
 It folds the AI lab, test cases, defects, log analysis, SQL analysis, regression, reports, knowledge base, task list and workspace configuration into one closed loop of LLM-assisted testing:
@@ -55,9 +55,34 @@ python tools/eval_toolkit/build_config.py      # generate the Promptfoo config
 
 **Data boundary**: the engine is open source, the evaluation corpus is not. Only public-rule demo cases ship in this repository — no real business samples or customer data.
 
-- **Numbers**: 90 migrations (up to 093), 562 `/api/v1` routes across 51 blueprints, 89 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 89 items)
+- **Numbers**: 93 migrations (up to 096), 577 `/api/v1` routes across 52 blueprints, 92 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 92 items)
 
 Design notes: [EVAL.md](EVAL.md).
+
+## v2.9.1 changes (release wrap-up: containers / offline package / CI and MCP examples)
+
+- **Containers**: multi-stage `Dockerfile` (Node 20 builds the frontend → Python 3.11 runtime) and `docker-compose.yml`; publishes only `127.0.0.1:8760`, mounts `data/`, `knowledge/` and `logs/` from the host, ships a healthcheck and `fonts-noto-cjk` for Chinese PDF export. Inside the container it listens on `0.0.0.0` with `AITP_ALLOW_PUBLIC_BIND=1`; the host mapping stays loopback-only.
+- **Offline package**: `tools/package_offline.py` builds a versioned zip (source + prebuilt frontend + wheelhouse for the current platform + `install_offline.sh/.bat` + `MANIFEST.json`). On an isolated machine: unzip, create a venv and `pip --no-index` install; neither installation nor startup needs Node.
+- **5-minute demo**: root `DEMO.md` walks through demo project → requirement-to-case pipeline (review / adopt) → execution and evidence → optional UI self-healing → reports and release readiness; demo data comes from `seed_demo.py --append` or the first-launch tour, fully offline.
+- **CI templates**: new `.gitlab-ci.yml` runs the same full gate suite as GitHub Actions and Gitee Go; `examples/ci/` contains GitHub Actions / GitLab CI templates that trigger AITP from the project under test (CI token creates a run → poll → non-zero exit on failures).
+- **MCP examples**: `examples/mcp/` shows the built-in MCP endpoint (read tools + defect draft) for Cursor, the browser MCP server config for Claude Desktop, and how to use the mock server.
+- **Release-asset gate**: new `check_release_assets` keeps the version consistent across `__init__` / migration constant / MCP server / package.json / README / in-app help, and verifies every release asset (container files, offline script, demo, CI, MCP examples, `.dockerignore` exclusions).
+- **Version**: v2.9.1; no new migrations (still 93 files / up to 096), 577 endpoints across 52 blueprints, 92 deterministic gates, 97 E2E cases.
+
+## v2.9.0 changes (UI self-healing + requirement-to-case pipeline)
+
+- **Three-level healing mode**: switch off / suggest only / verify-then-retry (default: auto) at the top of the UI Self-Healing page; the mode is stored globally with an audit trail. Writing back to the element library (Page Object) is always manual — the program never edits it on its own
+- **Scenario step healing**: when a click/type step fails to locate its element, the same browser session looks for candidates (heal cache → element library → read-only `browser_find` scan), verifies a unique visible match with `browser_probe`, then retries that step; successful heals are marked "healed" in the replay panel together with the replacement locator and an "element library unchanged" note
+- **Script failure suggestions**: when a Web/App automation script fails, the failing locator is extracted from stderr and matched against the element library, and same-page elements with similar names are suggested; the script session is already closed, so nothing is retried automatically — confirming the write-back fixes the next run, while suggestions never touch the script or the library by themselves
+- **Events and review**: event list filters by status / source / project; the detail panel shows the raw failure, candidates, probe and retry evidence; single and batch confirm/reject are supported, rejections may carry a reason stored as the review note; terminal events cannot be processed again, and cross-project or illegal requests are rejected
+- **Metrics and reminders**: stat cards (total / healed / failed / pending / heal rate / cached locators), a 14-day trend, failure-kind distribution and top pages; pending events feed the UI Self-Healing nav badge, cleared like the todos and knowledge badges once processed; the element library shows heal count and last-healed time
+- **Scope boundaries**: only locator-driven actions (click / type) are healed — assertion and environment failures are never "healed"; candidates below the confidence threshold are rejected; same page + same action locators are cached and skip the DOM scan; duplicate suggestions for the same element within 24 hours are suppressed
+- **Degradation**: when the MCP server lacks `browser_find` / `browser_probe` the feature stays off and steps keep failing as before; a failed suggestion run never affects the script result
+- **Quality (self-healing)**: migrations 094 (heal events / cache / element stats / mode) and 095 (review note and source index), plus `check_ui_heal.py` (76 assertions) and E2E `29-ui-heal.spec.ts`
+- **Requirement-to-case pipeline**: the AI pipeline page gains a "requirement → cases" mode alongside free orchestration — same page, mutually exclusive, no new menu. Picking a requirement runs a fixed three-step template (requirement review `requirement_confirm` → test-point breakdown `testpoint_generation` → case generation `case_generation`); step 3 consumes the test-point artifact via the `artifact:testpoints` placeholder. It runs on the existing composite engine — no second execution wheel
+- **Draft isolation and human gate**: review notes, test-point trees and case drafts only land in `biz_ai_pipeline_run` / `biz_ai_pipeline_artifact`. The status machine is `running → awaiting_review → adopted` plus `failed` / `cancelled` — a model run waiting for human review is never a success. Reviewers approve or reject (with a note), adoption is idempotent, running jobs can be cancelled; only "adopt as formal assets" materialises the module tree and formal cases (source `ai_generated`, status `not_executed`), with zero formal-DB writes before adoption
+- **Deterministic coverage audit**: test-point leaves are matched with ASCII-word + Chinese-bigram tokens (leaf hit-rate threshold 0.5), producing critical items / warnings, the leaf coverage rate and per-leaf details. The gate defaults to warn-only and can be switched to block-on-failure (config key `ai.pipeline.coverage_gate_mode`)
+- **Quality (pipeline)**: migration 096 (pipeline run and artifact tables), six `/lab/pipeline/runs` routes on the `lab` blueprint (start / list / detail / review / adopt / cancel), plus `check_pipeline_artifacts.py` (53 assertions) and E2E `30-pipeline-flow.spec.ts` (3 cases: happy-path adoption and materialisation, reject-without-materialisation plus project isolation and status filters, and mode mutual exclusion)
 
 ## v2.8.1 changes (test nodes and project collaboration)
 
@@ -135,6 +160,8 @@ Design notes: [EVAL.md](EVAL.md).
 
 ## Running demo
 
+Want to try it yourself? See **[DEMO.md](DEMO.md)** — a 5-minute walkthrough from the demo project through the requirement-to-case pipeline to adoption, execution and reports (fully offline).
+
 Both demos below run on a **local Ollama mock model** (`docs/screenshots/` holds real screenshots, not mockups):
 
 **AI capability cards · test-case generation** — pick a capability card → fill in the requirement → the local model produces structured test cases (positive / exception / boundary / interface), exportable to Excel/Word or adopted as cases in one click:
@@ -193,6 +220,28 @@ stop.bat          :: Windows
 
 The launcher checks the port first: if AITP is already running it just opens the page; if the port is taken by another program it exits with a clear error.
 
+### Docker
+
+```bash
+docker compose up -d --build     # build and start, loopback-only on 127.0.0.1:8760
+docker compose logs -f
+docker compose down
+```
+
+- Data persists on the host in `./data`, `./knowledge` and `./logs`; existing local data is reused as-is.
+- Multi-stage build: Node 20 for the frontend, Python 3.11 for runtime; includes a healthcheck and CJK fonts.
+- Loopback-only by default; exposing it to a LAN requires changing the mapping and assessing `AITP_ALLOW_PUBLIC_BIND=1`.
+
+### Offline package
+
+```bash
+python tools/package_offline.py              # dist/aitp-offline-v<version>-<platform>.zip
+python tools/package_offline.py --no-wheels  # structure-only check (install needs network)
+```
+
+The zip carries source, the prebuilt frontend, dependency wheels for the current platform and installers.
+On the isolated machine unzip it, run `install_offline.bat` (Windows) or `bash install_offline.sh`, then `start.bat` / `./start.sh`. Node.js is not needed there.
+
 ### Requirements
 
 - Python 3.11+ (3.11 / 3.12 are fully gate-verified; 3.13 works, numpy switches to 2.x automatically)
@@ -203,7 +252,7 @@ The launcher checks the port first: if AITP is already running it just opens the
 
 ## Feature map
 
-Frontend: 65 routes / 69 page components. Backend: 51 blueprints / 562 endpoints, all under `/api/v1`.
+Frontend: 66 routes / 70 page components. Backend: 52 blueprints / 577 endpoints, all under `/api/v1`.
 
 ### First-launch tour and demo project
 
@@ -299,6 +348,8 @@ Page: **My todos** (`/todos`)
 | Execution matrix (GAP-43) | Fan a batch of cases across multiple environments × endpoints (app servers), dispatch once and really run each cell; per-case cross-cell attribution (common pass / common failure / env-specific / endpoint-specific / mixed); one-click defect conversion for common failures with evidence attached; production environments require explicit confirmation to dispatch |
 | Quality insights | Cross-run failure clustering: failures from the recent N runs are clustered by a normalized title + actual-result signature with counts, involved cases, source runs, first/last seen and per-run trend; change impact: maintain case dependencies (same project, no self-dependency, no cycles) and compute the affected set from direct changes + requirement links + reverse-dependency BFS, annotated with the failure rate over the last 20 runs |
 | AI evaluations (v2.8) | Entry lives under AI lab → AI evaluations, with configs and judges under Settings → AI settings → AI evaluation config. Five tabs on one page (suites / cases / runs / quality / gates): each tab places its primary action on the same row as "Back to suite list", with Back on the left and the action on the right; visibility is private / holdout / public (holdout cannot be exported), and EC numbers auto-increment per suite; 18 metrics, with ratios carrying 95% Wilson intervals — fewer than 30 samples only produces per-case evidence, fewer than 200 caps the conclusion at warn, and 200+ can pass/fail; judge calibration reports κ and false-pass; reruns of the same suite/version/config reuse the run by run_key, resumed runs only fill unfinished cases, and a reaper fails stale heartbeats; four-state gate conclusion (insufficient / warn / pass / fail) where only the five pre-registered primary metrics can fail, and `eval_gate_cli` turns the verdict into a CI exit code |
+| UI self-healing | Instead of rebuilding after an element redesign, Web scenario click/type steps that fail to locate their element look for candidates inside the same browser session (heal cache → element library → read-only `browser_find` scan), verify a unique visible match with `browser_probe` and retry that step; a successful heal is marked "healed" with the replacement locator. Three modes — off / suggest only / verify-then-retry (default) — are switched at the top of the page with an audit trail; failed Web/App automation scripts get element-library candidates extracted from stderr (no live session, so suggestions only), and the event page filters by status/source/project with single and batch confirm/reject (rejections keep a review note) while terminal events cannot be processed twice. Element-library write-back is always manual — healing only changes "this one step"; stat cards, a 14-day trend, failure-kind/top-page distributions and a pending nav badge surface the results; assertion and environment failures are never healed |
+| Requirement-to-case pipeline (v2.9) | Lives in the "requirement → cases" mode of the AI pipeline page under AI lab (mutually exclusive with free orchestration, no new menu): picking a requirement runs the fixed three steps requirement review → test-point breakdown → case generation, reusing the composite engine and the `artifact:testpoints` placeholder. Run statuses are `running` / `awaiting_review` / `adopted` / `failed` / `cancelled` — awaiting review is not success. Drafts only reach the pipeline artifact tables; only adoption writes the module tree and formal cases (`ai_generated` / `not_executed`). Adoption is idempotent, reviews can be rejected with a note, running jobs can be cancelled, and the coverage audit reports critical items / warnings and per-leaf token hit rates with a warn-only (or switchable block) gate. Run history is status-filterable and project-scoped |
 | Web exploratory testing (GAP-45) | An MCP-driven real browser (started by the `mcpCommand` you configure under "Exploratory testing settings"; `backend/scripts/browser_mcp_server.py`) explores in a read-snapshot → decide → act → observe loop, finding gaps that scripted cases miss; normal steps keep evidence at the configured per-step screenshot count, anomalous steps force 3 screenshots plus a dual-anchor ±N-second log slice, network snapshot, console errors and traceId as an evidence pack; password/token inputs are masked per PII rules; findings go to the pending pool for human review first and only become defects after approval |
 | AITP MCP server | `POST /api/v1/mcp` (JSON-RPC 2.0: initialize / tools/list / tools/call / ping), off by default, loopback only, optional Bearer token; read-only tools cover projects / cases / requirements / runs / defects / quality insights, the write tool `bugs.draft.create` requires explicit write access and only writes a pending draft; the plaintext token is shown once on generate/rotate, while history keeps the mask, status, last-used time and client with disable/re-enable/delete; every call is logged in `sys_mcp_call_log` |
 | Knowledge / report fragment reuse (GAP-42) | A fragment is maintained once in its source project; target reports register a reference and rendering / export reads the body live, avoiding drifting copies; referenced fragments cannot be deleted |
@@ -427,7 +478,7 @@ cd frontend && npm run build                                              # fron
 - Any new gate script dropped into `backend/scripts` named `check_*.py` is picked up
   automatically without touching the runner.
 
-Gate inventory (the runner executes 89 items: 89 `check_*.py` scripts minus `check_ai_live`, plus `smoke_api.py`; the table lists all 89 check scripts, including the excluded `check_ai_live`, plus smoke, for 90 rows):
+Gate inventory (the runner executes 92 items: 92 `check_*.py` scripts minus `check_ai_live`, plus `smoke_api.py`; the table lists all 92 check scripts, including the excluded `check_ai_live`, plus smoke, for 93 rows):
 
 | Script | Covers | When it fails, look at |
 | --- | --- | --- |
@@ -478,6 +529,7 @@ Gate inventory (the runner executes 89 items: 89 `check_*.py` scripts minus `che
 | `check_output_schema.py` | Output structure validation: JSON Schema for four capabilities, blocking missing fields and type mismatches, retry semantics (GAP-28) | `backend/aitp/ai/output_schema.py` and the capability mapping |
 | `check_p2.py` | P2 closure: schedule CRUD / trigger-now / due `_tick` dispatch, execution metrics, JMeter load model emitting `-Jthreads`, browser steps inside API scenarios (mock MCP); schedules carry SCH numbers, a script counts as "in use" only when referenced by a scenario automation step with refs returning the scenario SCN numbers (schedule-only references and execution history do not count), scenario disabled status persists while invalid status values are rejected | `api/schedules.py`, `services/test_schedule_service.py::_tick`, `services/automation_service.py::_jmeter_command` |
 | `check_pagination.py` | List pagination and cursor continuation: no endpoint dumps whole tables, `total` matches row count, case tree pages by `afterId` (GAP-25) | `common/pagination.py` and the list endpoints |
+| `check_pipeline_artifacts.py` | Requirement-to-case pipeline: the fixed three-step template and `artifact:testpoints` placeholder, run status machine (awaiting review is never success), approve/reject with terminal guards, idempotent adoption with zero formal-DB writes beforehand, module-tree and case materialisation after adoption (`ai_generated` / `not_executed`), cancel semantics, leaf-token coverage audit with warn/block gate modes, and project isolation | `services/pipeline_service.py`, `services/pipeline_coverage.py`, `repositories/pipeline_repo.py` and the `/lab/pipeline/runs` routes in `api/lab.py` |
 | `check_portability.py` | Cross-platform delivery: preflight, PDF CJK fonts, secret-store fallback, script portability | printed platform-specific checks (never writes the real DB) |
 | `check_prompt_regression.py` | Prompt-effect regression set: offline mock batch plus six-metric baseline (pass rate, retention rate, completeness, duplicate rate, issue count, prompt size) so edits are comparable (GAP-31) | `backend/prompts/regression/` samples and baseline file |
 | `check_prompts.py` | Prompt library: parseable, variables complete, no render leftovers, capability alignment | `backend/prompts` YAML and capability mapping |
@@ -486,7 +538,9 @@ Gate inventory (the runner executes 89 items: 89 `check_*.py` scripts minus `che
 | `check_report_trends.py` | Report trends and version diff (GAP-12) | report export and trend aggregation |
 | `check_report_xss.py` | Markdown sanitising for the HTML / print report export: `attr_list`, `javascript:` links and raw HTML never reach the exported file, while normal tables, code blocks and safe links survive (render layer only, no DB, no model) | the sanitizer branch in `services/report_exporter.py` |
 | `check_regression_flow.py` | Regression checklist rework: list progress aggregation and the four-state rollup (draft / ready / executing / done), change scope derived from the project version without calling a model, two-stage AI generation (draft is read-only until adopted, append keeps the original sequence, replace soft-deletes with an evidence-aware warning), per-item save-on-edit and reusing an already stored evidence row when a manual item is marked passed before filling evidence | `services/regression_service.py` (`suggest_scope` / `draft_items` / `adopt_items` / `update_item`) and `repositories/regression_repo.py::sync_status` |
+| `check_release_assets.py` | Release asset consistency: the version matches in `__init__` / migration constant / MCP server / package.json / README / in-app help, Dockerfile and compose semantics, `.dockerignore` excludes sensitive directories, the offline-package script compiles and emits installers, and `DEMO.md`, GitLab CI and CI/MCP examples are present | the assertions in `backend/scripts/check_release_assets.py` |
 | `check_update.py` | In-app updates: explicit degradation when git is missing, version probing, dirty-worktree refusal, fast-forward merge, frontend rebuild and deploy logging | `services/update_service.py` and `api/update.py` |
+| `check_ui_heal.py` | UI self-healing: three modes and invalid-mode rejection, failure classification, candidate pool order, read-only probe and confidence threshold, cache hits skipping the DOM scan, event persistence and terminal guards, manual element-library write-back, script-failure suggestions (stderr locator → library candidates, no auto-retry, 24h dedupe), batch review, source filter, metric distributions and the 14-day trend, and the pending nav badge | `services/ui_heal_service.py` and `api/ui_heal.py` |
 | `check_usability_flow.py` | Cross-product usability invariants: execution-status sources, disabled-scenario rejection, idempotent result history, completed-round freezing, project deletion impact/restore, revoked-knowledge recovery, and frontend save/close guards, error states, deep links, metric direction and scope switching | `check_usability_flow.py` and E2E `27-usability-flow.spec.ts` |
 | `check_residual.py` | Standalone data pools (CRUD, duplicate-name guard, parse preview, `pool:<name>` consumed by scenario data driving); per-round environment-diff attribution (env-sensitive / consistent failure / no baseline / environment not bound); `automation.auto_bug` off by default, on it converts a failed run into one bug and never a second time | `repositories/data_pool_repo.py`, `services/auto_bug_service.py` and the round attribution logic |
 | `check_routing.py` | Routing regression: 23 capability cards, each representative input must route correctly | routing rules and card config |
@@ -528,24 +582,30 @@ output tail the runner prints for failed scripts.
 
 ### CI and protected branches (manual remote setup)
 
-The repo ships `.github/workflows/gates.yml` and `.workflow/gates.yml` (Gitee Go): install
-dependencies, build the frontend, start the local service, run `run_all_checks.py`, and upload
-the JSON report as an artifact. Neither workflow can be executed locally; treat the first remote
-run as the source of truth. On CI `check_isolation_matrix` is excluded via `--skip-name`
-(long-running audit, timing-sensitive), and `check_ai_live` is permanently excluded by the runner.
+The repo ships `.github/workflows/gates.yml`, `.gitlab-ci.yml` and `.workflow/gates.yml` (Gitee Go):
+install dependencies, build the frontend, start the local service, run `run_all_checks.py`, and
+upload the JSON report as an artifact (the GitLab job is also named `gates`). These workflows cannot
+be executed locally; treat the first remote run as the source of truth. On CI `check_isolation_matrix`
+is excluded via `--skip-name` (long-running audit, timing-sensitive), and `check_ai_live` is
+permanently excluded by the runner.
 
 - GitHub: Settings -> Branches -> branch protection rule, enable "Require status checks to pass"
   and select the check named `gates` (must match the job name in the workflow).
 - Gitee: enable Gitee Go for the repository (Settings -> Gitee Go), then require the pipeline
   check named `gates` for merge requests (matching the job name in `.workflow/gates.yml`;
   exact fields follow official Gitee Go docs).
+- GitLab: Settings -> Merge requests -> Status checks, select `gates`.
+
+**Triggering AITP from another project** (not the repo's own gates): templates in `examples/ci/`
+use a CI token to call `POST /api/v1/ci/runs`, poll `GET /api/v1/ci/runs/<id>`, and exit non-zero
+when any case fails. MCP integration samples live in `examples/mcp/`.
 
 ---
 
 ## End-to-end tests (E2E)
 
 Playwright-based full-flow E2E tests live in `frontend/e2e/`, configured by `frontend/playwright.config.ts`.
-Currently **27 specs / 88 cases**, run serially; spec code shares the strict type check with the frontend (`tsconfig.e2e.json`).
+Currently **29 specs / 97 cases**, run serially; spec code shares the strict type check with the frontend (`tsconfig.e2e.json`).
 The harness boots an **isolated environment** (separate backend on 8762 + temp DB, mock model on
 18790/18791, vite on 5399) and never touches the live 8760 service or `data/aitp.db`; teardown kills the
 process tree and removes the temp directory.
@@ -565,6 +625,8 @@ cd frontend && npx playwright test               # serial, workers=1
 - **V2.7 platform spec** (`21`): App scenario creation and execution (via the `mock_adb.py` stub, covering both pass and fail assertions), notification template preview and email channel save, defect draft confirm and ignore, MCP settings plus JSON-RPC calls (`tools/list` / `tools/call` / write-tool guard), one-time token reveal and old-token invalidation after rotation, and quality-insight failure clustering with change impact.
 - **V2.8 evaluation spec** (`22`): create a suite and case in the UI → run replay → 18 metrics / per-case results / gate verdict; idempotent rerun reuses the same run; frozen-case edit/delete denied (160110), suite with runs undeletable (160101), holdout export denied (160107), empty-suite run rejected (100100), duplicate suite names and disabled tabs in the empty state.
 - **Usability spec** (`27`): local round drafts are saved before completion and locked afterwards with filterable summaries; defect editing protects unsaved changes; a disabled scenario cannot be triggered from the UI and is still rejected when its execution endpoint is called directly; deleted projects can be found through the recovery filter and restored with their historical assets; validation-task links open the exact task detail.
+- **UI self-healing spec** (`29`): a real mock MCP run heals a broken locator in-session and is marked "healed" in both replay and event pages; the element library only changes after a manual confirm; switching to off survives a refresh and stops healing; suggest mode only records suggestions and rejections require a reason stored as the review note; script failures produce library suggestions, the metrics panel (14-day trend) renders, and batch rejection records its reason; empty projects show an empty state and invalid modes are rejected.
+- **Requirement-to-case pipeline spec** (`30`): happy path (start disabled until a requirement is picked, run lands in "awaiting review", three step artifacts and coverage leaf rate, zero formal cases before adoption, eight formal cases plus the requirement module tree after adoption, state restored after reload); reject without materialisation plus project-isolation empty state and run-status filters; free orchestration and the requirement template are mutually exclusive and never share data.
 - **Regression checklist spec** (`26`): list page shows only global state (progress column, merged version column, delete with a confirmation that does nothing until confirmed) and the title opens the refreshable detail page; manual path — add items one by one, save-on-edit in the row, passing without evidence opens the evidence dialog, a full reload restores results and notes; AI two stages (scope drafted from the project version → draft leaves the items untouched → append keeps sequence numbers, replace warns before soft-deleting); auto items stay read-only with no manual result or evidence control.
 - Every step asserts a business result, not just "no error"; elements are re-located after page changes, never reusing stale refs.
 - Results: `frontend/e2e/results.json` + console list; failures keep trace/screenshots.
@@ -577,12 +639,16 @@ cd frontend && npx playwright test               # serial, workers=1
 ## Directory layout
 
 ```
+Dockerfile / docker-compose.yml  container deployment
+DEMO.md                          5-minute walkthrough
+examples/                        CI (GitHub Actions / GitLab CI) and MCP samples
+tools/                           offline-package builder
 backend/
   aitp/
-    api/          51 blueprints / 562 endpoints
+    api/          52 blueprints / 577 endpoints
     ai/           resolver, client, masking, adapters, cost, output_schema
     common/       constants, validation, pagination, keystore, security utilities
-    db/           connections and migrations (90 files)
+    db/           connections and migrations (93 files)
     repositories/ parameterized SQL repository layer
     services/     knowledge persistence, report export, backup/restore, execution matrix, retention/archival, exploratory testing, external import
     prompts/      prompt template library
@@ -593,7 +659,7 @@ frontend/
   src/
     api/          unified request layer
     components/   shared components
-    views/        69 page components
+    views/        70 page components
   e2e/            Playwright end-to-end tests (isolated harness)
 data/             runtime data (SQLite, logs, keystore, archives, defect screenshots in bug-screenshots/, exploratory screenshots and log slices, execution media in exec-media/, auth sessions in auth-sessions/)
 knowledge/        Markdown knowledge base storage
@@ -606,7 +672,11 @@ knowledge/        Markdown knowledge base storage
 ```bash
 python backend/scripts/init_db.py        # initialize database and migrations
 python backend/scripts/seed_demo.py      # write demo data into data/demo.db
+python backend/scripts/seed_demo.py --db data/aitp.db --append  # append the demo project only
 ```
+
+Or skip the CLI: the first-launch tour / project empty state can inject the demo project in one click.
+The full walkthrough is in [DEMO.md](DEMO.md).
 
 Copy `.env.example` to `.env` and adjust as needed (`.env` is never committed).
 

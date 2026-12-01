@@ -98,6 +98,8 @@ import type {
   NotificationChannel,
   NotificationChannelList,
   NotificationLogPage,
+  PipelineRun,
+  PipelineRunList,
   PipelineResult,
   PreflightResult,
   Project,
@@ -142,6 +144,7 @@ import type {
   DataPool,
   EnvDiffResult,
   ApiScenario,
+  ApiScenarioRunRecord,
   ApiScenarioRunResult,
   InterfaceBatchResult,
   InterfaceExecution,
@@ -547,7 +550,7 @@ export const apiScenarioApi = {
     return post<ApiScenarioRunResult>(`/api-scenarios/${id}/run${suffix}`, body)
   },
   runs: (id: number, query: Record<string, unknown> = {}) =>
-    get<PagePayload<ApiScenarioRunResult>>(`/api-scenarios/${id}/runs`, query as never),
+    get<PagePayload<ApiScenarioRunRecord>>(`/api-scenarios/${id}/runs`, query as never),
   trend: (id: number) => get<{ points: { runNo: string; passed: boolean; durationMs: number; createdAt: string }[]; total: number; passRate: number | null }>(`/api-scenarios/${id}/trend`),
   toBug: (id: number, runId: number) => post<{ bugId: number; bugNo: string }>(`/api-scenarios/${id}/runs/${runId}/to-bug`, {}),
   reportUrl: (id: number, runId: number) =>
@@ -997,6 +1000,29 @@ export const labApi = {
   /** 停止本机正在跑的顺序执行；当前步骤结束后生效。 */
   compositeCancel: (body: { sessionId?: number | null } = {}) =>
     post<{ cancelled: number }>('/lab/composite/cancel', body),
+  /** 需求→用例流水线：评审 → 测试点 → 用例 → 覆盖门禁，跑完进人工审核。 */
+  startPipeline: (body: {
+    projectId: number
+    requirementId: number
+    gateMode?: 'warn' | 'block'
+    caseTypes?: string[]
+    count?: number
+    profileId?: number | null
+    sessionId?: number | null
+  }) => postLong<PipelineRun>('/lab/pipeline/runs', body),
+  /** 按项目列流水线运行。 */
+  pipelineRuns: (projectId: number, query: { status?: string; pageNum?: number; pageSize?: number } = {}) =>
+    get<PipelineRunList>('/lab/pipeline/runs', { projectId, ...query } as never),
+  /** 运行详情：步骤、门禁、评审、采纳结论与全部产物。 */
+  pipelineRun: (id: number, projectId: number) =>
+    get<PipelineRun>(`/lab/pipeline/runs/${id}`, { projectId } as never),
+  /** 人工评审：approved 才能采纳。 */
+  reviewPipelineRun: (id: number, body: { decision: 'approved' | 'rejected'; comment?: string }) =>
+    post<PipelineRun>(`/lab/pipeline/runs/${id}/review`, body),
+  /** 评审通过后采纳：测试点物化进模块树、草稿转正式用例。 */
+  adoptPipelineRun: (id: number) => post<PipelineRun>(`/lab/pipeline/runs/${id}/adopt`, {}),
+  /** 取消运行中的流水线。 */
+  cancelPipelineRun: (id: number) => post<PipelineRun>(`/lab/pipeline/runs/${id}/cancel`, {}),
   prompt: (code: string) => get<PromptTemplate>(`/lab/prompts/${encodeURIComponent(code)}`),
   /** 保存自定义正文：存进库并覆盖磁盘默认模板。 */
   savePrompt: (code: string, text: string) =>
@@ -1098,7 +1124,12 @@ export const automationApi = {
   diff: (id: number, base: string, target: string) => get<{ diff: string[] }>(`/automation/scripts/${id}/diff`, { base, target }),
   reviewVersion: (id: number, vid: number, status: string) => post<{ reviewStatus: string }>(`/automation/scripts/${id}/versions/${vid}/review`, { status }),
   /** P1 #8 元素库 */
-  elements: (projectId: number) => get<{ list: { id: number; page: string; name: string; selector: string; kind: string; description: string }[] }>('/automation/ui-elements', { projectId }),
+  elements: (projectId: number) => get<{
+    list: {
+      id: number; page: string; name: string; selector: string; kind: string; description: string
+      lastHealedAt?: string; healCount?: number
+    }[]
+  }>('/automation/ui-elements', { projectId }),
   createElement: (body: Record<string, unknown>) => post<Record<string, unknown>>('/automation/ui-elements', body),
   updateElement: (id: number, body: Record<string, unknown>) => put<Record<string, unknown>>(`/automation/ui-elements/${id}`, body),
   removeElement: (id: number) => del(`/automation/ui-elements/${id}`),

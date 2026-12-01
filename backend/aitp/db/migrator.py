@@ -10,7 +10,7 @@ from pathlib import Path
 from ..common.time_utils import utcnow_iso
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
-APP_VERSION = "2.8.1"
+APP_VERSION = "2.9.1"
 
 # 迁移脚本里「裸的事务控制语句」：出现在行首的 begin/commit/rollback。
 # 触发器体里的 `... BEGIN ... END` 不在行首，不会被误判；当前 88 个迁移均无此写法。

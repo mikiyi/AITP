@@ -1068,6 +1068,15 @@ def execute_script(
             final_row["autoBugId"] = outcome.get("bugId")
             final_row["autoBugDraftId"] = outcome.get("draftId")
             final_row["autoBugMode"] = outcome.get("mode")
+        # UI 自愈建议：按失败日志给出元素库写回建议（只建议，不改脚本、不改元素库）
+        try:
+            from . import ui_heal_service
+            final_row["healSuggestion"] = ui_heal_service.suggest_from_script(
+                conn, script, final_row)
+            conn.commit()
+        except Exception:  # noqa: BLE001 - 自愈是旁路能力，绝不能把执行结果带崩
+            conn.rollback()
+            logger.exception("脚本自愈建议生成失败：run=%s", run_id)
     return final_row
 
 

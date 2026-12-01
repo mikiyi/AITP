@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "aitp": {
+      "url": "http://127.0.0.1:8760/api/v1/mcp",
+      "headers": {
+        "Authorization": "Bearer <AITP_MCP_TOKEN>"
+      }
+    }
+  }
+}

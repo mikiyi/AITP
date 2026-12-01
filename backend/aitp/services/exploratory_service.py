@@ -73,6 +73,10 @@ PINNED_TOOLS = (
 #: 四期专项 C：可选媒体工具；不钉住，服务提供就采集、没提供就跳过
 MEDIA_TOOLS = ("browser_video", "browser_trace")
 
+#: V2.9.0 UI 自愈：只读探针工具。同样不钉住——外部 MCP 服务没有它们时自愈自动降级，
+#: 不能让「装了别的浏览器驱动」的用户连原来的探索功能都跑不起来。
+HEAL_TOOLS = ("browser_find", "browser_probe")
+
 #: 异常类型
 ANOMALY_PAGE_ERROR = "page_error"
 ANOMALY_HTTP_ERROR = "http_error"
@@ -248,13 +252,16 @@ class McpClient:
     """stdio JSON-RPC MCP 客户端：只调用钉住的浏览器工具。"""
 
     def __init__(self, command: str, *, timeout: float = 30.0,
-                 pinned: tuple[str, ...] = PINNED_TOOLS) -> None:
+                 pinned: tuple[str, ...] = PINNED_TOOLS,
+                 optional: tuple[str, ...] = HEAL_TOOLS) -> None:
         argv = shlex.split(command) if isinstance(command, str) else list(command)
         if not argv:
             raise McpError("未配置 MCP 服务命令（exploratory.web.settings.mcpCommand）")
         self.pinned = tuple(pinned)
+        self.optional = tuple(optional)
         self.timeout = float(timeout)
         self._id = 0
+        self._tools: list[str] = []
         self._queue: queue.Queue[str] = queue.Queue()
         try:
             # MCP 协议是 UTF-8 JSON，必须显式指定 encoding：Windows 上 text=True 默认走 GBK，
@@ -315,14 +322,22 @@ class McpClient:
 
     def ensure_pinned(self) -> list[str]:
         tools = self.list_tools()
+        self._tools = tools
         missing = [name for name in self.pinned if name not in tools]
         if missing:
             raise McpError(f"MCP 服务缺少钉住工具：{'、'.join(missing)}")
         return tools
 
+    def has_tool(self, name: str) -> bool:
+        if not self._tools:
+            self._tools = self.list_tools()
+        return name in self._tools
+
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name not in self.pinned:
+        if name not in self.pinned and name not in self.optional:
             raise McpError(f"工具 {name} 不在钉住清单，拒绝调用")
+        if name in self.optional and not self.has_tool(name):
+            raise McpError(f"MCP 服务未提供工具 {name}")
         result = self._request("tools/call", {"name": name, "arguments": arguments})
         return _tool_payload(result)
 

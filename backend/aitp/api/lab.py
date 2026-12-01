@@ -56,6 +56,8 @@ from ..services import (
     doc_template_service,
     lab_service,
     nav_badge_service,
+    output_exporter,
+    pipeline_service,
     regression_service,
     output_exporter,
     stream_broker,
@@ -1473,6 +1475,106 @@ def cancel_composite() -> Response:
         audit(conn, audit_service.AUDIT_ACTION_CANCEL, audit_service.RESOURCE_AI_TASK, None,
               "取消顺序执行", {"sessionId": session_id, "cancelled": len(rows)})
     return ok({"cancelled": len(rows)})
+
+
+# ---------------- 需求测试流水线（V2.9.0 主线 2） ----------------
+
+@bp.post("/pipeline/runs")
+def start_requirement_pipeline() -> Response:
+    """需求→用例流水线：评审 → 测试点 → 用例 → 覆盖门禁，跑完进人工审核。"""
+    conn = db()
+    data = body()
+    project_id = require_int(data.get("projectId"), "projectId")
+    requirement_id = require_int(data.get("requirementId"), "requirementId")
+    gate_mode = str(data.get("gateMode") or "warn").strip()
+    if gate_mode not in (pipeline_service.GATE_WARN, pipeline_service.GATE_BLOCK):
+        gate_mode = pipeline_service.GATE_WARN
+    raw_types = data.get("caseTypes")
+    case_types = [str(item) for item in raw_types] if isinstance(raw_types, list) else None
+    run = pipeline_service.start_requirement_pipeline(
+        conn,
+        project_id=project_id,
+        requirement_id=requirement_id,
+        gate_mode=gate_mode,
+        profile_id=_optional_int(data.get("profileId"), "profileId"),
+        session_id=_optional_int(data.get("sessionId"), "sessionId"),
+        case_types=case_types,
+        count=_optional_int(data.get("count"), "count"),
+    )
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
+          int(run["id"]), f"需求流水线 {run.get('requirementTitle') or ''}",
+          {"runId": run["id"], "status": run.get("status"), "requirementId": requirement_id})
+    return ok(run)
+
+
+@bp.get("/pipeline/runs")
+def list_requirement_pipeline_runs() -> Response:
+    """按项目列流水线运行（运行事实不做软删除，只按项目 + 状态收敛）。"""
+    conn = db()
+    project_id = scope_arg()
+    if project_id is None:
+        raise AppError(ErrorCode.PARAM_ERROR, "缺少 projectId，无法列出流水线运行")
+    status = str(request.args.get("status") or "").strip()
+    page_num, page_size = page_args()
+    payload = pipeline_service.list_runs(
+        conn, project_id, status=status, page_num=page_num, page_size=page_size
+    )
+    return ok(payload)
+
+
+@bp.get("/pipeline/runs/<pk>")
+def get_requirement_pipeline_run(pk: str) -> Response:
+    """运行详情：步骤、覆盖门禁、评审、采纳结论与全部产物。"""
+    conn = db()
+    run_id = path_int(pk)
+    project_id = scope_arg()
+    run = pipeline_service.get_run_detail(conn, run_id)
+    if project_id is not None and int(run["projectId"]) != project_id:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "流水线运行不存在")
+    return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/review")
+def review_requirement_pipeline_run(pk: str) -> Response:
+    """人工评审：approved 才允许后续采纳，rejected 留在待办不物化任何资产。"""
+    conn = db()
+    run_id = path_int(pk)
+    data = body()
+    decision = require_str(data.get("decision"), "decision", 20)
+    comment = optional_str(data.get("comment"), "comment", 1000) or ""
+    run = pipeline_service.review_run(conn, run_id, decision, comment)
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_REVIEW, audit_service.RESOURCE_AI_TASK, run_id,
+          f"流水线评审 {decision}", {"runId": run_id, "decision": decision})
+    return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/adopt")
+def adopt_requirement_pipeline_run(pk: str) -> Response:
+    """评审通过后采纳：测试点物化进模块树、用例草稿转正式用例。"""
+    conn = db()
+    run_id = path_int(pk)
+    run = pipeline_service.adopt_run(conn, run_id)
+    commit(conn)
+    adopted = run.get("adopted") or {}
+    audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_TEST_CASE, run_id,
+          "采纳需求流水线产物",
+          {"runId": run_id, "casesCreated": adopted.get("casesCreated"),
+           "modulesCreated": adopted.get("modulesCreated")})
+    return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/cancel")
+def cancel_requirement_pipeline_run(pk: str) -> Response:
+    """取消运行中的流水线：当前步骤跑完即停，运行状态置为 cancelled。"""
+    conn = db()
+    run_id = path_int(pk)
+    run = pipeline_service.cancel_run(conn, run_id)
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_CANCEL, audit_service.RESOURCE_AI_TASK, run_id,
+          "取消需求流水线", {"runId": run_id})
+    return ok(run)
 
 
 # ---------------- 会话与任务 ----------------

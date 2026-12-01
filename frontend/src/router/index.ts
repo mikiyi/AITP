@@ -234,6 +234,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '场景自动化', icon: 'Operation' },
   },
   {
+    path: '/ui-heal',
+    name: 'ui-heal',
+    component: () => import('@/views/automation/UiHealEventView.vue'),
+    meta: { title: 'UI 自愈', icon: 'MagicStick' },
+  },
+  {
     path: '/automation/:category(web|app|api|performance)',
     name: 'automation-scripts',
     component: () => import('@/views/automation/AutomationScriptView.vue'),

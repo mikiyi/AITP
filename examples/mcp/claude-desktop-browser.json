@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "aitp-browser": {
+      "command": "python",
+      "args": [
+        "<AITP_HOME>/backend/scripts/browser_mcp_server.py"
+      ],
+      "env": {
+        "AITP_MCP_HEADLESS": "1"
+      }
+    }
+  }
+}

@@ -1705,6 +1705,107 @@ export interface PipelineResult {
   errorMessage: string
 }
 
+/** 需求测试流水线覆盖门禁指标。 */
+export interface PipelineCoverageMetrics {
+  totalLeaves: number
+  coveredLeaves: number
+  leafCoverage: number
+  p0Leaves: number
+  p0Covered: number
+  requirementCoverage: number
+  totalCases: number
+  completeCases: number
+  caseCompleteness: number
+  priorityCoverage: number
+  exceptionBoundaryCovered: boolean
+  duplicateRate: number
+}
+
+/** 覆盖审计结论（纯本地确定性计算）。 */
+export interface PipelineCoverageAudit {
+  passed: boolean
+  mode?: string
+  critical: string[]
+  warnings: string[]
+  thresholds: Record<string, number>
+  metrics: PipelineCoverageMetrics
+  leafDetails: Array<{
+    name: string
+    path: string
+    priority: string
+    covered: boolean
+    matchedCase: string
+  }>
+}
+
+/** 流水线步骤产物。 */
+export interface PipelineArtifact {
+  id: Id
+  artifactType: 'requirement_review' | 'testpoints' | 'case_drafts' | 'coverage_audit' | 'review_result'
+  stepOrder: number
+  stepName: string
+  status: string
+  payload: unknown
+  createdAt?: string
+}
+
+/** 测试点树节点（与后端 schema 归一结果同形）。 */
+export interface TestpointNode {
+  name: string
+  priority?: string
+  desc?: string
+  children?: TestpointNode[]
+}
+
+/** 用例草稿（case_generation 归一结果的一条）。 */
+export interface PipelineCaseDraft {
+  title: string
+  caseType: string
+  priority: string
+  preconditions: string
+  steps: Array<{ action: string; expected: string }>
+  expectedResult: string
+  tags: string
+}
+
+/** 一次需求→用例流水线运行。 */
+export interface PipelineRun {
+  id: Id
+  projectId: Id
+  requirementId: Id | null
+  versionId: Id | null
+  sessionId: Id | null
+  parentTaskId: Id | null
+  templateCode: string
+  title: string
+  requirementTitle: string
+  status: 'running' | 'awaiting_review' | 'adopted' | 'failed' | 'cancelled'
+  reviewStatus: 'pending' | 'approved' | 'rejected'
+  input: Record<string, unknown>
+  steps: Array<{ order: number; capability: string; stepName: string }>
+  gate: PipelineCoverageAudit | Record<string, never>
+  review: { decision?: string; comment?: string; reviewedAt?: string }
+  adopted: {
+    rootModuleId?: number | null
+    modulesCreated?: number
+    casesCreated?: number
+    cases?: Array<{ id: number; caseNo: string; moduleId: number | null }>
+    adoptedAt?: string
+  }
+  errorMessage: string
+  createdAt?: string
+  updatedAt?: string
+  artifacts?: PipelineArtifact[]
+}
+
+/** 流水线运行列表响应（后端自定义分页结构）。 */
+export interface PipelineRunList {
+  list: PipelineRun[]
+  total: number
+  pageNum: number
+  pageSize: number
+}
+
 /** 编排资产里的一步。 */
 export interface EntryWorkflowStep {
   capability: string
@@ -2067,6 +2168,15 @@ export interface AutomationRun {
   caseResults?: AutomationCaseResult[]
   /** 只有执行详情接口会带本次执行目录里的产物（截图、日志等）。 */
   artifacts?: AutomationArtifact[]
+  /** 脚本失败时的 UI 自愈建议（只建议，不自动重试）。 */
+  healSuggestion?: {
+    attempted: boolean
+    status?: string
+    eventId?: number
+    newLocator?: string
+    confidence?: number
+    reason?: string
+  } | null
 }
 
 /** 自动化执行产物：脚本写入 AITP_RUN_DIR 的文件。 */
@@ -2357,6 +2467,19 @@ export interface ApiScenario {
   updatedAt?: string
 }
 
+/** 步骤执行时的 UI 自愈痕迹（仅在自愈「尝试过」时由后端附带） */
+export interface UiHealTrace {
+  attempted: boolean
+  healed: boolean
+  status: string
+  reason?: string
+  newLocator?: string
+  confidence?: number
+  eventId?: number | null
+  failureKind?: string
+  attempts?: { locator: string; source?: string; confidence?: number }[]
+}
+
 export interface ApiScenarioStepResult {
   stepNo: number
   name: string
@@ -2368,6 +2491,7 @@ export interface ApiScenarioStepResult {
   request: { method: string; url: string; body?: string }
   response: { status: number | null; body?: string }
   message?: string
+  healed?: UiHealTrace | null
 }
 
 export interface ApiScenarioRun {
@@ -2375,6 +2499,20 @@ export interface ApiScenarioRun {
   steps: ApiScenarioStepResult[]
   variables: Record<string, string>
   durationMs: number
+}
+
+/** 场景执行历史行：明细在 summary 里，字段名与执行接口返回的 result 不同。 */
+export interface ApiScenarioRunRecord {
+  id: number
+  runNo: string
+  scenarioId: number
+  projectId: number
+  envId: number | null
+  passed: boolean
+  recordCount: number
+  durationMs: number
+  createdAt: string
+  summary: { runs: ApiScenarioRun[]; failedRecords?: unknown[] }
 }
 
 export interface ApiScenarioRunResult {

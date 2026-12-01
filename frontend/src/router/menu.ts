@@ -182,6 +182,7 @@ export const MENU_NODES: MenuNode[] = [
       { path: '/sql-scripts', title: '数据库脚本', icon: Coin },
       { path: '/automation/web', title: '自动化脚本', icon: Monitor },
       { path: '/automation/scenario', title: '场景自动化', icon: Operation },
+      { path: '/ui-heal', title: 'UI 自愈', icon: MagicStick },
       { path: '/automation/performance', title: '性能测试', icon: Stopwatch },
     ],
   },

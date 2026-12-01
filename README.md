@@ -4,7 +4,7 @@
 
 个人版的AI 测试工作台 —— **单用户、本地优先、离线可用**、**提示词工程，大模型调用数据脱敏**的质量管控工具。
 
-当前版本 **v2.8.1**：与后端 `aitp.__version__`、`db/migrator.py::APP_VERSION`、`GET /api/v1/health` 的
+当前版本 **v2.9.1**：与后端 `aitp.__version__`、`db/migrator.py::APP_VERSION`、`GET /api/v1/health` 的
 `appVersion` 以及迁移记录的 `app_version` 同源，一处升级四处一致。
 
 把 AI 实验室、测试用例、缺陷、日志分析、SQL 分析、回归、报告、知识库、任务清单、工作台配置利用AI的LLM辅助测试工作，收进同一条闭环：
@@ -55,9 +55,34 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 
 **数据边界**：引擎开源、评测集私有。仓库内只有公开规则构造的演示用例（T+1 交收、印花税、适当性等），不含任何真实业务样本与客户数据。
 
-- **口径核对**：迁移 90 份（至 093）、`/api/v1` 路由 562 条 / 蓝图 51 个、确定性门禁 89 个脚本（`backend/scripts` 下 89 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 89 项）
+- **口径核对**：迁移 93 份（至 096）、`/api/v1` 路由 577 条 / 蓝图 52 个、确定性门禁 92 个脚本（`backend/scripts` 下 92 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 92 项）
 
 设计说明见 [EVAL.md](EVAL.md)。
+
+## v2.9.1 更新（发布收尾：容器化 / 离线包 / CI 与 MCP 示例）
+
+- **容器化**：新增多阶段 `Dockerfile`（Node 20 构建前端 → Python 3.11 运行）与 `docker-compose.yml`；默认只映射 `127.0.0.1:8760`，`data/`、`knowledge/`、`logs/` 挂宿主目录，内置健康检查与 `fonts-noto-cjk`（PDF 中文导出正常）；容器内监听 `0.0.0.0` 并显式开启 `AITP_ALLOW_PUBLIC_BIND=1`，宿主侧仍限回环
+- **离线安装包**：`tools/package_offline.py` 生成版本化 zip（源码 + 预构建前端 + 当前平台 wheelhouse + `install_offline.sh/.bat` + `MANIFEST.json`）；内网机器解压后建 venv、`pip --no-index` 装依赖即可，安装与启动都不需要 Node
+- **5 分钟演示**：根目录 `DEMO.md` 串起 示例项目 → 需求→用例流水线（待审核 / 采纳）→ 执行与证据 → 可选 UI 自愈 → 报告与准入；演示数据沿用 `seed_demo.py --append` 与首页引导，全程可离线
+- **CI 模板**：新增 `.gitlab-ci.yml`，与 GitHub Actions、Gitee Go 同口径跑全量门禁；`examples/ci/` 提供「被测项目触发 AITP」的 GitHub Actions / GitLab CI 模板（CI 令牌建轮次 → 轮询 → 有失败即退出非 0）
+- **MCP 示例**：`examples/mcp/` 给出内置 MCP 端点（只读工具 + 缺陷草稿）的 Cursor 配置、浏览器 MCP 服务的 Claude Desktop 配置，以及 mock 服务用法
+- **发布资产门禁**：新增 `check_release_assets`，校验版本在 `__init__` / 迁移常量 / MCP 服务 / package.json / README / 帮助文档六处一致，容器、离线包、demo、CI、MCP 示例与 `.dockerignore` 排除项逐项在位
+- **版本**：v2.9.1；无新增迁移（仍 93 份 / 至 096），接口 577 个 / 52 蓝图，确定性门禁 92 项，E2E 仍 97 条
+
+## v2.9.0 更新（UI 自愈 + 需求测试流水线）
+
+- **三档自愈模式**：「UI 自愈」页顶部切换 关闭 / 仅给建议 / 自动验证后重试（默认自动）；模式写全局配置并留审计。元素库（Page Object）的持久化写回永远是人工动作，程序不自动改
+- **场景步骤自愈**：Web 场景的点击 / 输入定位失败后，在同一浏览器会话内先找候选（自愈缓存 → 元素库 → browser_find 只读扫描），用 browser_probe 只读验证命中唯一可见元素后再重试本步；救回来带「已自愈」标记，执行回放同时给出替代定位器与「元素库尚未改动」提示
+- **脚本失败建议**：Web / App 自动化脚本执行失败时，从 stderr 识别失效定位器并命中元素库，按同页面元素名相近度给出候选；脚本跑完会话已关、没有可验证的 page，所以只落建议不自动重试，确认写回元素库后脚本下一次执行自然生效；建议不进元素库、不改脚本
+- **事件与审批**：事件列表按状态 / 来源 / 项目过滤，详情给出失败原文、候选、验证与重试证据；支持单条与批量确认写回 / 驳回，驳回可填理由并记入处理意见；终态事件不可重复处理，越权与非法状态一律拒绝
+- **指标与提醒**：统计卡（事件总数 / 已自愈 / 自愈失败 / 待确认 / 自愈率 / 缓存定位器）、近 14 天趋势、失败类型分布与高频页面；待确认事件计入「UI 自愈」导航角标，与待办 / 知识库角标一样随处理归零；元素库列表显示自愈次数与最近自愈时间
+- **口径边界**：只救真正依赖定位的动作（click / type），断言失败与环境类错误不救；候选低于可信度阈值不采信；同页面同动作的定位器进缓存，缓存命中不再扫 DOM；同一元素 24 小时内的重复建议只记一条
+- **降级**：MCP 服务不提供 `browser_find` / `browser_probe` 时不启用自愈，维持原来的步骤失败行为；自愈建议生成失败不影响脚本执行结果
+- **质量工程（UI 自愈）**：迁移 094（自愈事件 / 缓存 / 元素库统计 / 模式）、095（审批意见与来源索引），新增门禁 `check_ui_heal.py`（76 项断言）与 E2E `29-ui-heal.spec.ts`
+- **需求→用例流水线**：AI 实验室 → AI 流水线页内新增「需求→用例」模式，与原自由编排同页互斥、不新增菜单；选定需求后按 需求评审（`requirement_confirm`）→ 测试点拆解（`testpoint_generation`）→ 用例生成（`case_generation`）固定三步执行，第三步经 `artifact:testpoints` 占位接续测试点产物；全程跑在既有 composite 编排引擎上，不另造执行轮子
+- **草稿隔离与人工闸门**：评审结论、测试点树、用例草稿只落 `biz_ai_pipeline_run` / `biz_ai_pipeline_artifact`；状态机 `running → awaiting_review → adopted`，另有 `failed` / `cancelled`——模型跑完等待人工审核绝不算成功；支持审核通过 / 驳回（驳回带意见）、采纳幂等、运行中取消；点「采纳为正式资产」后才物化模块树与正式用例（来源 `ai_generated`、状态 `not_executed`），采纳前正式库零写入
+- **确定性覆盖审计**：对测试点叶子做 ASCII 词 + 中文二元组 token 覆盖比对（叶子命中率 ≥0.5 口径），给出严重项 / 告警、叶子覆盖率与逐叶明细；门禁模式默认「仅告警」，可切「不过即失败」（配置键 `ai.pipeline.coverage_gate_mode`）
+- **质量工程（流水线）**：迁移 096（流水线运行表与产物表），`lab` 蓝图新增 `/lab/pipeline/runs` 6 条路由（发起 / 列表 / 详情 / 审核 / 采纳 / 取消），新增门禁 `check_pipeline_artifacts.py`（53 项断言）与 E2E `30-pipeline-flow.spec.ts`（3 条用例：快乐路径采纳物化、驳回不物化 + 项目隔离 + 状态过滤、双模式互斥）
 
 ## v2.8.1 更新（测试节点与项目协作增强）
 
@@ -137,6 +162,8 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 
 ## 运行演示
 
+想自己跑一遍？见 **[DEMO.md](DEMO.md)**——5 分钟走完 示例项目 → 需求→用例流水线 → 采纳 → 执行与报告（可全程离线）。
+
 下面两个演示均跑在**本地 Ollama mock 模型**上（`docs/screenshots/` 下是真实运行截图，非设计稿）：
 
 **AI 能力卡片 · 用例生成** —— 选能力卡 → 填需求原文 → 本地模型产出结构化用例（含正向/异常/边界/接口多类），可导出 Excel/Word 或一键采纳为用例：
@@ -195,6 +222,29 @@ stop.bat          :: Windows
 
 脚本会先检查端口：若 AITP 已在运行则直接打开页面，不会重复启动；若端口被其它程序占用则明确报错退出。
 
+### Docker 部署
+
+```bash
+docker compose up -d --build     # 构建并启动，默认只映射 127.0.0.1:8760
+docker compose logs -f           # 看日志
+docker compose down              # 停止
+```
+
+- 数据持久化在宿主 `./data`、`./knowledge`、`./logs`，已有本机数据可直接复用。
+- 镜像多阶段构建：Node 20 编译前端，Python 3.11 运行；自带健康检查与中文字体。
+- 只允许本机访问；要给局域网用时自行改端口映射，并评估 `AITP_ALLOW_PUBLIC_BIND=1` 的风险。
+
+### 离线安装包
+
+```bash
+python tools/package_offline.py            # 生成 dist/aitp-offline-v<版本>-<平台>.zip
+python tools/package_offline.py --no-wheels  # 只验包结构（安装时需联网）
+```
+
+包内是源码 + 预构建前端 + 当前平台依赖轮子 + 安装脚本；拷进内网后解压，
+运行 `install_offline.bat`（Windows）或 `bash install_offline.sh`，再 `start.bat` / `./start.sh`。
+前端已构建，内网机器不需要 Node.js。
+
 ### 环境要求
 
 - Python 3.11+（3.11 / 3.12 为全门禁验证版本；3.13 可用，numpy 会自动换到 2.x）
@@ -205,7 +255,7 @@ stop.bat          :: Windows
 
 ## 功能地图
 
-前端 65 条路由 / 69 个页面组件，后端 51 个蓝图 / 562 个接口统一挂在 `/api/v1` 下。
+前端 66 条路由 / 70 个页面组件，后端 52 个蓝图 / 577 个接口统一挂在 `/api/v1` 下。
 
 ### 首启引导与示例项目
 
@@ -301,6 +351,8 @@ stop.bat          :: Windows
 | 质量洞察 | 跨轮次失败聚类：最近 N 轮失败按「标题 + 实际结果」归一化签名聚类，给出出现次数、涉及用例、来源轮次、首末出现时间与逐轮趋势；变更影响面：维护用例依赖（同项目、禁自依赖、禁成环），按「直接变更 + 需求关联 + 反向依赖 BFS」圈出受影响用例并附最近 20 次失败率 |
 | AI 评测（v2.8） | 入口在侧栏 AI 实验室 → AI 评测，配置与判定器在「设置 → AI 设置 → AI 评测配置」。评测集 / 用例 / 跑批 / 质量 / 门禁五个页签同页：可见性分私有 / holdout / 公开（holdout 禁导出），EC 编号按集自增不复用；18 项指标，比率带 95% Wilson 区间，样本不足 30 只出逐条证据、不足 200 最多 warn、200 以上才判 pass / fail；judge 校准看 κ 与 false-pass，同集同版本同配置按 run_key 幂等复用，断点续跑只补未完成用例，心跳超时由 reaper 置 failed；门禁四档结论（insufficient / warn / pass / fail），只有 5 项预注册主指标能判 fail，`eval_gate_cli` 把结论转成 CI 退出码；主操作放在对应页签「返回评测集列表」同一行右侧，返回按钮在左、主操作在右；配置页只维护模型、采样参数与提示词追溯信息，不再提供能力 / 提示词 / 路由卡片 |
 | 场景自动化 | 无代码编排的多步骤串联场景，页内分 **Web 场景 / App 场景 / 接口场景** 三个页签（App 场景原生步骤已接入：启动 / 停止 / 点选 / 输入 / 滑动 / 返回 / Home / 等待 / 文本断言 / 截图十类动作，adb 驱动，文本断言基于 uiautomator dump 真读界面，截图落 `data/app-shots/`；adb 命令、设备序列号、命令超时在页内配置并可「测试连接」列出在线设备）；步骤可选接口 / 浏览器 / 数据库 / **自动化脚本** 四类（自动化脚本步骤按脚本编号引 Web/App/接口自动化脚本并随场景同步执行、执行记录进统一证据，复用自动化引擎不另造执行轮子），每步复用接口断言引擎（不另造 HTTP 与断言轮子）：JSONPath 提取变量后用 `{{var}}` 传给后续步骤的 URL / 头 / 参数 / 体（数据库步骤的查询结果同样可提取），失败可「即停」或「继续」，支持数据池逐条驱动整个场景，每次执行落历史。场景带 SCN 编号与启用/停用状态，列表支持名称/编号关键词与状态筛选，状态可在新建/编辑表单落库。命名口径：脚本 = 写 Python 代码（Web / App / 接口自动化脚本，编号前缀 AUTO-W/AUTO-A/AUTO-I，性能脚本 PERF，数据库脚本 SQL；AI 一键入库的数据库脚本走独立序列 **AI_SQL-xxx**，自动化脚本走 **AI_AUTO-W/AI_AUTO-A/AI_AUTO-I/AI_PERF-xxx**，一眼区分来源），场景 = 无代码编排；定时调度带 SCH 编号。脚本「已被引用」口径=被场景自动化的 automation 步骤引用（浮显引用方场景的 SCN 编号，定时调度与历史执行记录都不算引用），悬停按钮浮显引用方编号，顿号分隔最多 10 个，超出走「查看更多」弹框列全部引用；复制出来的场景同样计入引用库。数据库脚本与场景步骤表单内置变量用法提示（含 {{var}} 示例），新建自动化脚本默认带可用框架与起步正文，脚本目录统计按当前项目收敛，定时调度目标从场景/脚本下拉选择 |
+| UI 自愈 | 元素改版后不推倒重来：Web 场景的点击 / 输入定位失败时，同一浏览器会话内找候选（自愈缓存 → 元素库 → `browser_find` 只读扫描），用 `browser_probe` 验证命中唯一可见元素后重试本步，救回来带「已自愈」标记与替代定位器；三档模式「关闭 / 仅给建议 / 自动验证后重试（默认）」在页顶切换并留审计；Web / App 自动化脚本失败时从 stderr 识别失效定位器并给出元素库候选（无活体会话，只建议不自动重试）；事件页支持按状态 / 来源 / 项目过滤、单条与批量确认写回 / 驳回（驳回记处理意见），终态不可重复处理；元素库的持久化写回永远需人工确认，自愈本身只改「这一步」；统计卡 + 近 14 天趋势 + 失败类型 / 高频页面分布，待确认数进导航角标；断言失败与环境类错误不救 |
+| 需求→用例流水线（v2.9） | 入口在 AI 实验室 → AI 流水线页内「需求→用例」模式（与自由编排互斥，不新增菜单）：选定需求后固定三步 需求评审 → 测试点拆解 → 用例生成，复用 composite 引擎与 `artifact:testpoints` 产物占位；跑批状态 `running` / `awaiting_review` / `adopted` / `failed` / `cancelled`，待审核不是成功；草稿只进流水线产物表，点采纳后才写模块树与正式用例（`ai_generated` / `not_executed`），采纳幂等、审核可驳回（带意见）、运行中可取消；覆盖审计按测试点叶子 token 命中率给严重项 / 告警与逐叶明细，门禁默认仅告警、可切不过即失败；运行历史按状态过滤且按项目隔离 |
 | AI 能力一键入库 | AI 实验室产出可直接转为资产：测试数据生成（SQL）的造数语句一键「添加为数据库脚本」，自动化脚本生成按产出代码类型一键「添加为 web/app/接口自动化脚本」，入库自动带 `AI_` 前缀编号并进对应菜单，角标实时更新 |
 | 独立数据池 | 跨用例与场景共享一份测试数据，项目内名称唯一、支持解析预览；用例扩展字段与场景数据源统一按 `pool:<名称>` 引用，解析复用用例测试数据口径，不另造取数逻辑 |
 | Web 探索性测试（GAP-45） | MCP 驱动真实浏览器（`backend/scripts/browser_mcp_server.py`，由「探索性测试设置」里的 `mcpCommand` 一条完整启动命令拉起）按「读快照 → 决策 → 动作 → 观测」循环探索，无脚本发现「用例追不上功能」的漏网问题；正常步按「单步截图数」留证，异常步另强制 3 张截图 + 双锚点 ±N 秒日志切片 + 网络快照 + 控制台错误 + traceId 组成证据包；口令/令牌输入按 PII 规则脱敏；产物先进待审池人工审核，通过才转缺陷 |
@@ -425,7 +477,7 @@ cd frontend && npm run build                                              # 前�
 - `check_ai_live` 被 runner 永久排除：它打真实商汤模型接口、烧额度且非确定性，需要时单独手工跑。
 - 新增门禁脚本只要放进 `backend/scripts` 且命名 `check_*.py`，runner 自动纳入，无需改 runner。
 
-门禁清单（runner 实际执行 89 项 = 89 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 89 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 90 行）：
+门禁清单（runner 实际执行 92 项 = 92 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 92 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 93 行）：
 
 | 脚本 | 含义 | 失败怎么查 |
 | --- | --- | --- |
@@ -480,6 +532,7 @@ cd frontend && npm run build                                              # 前�
 | `check_output_schema.py` | 输出结构校验：四个能力的 JSON Schema、字段缺失与类型错位的拦截、重试口径（GAP-28） | 看 `backend/aitp/ai/output_schema.py` 与能力映射 |
 | `check_p2.py` | P2 收口：定时调度 CRUD / 立即触发 / 到点 `_tick` 派发、执行指标聚合、JMeter 负载模型下发 `-Jthreads`、场景的浏览器步骤（mock MCP）；调度带 SCH 编号、脚本仅在被场景 automation 步骤引用时判「已被引用」且 refs 回带场景 SCN 编号（只有调度引用或执行记录都不算）、场景停用状态可落库而非法状态被拒 | 看 `api/schedules.py`、`services/test_schedule_service.py::_tick` 与 `services/automation_service.py::_jmeter_command` |
 | `check_pagination.py` | 列表分页与游标续取：接口不再整表吐数、`total` 与列表条数一致、用例树按 `afterId` 翻页（GAP-25） | 看 `common/pagination.py` 与各列表接口 |
+| `check_pipeline_artifacts.py` | 需求→用例流水线：固定三步模板与 `artifact:testpoints` 占位、运行状态机（待审核不算成功）、评审通过/驳回与终态保护、采纳幂等且采纳前正式库零写入、采纳后模块树与用例物化（`ai_generated` / `not_executed`）、取消语义、覆盖审计叶子 token 命中率与 warn/block 两档门禁、项目隔离 | 看 `services/pipeline_service.py`、`services/pipeline_coverage.py`、`repositories/pipeline_repo.py` 与 `api/lab.py` 的 `/lab/pipeline/runs` 路由 |
 | `check_portability.py` | 跨平台交付：启动自检、PDF 中文字体、密钥库回落、脚本可移植性 | 按打印的平台相关检查项定位（不写正式库） |
 | `check_prompt_regression.py` | 提示词效果回归集：离线 mock 跑批 + 六指标基线（通过率/保留率/完整度/重复率/问题数/提示词体积），改动可对比（GAP-31） | 看 `backend/prompts/regression/` 样例与基线文件 |
 | `check_prompts.py` | 提示词库：模板可解析、变量齐全、渲染无残留、能力对齐 | 看 `backend/prompts` YAML 与能力映射表 |
@@ -488,7 +541,9 @@ cd frontend && npm run build                                              # 前�
 | `check_report_trends.py` | 报告趋势与版本对比（GAP-12） | 看报告导出与趋势聚合 |
 | `check_report_xss.py` | 报告 HTML / 打印导出的 Markdown 净化：`attr_list`、`javascript:` 链接与原始 HTML 不进导出文件，常规表格 / 代码块 / 安全链接照旧保留（只跑渲染层，不建库不调模型） | 看 `services/report_exporter.py` 的净化分支 |
 | `check_regression_flow.py` | 回归清单结构化改造：列表进度聚合与四态回推（待补充/待执行/执行中/已完成）、变更范围按版本带入（不调模型）、AI 两段式（草稿只读 → 采纳才落库、追加保原序号、替换软删并给证据提示）、回归点单条改完即存与「先填证据后标通过」可复用库内证据 | 看 `services/regression_service.py` 的 `suggest_scope` / `draft_items` / `adopt_items` / `update_item` 与 `repositories/regression_repo.py::sync_status` |
+| `check_release_assets.py` | 发布资产一致性：版本在 `__init__` / 迁移常量 / MCP 服务 / package.json / README / 帮助文档六处一致、Dockerfile 与 compose 语义、`.dockerignore` 排除敏感目录、离线包脚本可编译且含安装脚本、`DEMO.md` 与 GitLab CI、CI/MCP 示例在位 | 看 `backend/scripts/check_release_assets.py` 的断言项 |
 | `check_update.py` | 在线检查更新：git 缺失明确降级、版本探测、脏工作区拒绝、快进合并、前端重建与部署日志 | 看 `services/update_service.py` 与 `api/update.py` |
+| `check_ui_heal.py` | UI 自愈：三档模式与非法值拒绝、失败分类、候选池来源与优先级、只读验证与可信度阈值、缓存命中不扫 DOM、事件落库与终态保护、人工写回元素库、脚本失败建议（stderr 定位器 → 元素库候选、不自动重试、24h 去重）、批量审批、来源筛选、指标分布与 14 日趋势、待确认角标 | 看 `services/ui_heal_service.py` 与 `api/ui_heal.py` |
 | `check_usability_flow.py` | 全站易用性不变量：缺陷/用例状态来源、停用场景拒执行、重复保存不重复记账、已完成轮次冻结、项目删除影响与恢复、撤销知识恢复；前端保存/关闭保护、错误态、深链、指标方向、范围切换等关键契约 | 看 `check_usability_flow.py` 与 E2E `27-usability-flow.spec.ts` |
 | `check_residual.py` | 独立数据池 CRUD / 同名拦截 / 解析预览且 `pool:<名称>` 被场景数据驱动消费；轮次环境差异归因（环境敏感 / 一致失败 / 无基线 / 未绑定环境）；`automation.auto_bug` 默认关闭、开启后失败自动转缺陷且同一次执行只建一条 | 看 `repositories/data_pool_repo.py`、`services/auto_bug_service.py` 与轮次归因逻辑 |
 | `check_retention.py` | 数据留存与归档：分类型保留期与到期动作、引用保护、软删 + zip 归档、原文回看、启动自动清理（GAP-44） | 看 `retention_service.py` 与 `data/archive/` |
@@ -525,8 +580,8 @@ cd frontend && npm run build                                              # 前�
 
 ### CI 与保护分支（需远端手工设置）
 
-仓库已内置 `.github/workflows/gates.yml` 与 `.workflow/gates.yml`（Gitee Go）：安装依赖、
-构建前端、启动本地服务后跑 `run_all_checks.py`，并上传 JSON 报告为 artifact。
+仓库已内置 `.github/workflows/gates.yml`、`.gitlab-ci.yml` 与 `.workflow/gates.yml`（Gitee Go）：安装依赖、
+构建前端、启动本地服务后跑 `run_all_checks.py`，并上传 JSON 报告为 artifact（GitLab 里 job 名同为 `gates`）。
 两份 workflow 在本地无法验证真实执行，以首次远端运行为准；CI 上
 `check_isolation_matrix` 用 `--skip-name` 排除（长时审计，耗时且受数据时序影响），
 `check_ai_live` 由 runner 永久排除。
@@ -535,13 +590,18 @@ cd frontend && npm run build                                              # 前�
   选择名为 `gates` 的检查（必须与 workflow 里的 job 名一致）。
 - Gitee：仓库 管理 → Gitee Go 启用流水线后，在合并请求的流水线检查/必选检查中选择
   `gates`（与 `.workflow/gates.yml` 的 job 名一致），字段以 Gitee Go 官方文档为准。
+- GitLab：Settings → Merge requests → Status checks 选择 `gates`。
+
+**让别的项目触发 AITP**（不是跑 AITP 自己的门禁）：`examples/ci/` 下是 GitHub Actions 与 GitLab CI
+模板——用 CI 令牌调 `POST /api/v1/ci/runs` 建轮次、轮询 `GET /api/v1/ci/runs/<id>`，
+有失败用例就以非 0 退出。MCP 接入示例见 `examples/mcp/`。
 
 ---
 
 ## 端到端测试（E2E）
 
 基于 Playwright 的全流程端到端测试，位于 `frontend/e2e/`，配置 `frontend/playwright.config.ts`。
-当前 **27 个 spec / 88 条用例**，串行执行；用例代码与前端共用 strict 类型检查（`tsconfig.e2e.json`）。
+当前 **29 个 spec / 97 条用例**，串行执行；用例代码与前端共用 strict 类型检查（`tsconfig.e2e.json`）。
 工装自动拉起**隔离环境**（独立后端 8762 + 临时库、mock 模型 18790/18791、vite 5399），
 绝不触碰正式 8760 与 `data/aitp.db`；teardown 树杀进程并删临时目录。
 
@@ -561,6 +621,8 @@ cd frontend && npx playwright test               # 串行 workers=1
 - **V2.8 评测专项**（`22`）：UI 建评测集与用例 → 跑批回放 → 18 项指标 / 逐条结果 / 门禁结论；幂等重跑复用同一跑批；冻结用例改删被拒（160110）、有跑批的集禁删（160101）、holdout 导出拒绝（160107）、空集跑批拒绝（100100）、同名集与禁用页签空态。
 - **回归清单专项**（`26`）：列表页只看全局（进度列、版本合并、删除二次确认取消不落库）、点标题进可刷新的清单页；手工路径逐条添加、行内改完即存、无证据标「通过」被引导补证据、整页刷新后结论与备注还原；AI 两段式（变更范围按项目版本带入 → 草稿只展示不动明细 → 追加保留原序号、替换先给软删与证据提示）；自动条目只读结论、不给手填结果与证据的入口。
 - **全站易用性专项**（`27`）：轮次本地草稿在完成前自动落库、完成后锁定且摘要可筛选；缺陷编辑取消时保护未保存内容；停用场景按钮不可点且直接调接口仍被后端拒绝；误删项目可按「已删除（可恢复）」筛选找回并验历史资产。
+- **UI 自愈专项**（`29`）：真实 mock MCP 跑 Web 场景，定位失效 → 自动验证后重试并带「已自愈」标记 → 回放弹窗与事件页一致 → 确认写回才改元素库；模式切关闭刷新仍生效且关闭期间不复现自愈；建议档只留建议、驳回须理由并落处理意见；脚本失败给出元素库建议、指标面板（14 日趋势）可见、批量驳回带理由；无事件项目给空态、非法模式被拒。
+- **需求→用例流水线专项**（`30`）：快乐路径（未选需求时启动按钮禁用、跑完落「待审核」、三步产物与覆盖审计叶子覆盖率、采纳前正式用例为 0、采纳后 8 条正式用例且需求模块树物化、刷新可恢复）；审核驳回不物化 + 项目隔离空态 + 运行状态过滤；自由编排与需求模板两种模式互斥不串数据。
 - 每步断言业务结果，不只断言「没报错」；页面变化后重新定位元素，不复用旧 ref。
 - 结果：`frontend/e2e/results.json` + 控制台 list；失败留 trace/截图。
 - 约定见 `AGENTS.md`：**每次改完代码必须跑一遍验证，并把真实通过/失败结果写进回复**。
@@ -572,12 +634,16 @@ cd frontend && npx playwright test               # 串行 workers=1
 ## 目录结构
 
 ```
+Dockerfile / docker-compose.yml  容器化部署
+DEMO.md                          5 分钟演示脚本
+examples/                        CI（GitHub Actions / GitLab CI）与 MCP 接入示例
+tools/                           离线安装包打包脚本
 backend/
   aitp/
-    api/          51 个蓝图 / 562 个接口
+    api/          52 个蓝图 / 577 个接口
     ai/           resolver、client、masking、adapters、cost、output_schema
     common/       常量、校验、分页、密钥库、安全工具
-    db/           连接与迁移（90 份）
+    db/           连接与迁移（93 份）
     repositories/ 参数化 SQL 仓储层
     services/     知识落盘、报告导出、备份恢复、执行矩阵、留存归档、探索性测试、外部导入等
     prompts/      提示词模板库
@@ -588,7 +654,7 @@ frontend/
   src/
     api/          统一请求层
     components/   通用组件
-    views/        69 个页面组件
+    views/        70 个页面组件
   e2e/            Playwright 端到端测试（隔离工装）
 data/             运行时数据（SQLite、日志、密钥、归档、缺陷截图 bug-screenshots/、探索性截图与日志切片、执行媒体 exec-media/、登录态档案 auth-sessions/）
 knowledge/        知识库 Markdown 落盘目录
@@ -601,7 +667,10 @@ knowledge/        知识库 Markdown 落盘目录
 ```bash
 python backend/scripts/init_db.py        # 初始化数据库与迁移
 python backend/scripts/seed_demo.py      # 写入演示数据到 data/demo.db
+python backend/scripts/seed_demo.py --db data/aitp.db --append  # 正式库只追加示例项目
 ```
+
+也可以不敲命令：首页引导 / 项目页空态里一键「载入示例项目」。完整演示路径见 [DEMO.md](DEMO.md)。
 
 `.env.example` 复制为 `.env` 后按需修改（`.env` 不会进版本库）。
 

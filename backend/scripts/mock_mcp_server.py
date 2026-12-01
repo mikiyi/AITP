@@ -6,6 +6,12 @@ stdio JSON-RPC：从 stdin 逐行读请求、向 stdout 逐行写响应，模拟
     AITP_MCP_ANOMALY_STEPS   逗号分隔的快照序号（1 起），这些步注入异常，如 "2,4"
     AITP_MCP_ANOMALY_KIND    http / console / page / business（默认 http）
     AITP_MCP_MISSING_TOOL    置为某工具名时 tools/list 不返回它（测钉住校验）
+    AITP_MCP_HEAL_FAIL       逗号分隔的定位器，点击/输入这些定位器时报定位超时（模拟元素改版）
+    AITP_MCP_HEAL_LOCATOR    页面上「真正可用」的定位器，browser_probe 只认它
+    AITP_MCP_HEAL_CANDIDATES 逗号分隔，browser_find 返回的候选定位器清单
+
+    三个变量都不设时走约定：定位器含 "broken" 即视为改版失效，
+    browser_find 返回把 broken 换成 fixed 的候选，便于 E2E 不依赖进程环境。
 
 用法：python backend/scripts/mock_mcp_server.py
 """
@@ -21,7 +27,37 @@ from typing import Any
 PINNED = [
     "browser_navigate", "browser_click", "browser_type", "browser_snapshot",
     "browser_screenshot", "browser_console_messages", "browser_network_requests",
+    "browser_find", "browser_probe",
 ]
+
+
+def _csv(name: str) -> list[str]:
+    return [part.strip() for part in os.environ.get(name, "").split(",") if part.strip()]
+
+
+def _heal_fail() -> list[str]:
+    return _csv("AITP_MCP_HEAL_FAIL")
+
+
+def _fails(selector: str) -> bool:
+    """该定位器是否视为「元素改版后已失效」。"""
+    configured = _heal_fail()
+    if configured:
+        return selector in configured
+    return "broken" in selector
+
+
+def _heal_candidates(wanted: str, described: str) -> list[str]:
+    configured = _csv("AITP_MCP_HEAL_CANDIDATES")
+    if configured:
+        return configured
+    if "broken" in wanted:
+        return [wanted.replace("broken", "fixed")]
+    return [value for value in (wanted, described) if value]
+
+
+def _heal_locator() -> str:
+    return (_csv("AITP_MCP_HEAL_LOCATOR") or [""])[0]
 
 
 def _anomaly_steps() -> set[int]:
@@ -70,6 +106,10 @@ class Stub:
             self.current_url = str(args.get("url") or "")
             payload = {"url": self.current_url, "title": "Stub 页面"}
         elif name in ("browser_click", "browser_type"):
+            selector = str(args.get("selector") or "")
+            if _fails(selector):
+                raise ValueError(f"Page.{'click' if name == 'browser_click' else 'fill'}: "
+                                 f"Timeout 10000ms exceeded. waiting for locator \"{selector}\"")
             payload = {"ok": True}
         elif name == "browser_snapshot":
             self.snapshot_count += 1
@@ -99,6 +139,21 @@ class Stub:
                 requests = [{"url": self.current_url + "/api/orders", "method": "GET",
                              "status": 500, "traceId": f"trace-{self.snapshot_count:03d}"}]
             payload = {"requests": requests}
+        elif name == "browser_find":
+            wanted = str(args.get("selector") or "")
+            described = str(args.get("text") or "")
+            candidates = _heal_candidates(wanted, described)
+            payload = {
+                "candidates": [{"selector": item, "kind": "testid", "score": 0.8,
+                                "text": described, "visible": True} for item in candidates],
+                "total": len(candidates), "url": self.current_url, "error": "",
+            }
+        elif name == "browser_probe":
+            selector = str(args.get("selector") or "")
+            target = _heal_locator()
+            ok = bool(selector) and (selector == target if target else not _fails(selector))
+            payload = {"ok": ok, "matched": 1 if ok else 0, "visible": ok,
+                       "ambiguous": False, "url": self.current_url}
         else:
             raise ValueError(f"未知工具：{name}")
         return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],

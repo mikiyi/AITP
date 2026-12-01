@@ -17,13 +17,15 @@ export const SECTION_BY_PATH: Record<string, string> = {
   '/sql-scripts': 'sql_scripts',
   '/knowledge': 'knowledge',
   '/todos': 'todos',
+  '/ui-heal': 'ui_heal',
 }
 
 /**
  * 不随「进入页面」清零的分区：它们的数字是实时状态而非未读累加。
- * knowledge = 待审池真实条数，todos = 全部未完成任务数，点进页面都不归零。
+ * knowledge = 待审池真实条数，todos = 全部未完成任务数，ui_heal = 待确认自愈事件，
+ * 点进页面都不归零。
  */
-const PERSISTENT_SECTIONS = new Set(['knowledge', 'todos'])
+const PERSISTENT_SECTIONS = new Set(['knowledge', 'todos', 'ui_heal'])
 
 export function sectionOfPath(path: string): string {
   for (const [prefix, section] of Object.entries(SECTION_BY_PATH)) {
