@@ -12,6 +12,8 @@ from urllib.parse import urlparse
 from flask import Blueprint, Response, current_app, request, send_file
 
 from ..ai import cost as ai_cost
+from ..ai import masking as ai_masking
+from ..common import pii
 from ..common.constants import AI_DEFAULT_TIMEOUT, PLANS, PROVIDERS
 from ..common.env_scope import normalize_scope
 from ..common.secret_store import get_store
@@ -69,6 +71,12 @@ CONFIG_HINTS: dict[str, str] = {
         "可填 true 或 false，默认 true。true：调用云端模型前自动把手机号、身份证、邮箱、"
         "银行卡号、API Key、账号口令替换成占位文本，AI 记录里只留类型与数量；"
         "false：原样发送。本地模型不出本机，始终不脱敏。"
+    ),
+    "ai.mask.rules": (
+        "外发脱敏规则集（JSON 数组），留空即内置默认：身份证号 / 手机号 / 邮箱 / 银行卡号 / "
+        "API Key / 账号口令。每条含 code（类型码）、label（名称）、pattern（正则）、"
+        "replacement（占位文本，支持反向引用）、enabled。"
+        "设置页「AI 设置 · 外发脱敏」可编辑规则、新增自定义字段或一键恢复默认。"
     ),
     "backup.auto.enabled": (
         "可填 true 或 false，默认 true。true：按设定的频率与时间自动生成整包备份；"
@@ -553,6 +561,58 @@ def update_config() -> Response:
     audit(conn, audit_service.AUDIT_ACTION_CONFIG, audit_service.RESOURCE_SYSTEM_CONFIG, None, "",
           {"count": updated})
     return ok({"updated": updated})
+
+
+@bp.get("/mask-rules")
+def get_mask_rules() -> Response:
+    """外发脱敏规则：当前生效集 + 内置默认；?default=1 只回默认，供「恢复默认」预览。"""
+    defaults = ai_masking.default_rule_specs()
+    if str(request.args.get("default") or "") in ("1", "true"):
+        return ok({"list": defaults})
+    conn = db()
+    rules = ai_masking.rule_specs()
+    return ok({
+        "list": rules,
+        "defaults": defaults,
+        "enabled": ai_masking.cloud_mask_enabled(conn),
+        "customized": any(bool(item.get("customized")) for item in rules) or len(rules) != len(defaults),
+        "notes": [
+            "内置规则是默认值，可改占位文本、停用，或新增自定义字段；保存后立即生效，无需重启。",
+            "「恢复默认」清掉全部定制，回到内置规则集（自定义字段会被删除）。",
+            "占位文本支持反向引用，例如账号口令默认写成 \\1=[凭证已脱敏]，保留键名只抹掉值。",
+            "本地模型不出本机，始终不脱敏；这里只影响发往云端模型的输入。",
+            "规则只处理文本：随请求上传的截图/图片无法按正则抹除，含敏感信息的图片请先自行打码。",
+        ],
+    })
+
+
+@bp.put("/mask-rules")
+def save_mask_rules() -> Response:
+    """保存脱敏规则定制；body {"reset": true} 表示恢复内置默认。"""
+    conn = db()
+    data = body()
+    if data.get("reset"):
+        ai_masking.apply_rules(conn, [])
+        commit(conn)
+        audit(conn, audit_service.AUDIT_ACTION_CONFIG, audit_service.RESOURCE_SYSTEM_CONFIG, None,
+              "外发脱敏规则恢复默认", {"reset": True})
+        return get_mask_rules()
+    rules = data.get("rules")
+    if not isinstance(rules, list):
+        raise AppError(ErrorCode.PARAM_ERROR, "rules 必须是数组")
+    try:
+        normalized = pii.normalize_rules(rules)
+    except pii.RuleError as exc:
+        raise AppError(ErrorCode.PARAM_ERROR, str(exc)) from exc
+    ai_masking.apply_rules(conn, [item.as_dict() for item in normalized])
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_CONFIG, audit_service.RESOURCE_SYSTEM_CONFIG, None,
+          "外发脱敏规则", {
+              "count": len(normalized),
+              "disabled": [item.code for item in normalized if not item.enabled],
+              "custom": [item.code for item in normalized if not item.builtin],
+          })
+    return get_mask_rules()
 
 
 @bp.get("/home-cards")
@@ -1211,28 +1271,69 @@ def _truthy(value: Any) -> bool:
     return str(value or "").strip().lower() in ("1", "true", "on", "yes")
 
 
+# 开关自上而下逐级依赖：开放服务 → 允许写入 → 允许执行 → 允许生产执行
+MCP_SWITCHES: dict[str, tuple[str, str]] = {
+    "enabled": ("mcp.enabled", "是否开放 MCP 服务端"),
+    "allowWrite": ("mcp.allow_write", "MCP 是否允许写操作（只落待审区）"),
+    "allowExecute": ("mcp.allow_execute", "MCP 是否允许执行类工具"),
+    "allowProductionExecute": ("mcp.allow_production_execute", "MCP 是否允许在生产环境执行"),
+}
+_MCP_SWITCH_PARENTS: dict[str, str | None] = {
+    "enabled": None,
+    "allowWrite": "enabled",
+    "allowExecute": "allowWrite",
+    "allowProductionExecute": "allowExecute",
+}
+
+
+def _cascaded_switches(raw: dict[str, bool]) -> dict[str, bool]:
+    """上层为关时下层一并收回，直接改库留下的越权组合也不会生效。"""
+    state: dict[str, bool] = {}
+    for key, upstream in _MCP_SWITCH_PARENTS.items():
+        state[key] = raw[key] if upstream is None else (state[upstream] and raw[key])
+    return state
+
+
+def _stored_switches(repo: SysConfigRepository) -> dict[str, bool]:
+    return {key: _truthy(repo.get_value(config_key, "0"))
+            for key, (config_key, _memo) in MCP_SWITCHES.items()}
+
+
 @bp.get("/mcp")
 def get_mcp_settings() -> Response:
     conn = db()
     repo = SysConfigRepository(conn)
     active, token_required = mcp_token_service.state(conn)
     tokens = [mcp_token_service.to_public(row) for row in mcp_token_service.list_tokens(conn)]
+    try:
+        rate_limit = int(str(repo.get_value("mcp.rate_limit_per_min", "120") or 120))
+    except (TypeError, ValueError):
+        rate_limit = 120
     return ok({
-        "enabled": _truthy(repo.get_value("mcp.enabled", "0")),
-        "allowWrite": _truthy(repo.get_value("mcp.allow_write", "0")),
+        **_cascaded_switches(_stored_switches(repo)),
+        "rateLimitPerMin": max(0, rate_limit),
         "hasToken": active is not None,
         "tokenRequired": token_required,
         "tokenPreview": str(active["preview"]) if active is not None else "",
+        "tokenScope": mcp_token_service.scope_of(active),
         "lastUsedAt": str(active["last_used_at"] or "") if active is not None else "",
         "lastClient": str(active["last_client"] or "") if active is not None else "",
         "endpoint": f"{request.host_url.rstrip('/')}/api/v1/mcp",
-        "protocol": "JSON-RPC 2.0 / MCP 2024-11-05",
-        "tools": mcp_service.tool_definitions(),
+        "protocol": mcp_service.PROTOCOL_LABEL,
+        "tools": [
+            {**tool, "kind": mcp_service.tool_kind(str(tool["name"]))}
+            for tool in mcp_service.tool_definitions()
+        ],
+        "resources": mcp_service.resource_list(conn, []),
+        "resourceTemplates": mcp_service.RESOURCE_TEMPLATES,
+        "prompts": mcp_service.prompt_definitions(),
         "tokens": tokens,
         "notes": [
             "只接受本机回环请求；配置令牌后需在请求头携带 Bearer。",
             "令牌明文只在生成或轮换时展示一次，关闭后只能重新轮换。",
             "写工具只落缺陷待审区，需在 AITP 中人工确认后才生成正式缺陷。",
+            "令牌可绑定项目白名单；绑定后工具只能访问这些项目。",
+            "开关逐级依赖：关闭「开放服务」会同时收回写入 / 执行 / 生产执行，重开需逐项确认。",
         ],
     })
 
@@ -1242,14 +1343,31 @@ def save_mcp_settings() -> Response:
     conn = db()
     data = body()
     repo = SysConfigRepository(conn)
-    if "enabled" in data:
-        repo.set_value("mcp.enabled", "1" if data["enabled"] else "0", "bool", "是否开放 MCP 服务端")
-    if "allowWrite" in data:
-        repo.set_value("mcp.allow_write", "1" if data["allowWrite"] else "0", "bool",
-                       "MCP 是否允许写操作（只落待审区）")
+
+    # 关闭上层必须同时收回下层并落库，否则前端只是置灰、重开执行即直接生效。
+    requested = dict(_stored_switches(repo))
+    requested.update({key: _truthy(data[key]) for key in MCP_SWITCHES if key in data})
+    effective = _cascaded_switches(requested)
+
+    written = [key for key, (config_key, memo) in MCP_SWITCHES.items()
+               if _truthy(repo.get_value(config_key, "0")) != effective[key]]
+    for key in written:
+        config_key, memo = MCP_SWITCHES[key]
+        repo.set_value(config_key, "1" if effective[key] else "0", "bool", memo)
+    if "rateLimitPerMin" in data:
+        try:
+            rate_limit = int(str(data["rateLimitPerMin"]))
+        except (TypeError, ValueError) as exc:
+            raise AppError(ErrorCode.PARAM_ERROR, "rateLimitPerMin 必须是整数") from exc
+        if rate_limit < 0 or rate_limit > 100000:
+            raise AppError(ErrorCode.PARAM_ERROR, "rateLimitPerMin 只能在 0~100000 之间（0 = 不限）")
+        repo.set_value("mcp.rate_limit_per_min", str(rate_limit), "int", "MCP 每分钟调用上限")
     commit(conn)
+    fields = list(written)
+    if "rateLimitPerMin" in data:
+        fields.append("rateLimitPerMin")
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_SYSTEM_CONFIG, None,
-          "MCP 服务设置", {"fields": sorted(item for item in ("enabled", "allowWrite") if item in data)})
+          "MCP 服务设置", {"fields": sorted(fields)})
     return get_mcp_settings()
 
 
@@ -1257,16 +1375,21 @@ def save_mcp_settings() -> Response:
 def create_mcp_token() -> Response:
     """生成或轮换 MCP 令牌；明文只在此响应里返回一次。"""
     conn = db()
-    raw, row, rotated = mcp_token_service.create_token(conn)
+    data = request.get_json(silent=True) or {}
+    # 未显式传 projectIds 时继承当前生效令牌的作用域，避免轮换静默放大权限
+    project_ids = data.get("projectIds") if isinstance(data, dict) and "projectIds" in data else None
+    raw, row, rotated = mcp_token_service.create_token(conn, project_ids=project_ids)
     audit(
         conn,
         audit_service.AUDIT_ACTION_UPDATE if rotated else audit_service.AUDIT_ACTION_GENERATE,
         audit_service.RESOURCE_MCP_TOKEN,
         int(row["id"]),
         "轮换 MCP 令牌" if rotated else "生成 MCP 令牌",
-        {"preview": row["preview"], "rotatedFrom": row["rotated_from"]},
+        {"preview": row["preview"], "rotatedFrom": row["rotated_from"],
+         "projectScope": mcp_token_service.scope_of(row)},
     )
-    return ok({"token": raw, "tokenPreview": row["preview"], "id": row["id"], "rotated": rotated})
+    return ok({"token": raw, "tokenPreview": row["preview"], "id": row["id"],
+               "rotated": rotated, "projectScope": mcp_token_service.scope_of(row)})
 
 
 @bp.post("/mcp/tokens/<pk>/disable")

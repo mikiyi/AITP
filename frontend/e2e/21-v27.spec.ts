@@ -266,7 +266,7 @@ test('失败转缺陷三档：设置页切档生效、旧键同步与非法档�
     await route.continue()
   })
 
-  const health = await open(page, '/settings/performance')
+  const health = await open(page, '/environments/performance')
   const block = page.locator('.settings-block', { hasText: 'JMeter 启动配置' })
   const group = page.locator('.el-form-item', { hasText: '失败自动转缺陷' })
   const saveBtn = block.getByRole('button', { name: '保存' })
@@ -346,9 +346,14 @@ test('MCP 服务端：只读工具、写待审、令牌校验与设置页入口'
   const init = await (await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18' },
+    }),
   })).json()
-  expect(init.result.protocolVersion).toBe('2024-11-05')
+  expect(init.result.protocolVersion).toBe('2025-06-18')
   expect(init.result.serverInfo.name).toBe('aitp')
 
   const listRes = await (await fetch(endpoint, {
@@ -359,7 +364,57 @@ test('MCP 服务端：只读工具、写待审、令牌校验与设置页入口'
   const toolNames = listRes.result.tools.map((item: any) => item.name)
   expect(toolNames).toEqual(expect.arrayContaining([
     'cases.search', 'runs.recent', 'insights.failure_clusters', 'bugs.draft.create',
+    'projects.context', 'knowledge.search', 'knowledge.draft.create',
+    'automation.run', 'cases.dedup',
   ]))
+  expect(listRes.result.tools.every(
+    (item: any) => item.annotations && 'readOnlyHint' in item.annotations,
+  )).toBe(true)
+
+  // JSON-RPC 通知不回包，且不落调用留痕；批量请求返回数组且有 50 条上限
+  const logsBeforeNote = data(await api('GET', '/settings/mcp/logs')).list.length
+  const noteRes = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+  })
+  expect(noteRes.status).toBe(202)
+  expect(await noteRes.text()).toBe('')
+  const logsAfterNote = data(await api('GET', '/settings/mcp/logs')).list.length
+  expect(logsAfterNote, '通知不应写入 MCP 调用日志').toBe(logsBeforeNote)
+  const batchRes = await (await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify([
+      { jsonrpc: '2.0', id: 11, method: 'ping' },
+      { jsonrpc: '2.0', id: 12, method: 'tools/list' },
+    ]),
+  })).json()
+  expect(Array.isArray(batchRes)).toBe(true)
+  expect(batchRes).toHaveLength(2)
+  const overBatch = await (await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(
+      Array.from({ length: 51 }, (_, index) => ({ jsonrpc: '2.0', id: 300 + index, method: 'ping' })),
+    ),
+  })).json()
+  expect(overBatch.error.message).toContain('50')
+
+  const resourcesRes = await (await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'resources/list' }),
+  })).json()
+  expect(resourcesRes.result.resources.some((item: any) => item.uri === 'aitp://projects')).toBe(true)
+  const promptsRes = await (await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 14, method: 'prompts/list' }),
+  })).json()
+  expect(promptsRes.result.prompts.map((item: any) => item.name)).toEqual(
+    expect.arrayContaining(['requirement_review', 'case_generation']),
+  )
 
   const denied = await (await fetch(endpoint, {
     method: 'POST',
@@ -390,7 +445,12 @@ test('MCP 服务端：只读工具、写待审、令牌校验与设置页入口'
   })).json()
   expect(created.result.isError).toBe(false)
   const drafts = data(await api('GET', `/bugs/drafts?projectId=${projectId}`))
-  expect(drafts.list.some((item: any) => item.source === 'mcp' && item.title.includes('MCP 提交'))).toBe(true)
+  const mcpDraft = drafts.list.find(
+    (item: any) => item.source === 'mcp' && item.title.includes('MCP 提交'),
+  )
+  expect(mcpDraft).toBeTruthy()
+  const confirmedDraft = data(await api('POST', `/bugs/drafts/${mcpDraft.id}/confirm`, {}))
+  expect(String(confirmedDraft.bugNo)).toMatch(/^MCP_BUG/)
 
   const generated = data(await api('POST', '/settings/mcp/token'))
   expect(generated.token.length).toBeGreaterThan(10)
@@ -430,14 +490,108 @@ test('MCP 服务端：只读工具、写待审、令牌校验与设置页入口'
 
   const logs = data(await api('GET', '/settings/mcp/logs'))
   expect(logs.list.some((item: any) => item.tool === 'bugs.draft.create')).toBe(true)
+  const draftLog = logs.list.find(
+    (item: any) => item.tool === 'bugs.draft.create' && item.status === 'ok',
+  )
+  expect(draftLog?.detail, '调用留痕应记录参数摘要而非空详情').toContain('title=')
 
   const health = await open(page, '/settings/mcp')
   await expect(page.locator('.mcp-endpoint')).toContainText('/api/v1/mcp')
+  await expect(page.locator('.page')).toContainText('2025-06-18')
+  // 已生成令牌时，curl 示例每行（除末行）都必须以续行符结尾，否则复制执行会断开
+  const curlSample = await page.locator('.mcp-curl pre').innerText()
+  const curlLines = curlSample.trim().split('\n')
+  expect(curlLines.length).toBeGreaterThan(2)
+  expect(curlLines.slice(0, -1).every((line) => line.trimEnd().endsWith('\\'))).toBe(true)
+  expect(curlSample).toContain('Authorization: Bearer')
+  expect(curlSample).toContain('-d \'{"jsonrpc"')
+  await expect(page.getByText('令牌项目范围')).toBeVisible()
+  await expect(page.getByText('调用限流')).toBeVisible()
+  await expect(page.getByText('允许执行', { exact: true })).toBeVisible()
+  await expect(page.getByText('允许生产执行')).toBeVisible()
+  await expect(page.locator('.mcp-form .el-input-number input')).toHaveValue('120')
+  await expect(page.locator('.mcp-form .el-select').first()).toBeVisible()
+  await expect(page.locator('.mcp-write-tag').first()).toBeVisible()
+  await expect(page.locator('.mcp-write-tag').first()).toHaveText('写')
+  // 执行类工具单独标「执行」，不能混进「写」
+  await expect(page.locator('.mcp-execute-tag').first()).toBeVisible()
+  await expect(page.locator('.mcp-execute-tag').first()).toHaveText('执行')
+
+  // 开关逐级依赖：置灰不算回收权限，关掉上层要连下层一起落到配置里
+  const mcpSwitch = (label: string) => page.locator('.mcp-form .el-form-item')
+    .filter({ has: page.getByText(label, { exact: true }) }).locator('.el-switch').first()
+  const switchOn = (label: string) =>
+    mcpSwitch(label).evaluate((el) => el.classList.contains('is-checked'))
+  const allOn = data(await api('PUT', '/settings/mcp', {
+    enabled: true, allowWrite: true, allowExecute: true, allowProductionExecute: true,
+  }))
+  expect(
+    [allOn.allowWrite, allOn.allowExecute, allOn.allowProductionExecute],
+    '四层全开后应原样回读为开启',
+  ).toEqual([true, true, true])
+  await page.reload()
+  await expect(mcpSwitch('开放服务')).toBeVisible()
+  // 首帧渲染的是表单初值，设置要异步加载，判定开关状态必须等它回填完成
+  await expect.poll(() => switchOn('允许生产执行'), {
+    timeout: 15_000, message: '四层全开时生产执行应为开',
+  }).toBe(true)
+  await mcpSwitch('允许生产执行').locator('.el-switch__core').click()
+  await expect.poll(() => switchOn('允许生产执行'), {
+    timeout: 10_000, message: '已开启的生产执行必须能再关掉',
+  }).toBe(false)
+  await mcpSwitch('开放服务').locator('.el-switch__core').click()
+  for (const label of ['允许写入', '允许执行', '允许生产执行']) {
+    await expect.poll(() => switchOn(label), {
+      timeout: 10_000, message: `关闭开放服务后「${label}」应联动关闭`,
+    }).toBe(false)
+  }
+  const afterClose = data(await api('GET', '/settings/mcp'))
+  expect(
+    [afterClose.allowWrite, afterClose.allowExecute, afterClose.allowProductionExecute],
+    '关闭开放服务后配置里不得残留下层权限',
+  ).toEqual([false, false, false])
+  // 只勾下层不勾上层：后端收敛，界面自动回弹，不会留下越权组合
+  await mcpSwitch('开放服务').locator('.el-switch__core').click()
+  await expect.poll(() => switchOn('开放服务'), { timeout: 10_000 }).toBe(true)
+  await mcpSwitch('允许执行').locator('.el-switch__core').click()
+  await expect.poll(() => switchOn('允许执行'), {
+    timeout: 10_000, message: '未开启允许写入时，允许执行不应能被打开',
+  }).toBe(false)
+  await api('PUT', '/settings/mcp', { enabled: true, allowWrite: true })
+  await expect(page.getByText('资源与提示词')).toBeVisible()
+  await expect(page.getByText('requirement_review')).toBeVisible()
   // 「最近调用」表也会列出 bugs.draft.create，故按「工具清单」区块定位，避免 strict 模式命中两张表
   await expect(
     page.locator('.settings-block', { hasText: '工具清单' })
       .locator('code', { hasText: 'bugs.draft.create' }),
   ).toBeVisible()
+  // 工具清单不只是清单：展开要给入参表与该工具自己的 tools/call 调用代码
+  const toolBlock = page.locator('.settings-block', { hasText: '工具清单' })
+  await toolBlock.locator('.el-table__expand-icon').first().click()
+  const toolPanel = toolBlock.locator('.el-table__expanded-cell').first()
+  await expect(toolPanel.locator('h4').first()).toHaveText('入参')
+  const toolCurl = await toolPanel.locator('.mcp-curl pre').innerText()
+  expect(toolCurl, '展开后应给 tools/call 而不是只有 tools/list').toContain('"method":"tools/call"')
+  expect(toolCurl).toContain('"params":{"name":"')
+  expect(toolCurl.trim().split('\n').slice(0, -1).every((line) => line.trimEnd().endsWith('\\'))).toBe(true)
+  await expect(toolPanel.getByRole('button', { name: '复制调用' })).toBeVisible()
+  // 写类工具展开要额外提示「需开启允许写入」，只读工具不给误导性告警
+  await toolBlock.locator('tr.el-table__row', { hasText: 'bugs.draft.create' })
+    .first().locator('.el-table__expand-icon').click()
+  const warnLines = toolBlock.locator('.el-table__expanded-cell .mcp-detail__warn')
+  await expect(warnLines).toHaveCount(1)
+  await expect(warnLines.first()).toContainText('允许写入')
+  await expect(warnLines.first()).toContainText('待审')
+  const resourceBlock = page.locator('.settings-block', { hasText: '资源与提示词' })
+  await resourceBlock.locator('.el-table__expand-icon').first().click()
+  const promptPanel = resourceBlock.locator('.el-table__expanded-cell').first()
+  expect(await promptPanel.locator('.mcp-curl pre').innerText()).toContain('"method":"prompts/get"')
+  // 资源模板行展开给 resources/read：Element Plus 把表头/表体拆成两张 table，按行锚定最稳
+  await resourceBlock.locator('tr', { has: page.getByText('项目上下文', { exact: true }) })
+    .locator('.el-table__expand-icon').first().click()
+  await expect(
+    resourceBlock.locator('.el-table__expanded-cell', { hasText: 'resources/read' }).first(),
+  ).toContainText('aitp://project/1/context')
   await expect(page.locator('.mcp-token').first()).toContainText('••••')
   await expect(page.locator('.page')).not.toContainText(rotated.token)
 

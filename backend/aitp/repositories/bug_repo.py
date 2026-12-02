@@ -16,6 +16,7 @@ BUG_NO_PREFIX = {
     "manual": "BUG",
     "ai": "AI_BUG",
     "automation": "Auto_BUG",
+    "mcp": "MCP_BUG",
 }
 
 

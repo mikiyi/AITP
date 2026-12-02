@@ -96,6 +96,27 @@ class ModuleRepository(BaseRepository):
         ).fetchone()
         return dict(row) if row else None
 
+    def active_id(self, pk: Any, project_id: int | None = None) -> int | None:
+        """可用节点 id：存在、未软删，且（给了项目时）属于该项目；否则 None。
+
+        历史数据里可能留下指向已删节点的悬挂引用（v2.8.1 之前删节点不解绑需求），
+        调用方拿它当绑定会直接报「功能点不存在」，这里统一收敛成「无绑定」。
+        """
+        if pk in (None, ""):
+            return None
+        try:
+            module_id = int(pk)
+        except (TypeError, ValueError):
+            return None
+        row = self.conn.execute(
+            "SELECT project_id FROM biz_module WHERE id = ? AND is_deleted = 0", (module_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        if project_id is not None and int(row["project_id"]) != int(project_id):
+            return None
+        return module_id
+
     def list_children(self, project_id: int, parent_id: int | None = None) -> RowList:
         if parent_id is None:
             rows = self.conn.execute(
@@ -303,8 +324,21 @@ class ModuleRepository(BaseRepository):
             counts[key] = total
         return counts
 
+    #: 删除节点时要一并解绑的 module_id 引用表（活绑定 + 历史记录，统一置空）
+    _MODULE_REF_TABLES = (
+        "biz_requirement",
+        "biz_ai_task",
+        "biz_automation_script",
+        "biz_test_data_batch",
+        "biz_todo",
+        "biz_sql_analysis",
+        "biz_knowledge_article",
+        "biz_knowledge_draft",
+        "biz_test_run_case",
+    )
+
     def purge_subtrees(self, ids: list[int]) -> None:
-        """软删整棵子树：需求解绑、能力绑定清理，避免留下悬挂引用。"""
+        """软删整棵子树：所有 module_id 引用解绑、节点级配置清理。"""
         unique = sorted(set(ids))
         now = utcnow_iso()
         for start in range(0, len(unique), 500):
@@ -315,8 +349,15 @@ class ModuleRepository(BaseRepository):
                 f" WHERE id IN ({placeholders}) AND is_deleted = 0",
                 [now, *chunk],
             )
+            for table in self._MODULE_REF_TABLES:
+                self.conn.execute(
+                    f"UPDATE {table} SET module_id = NULL"  # noqa: S608 - 表名来自内部常量
+                    f" WHERE module_id IN ({placeholders}) AND is_deleted = 0",
+                    chunk,
+                )
+            # 节点级断言规则离了节点就没有生效范围，随节点软删
             self.conn.execute(
-                f"UPDATE biz_requirement SET module_id = NULL, updated_at = ?"
+                f"UPDATE biz_assertion_rule SET is_deleted = 1, updated_at = ?"
                 f" WHERE module_id IN ({placeholders}) AND is_deleted = 0",
                 [now, *chunk],
             )

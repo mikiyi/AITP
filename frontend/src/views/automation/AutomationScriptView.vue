@@ -139,7 +139,7 @@
                 {{ item.path }}（Python {{ item.version }}）
               </el-button>
             </div>
-            <el-button link type="primary" @click="router.push('/settings/automation')">
+            <el-button link type="primary" @click="router.push('/environments/automation')">
               打开解释器体检
             </el-button>
           </div>

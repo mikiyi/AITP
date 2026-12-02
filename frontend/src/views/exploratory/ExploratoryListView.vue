@@ -4,7 +4,7 @@
       <h2 class="page-title">Web 探索性测试</h2>
       <div class="toolbar" style="margin: 0">
         <ProjectSwitcher />
-        <el-button :icon="Setting" @click="router.push('/settings/exploratory')">探索设置</el-button>
+        <el-button :icon="Setting" @click="router.push('/environments/exploratory')">探索设置</el-button>
         <el-button :icon="Refresh" @click="load">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">新建探索</el-button>
       </div>

@@ -136,14 +136,17 @@ def embed_texts(
         headers["Authorization"] = f"Bearer {api_key}"
 
     vectors: list[list[float]] = []
-    # 云端嵌入（数据离开本机）先走统一脱敏；本地模型原样发送。
+    # 云端嵌入（数据离开本机）走与聊天同一条脱敏收口；本地模型原样发送。
     payload_texts = texts
     if not is_local(base_url):
-        from .masking import mask_messages
+        from types import SimpleNamespace
+
+        from .masking import prepare_messages
         from .types import Message
 
-        masked_messages, _info = mask_messages(
-            [Message(role="user", content=text) for text in texts]
+        masked_messages, _info = prepare_messages(
+            SimpleNamespace(is_local=False),
+            [Message(role="user", content=text) for text in texts],
         )
         payload_texts = [item.content for item in masked_messages]
     try:

@@ -104,7 +104,7 @@ function onTopTab(name: string | number): void {
   if (String(name) === 'projects') {
     void router.push({ path: '/projects', query: tabQuery() })
   } else if (String(name) === 'stakeholders') {
-    void router.push({ path: '/settings/stakeholders', query: tabQuery() })
+    void router.push({ path: '/projects/stakeholders', query: tabQuery() })
   }
 }
 
@@ -225,7 +225,7 @@ async function saveVersion(): Promise<void> {
 async function removeVersion(row: ProjectVersion): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `确认删除版本「${row.versionCode}」？删除后已关联该版本的资产会变成未分配版本。`,
+      `确认删除版本「${row.versionCode}」？仍被需求 / 用例 / 缺陷 / 报告 / 脚本 / 计划 / 轮次引用的版本不能删除，需先迁移或删除这些资产。`,
       '删除确认',
       { type: 'warning' },
     )

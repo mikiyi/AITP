@@ -14,14 +14,31 @@ AITP 有两层 MCP 能力，用法不同：
 启用与发令牌：设置 → AI 设置 → MCP（开启后生成令牌，令牌只展示一次）。
 端点只接受本机回环访问；写工具（`bugs.draft.create`）只写入缺陷待审区，仍需在 AITP 里人工确认。
 
+- 协议版本与客户端协商（2024-11-05 / 2025-03-26 / 2025-06-18），支持批量请求，通知不回包。
+- 令牌可绑定项目白名单；页面可设每分钟调用上限（0 = 不限，默认 120）。
+- 开启「本地访问口令」后 MCP 仍可用：MCP 有自己的回环 + 令牌边界，不参与浏览器口令。
+
 可用工具（只读为主）：
 
 ```text
-projects.list          cases.search           cases.get
-requirements.search    runs.recent            runs.summary
-bugs.search            insights.failure_clusters
-insights.case_impact   bugs.draft.create
+# 只读：资产与证据
+projects.list / projects.context / quality.dashboard
+cases.search / cases.get / requirements.search / requirements.get
+traceability.matrix / plans.list / runs.recent / runs.summary / runs.cases
+reports.list / reports.get / bugs.search
+knowledge.search / environments.list / automation.scripts
+exploratory.sessions / uiheal.events / release_gates.list
+insights.failure_clusters / insights.case_impact / cases.dedup
+
+# 草稿（需开「允许写入」）
+bugs.draft.create / knowledge.draft.create / todo.create
+
+# 执行（需同时开「允许写入」与「允许执行」；生产环境还需「允许生产执行」）
+automation.run / scenarios.run / schedules.trigger / pipeline.start
 ```
+
+另支持 MCP 原生 `resources`（项目上下文 / 用例 / 轮次 / 报告 / 知识）与
+`prompts`（需求评审 / 用例生成 / 失败归因 / 回归清单）。
 
 Cursor 配置示例：把 `cursor-mcp.json` 合进 Cursor 的 MCP 配置，替换 `<AITP_MCP_TOKEN>`。
 

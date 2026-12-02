@@ -229,7 +229,7 @@ test('设置页配置加载完成前锁定可编辑控件', async ({ page }) => 
     loading?: (scope: Page) => Locator
   }> = [
     {
-      path: '/settings/automation',
+      path: '/environments/automation',
       pattern: /\/api\/v1\/settings\/config\?projectId=/,
       control: (scope) => scope.locator('.settings-block').first().getByRole('button', { name: '保存', exact: true }),
     },

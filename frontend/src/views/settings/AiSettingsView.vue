@@ -312,7 +312,11 @@
         <div class="panel panel-pad">
           <div class="section-head">
             <h3>外发脱敏</h3>
-            <el-button type="primary" size="small" :loading="savingMask" :disabled="aiConfigLoading" @click="saveMaskSetting">保存</el-button>
+            <div class="ai-mask-actions">
+              <el-button size="small" :disabled="aiConfigLoading" @click="addMaskRule">新增字段</el-button>
+              <el-button size="small" :disabled="aiConfigLoading" @click="restoreMaskRules">恢复默认</el-button>
+              <el-button type="primary" size="small" :loading="savingMask" :disabled="aiConfigLoading" @click="saveMaskSetting">保存</el-button>
+            </div>
           </div>
           <el-form label-width="160px" :disabled="aiConfigLoading">
             <el-form-item label="外发脱敏">
@@ -323,17 +327,102 @@
               <div class="ai-config-hint">
                 <el-icon class="ai-config-hint__icon"><InfoFilled /></el-icon>
                 <span class="ai-config-hint__text">
-                  true：调用云端模型前自动把手机号、身份证、邮箱、银行卡号、API Key、账号口令替换成占位文本，AI 记录只留类型与数量；false：原样发送。本地模型不出本机，始终不脱敏。
+                  true：调用云端模型前自动按下方规则把敏感信息替换成占位文本，AI 记录只留类型与数量；false：原样发送。本地模型不出本机，始终不脱敏。
                 </span>
               </div>
               <div class="ai-config-hint">
                 <el-icon class="ai-config-hint__icon"><InfoFilled /></el-icon>
                 <span class="ai-config-hint__text">
-                  开关为全局策略，对所有云端模型档案生效；在 AI 实验室或问答助手发起云端调用前，还可通过「数据外发确认」里的「先检查数据是否脱敏」预览本次正文的脱敏结果。
+                  脱敏开关为全局策略，对所有云端模型档案（非本地大模型）生效；在 AI 实验室或问答助手发起云端调用前，还可通过「数据外发确认」里的「先检查数据是否脱敏」预览本次正文的脱敏结果。
                 </span>
               </div>
             </el-form-item>
           </el-form>
+
+          <div class="ai-mask-rules">
+            <div class="ai-mask-rules__head">
+              <strong>脱敏字段与占位规则</strong>
+              <span class="muted">
+                内置 6 类是默认值，可改占位文本、可停用，也能新增自定义字段；保存后立即生效，无需重启。
+                <template v-if="maskRulesCustomized">当前已有定制。</template>
+              </span>
+            </div>
+            <el-table :data="maskRules" size="small" empty-text="没有启用中的规则：云端调用将原样发送">
+              <el-table-column label="名称" min-width="120">
+                <template #default="scope">
+                  <el-input v-model="scope.row.label" size="small" maxlength="40" placeholder="如 工号" />
+                </template>
+              </el-table-column>
+              <el-table-column label="类型码" width="140">
+                <template #default="scope">
+                  <el-input
+                    v-model="scope.row.code"
+                    size="small"
+                    maxlength="32"
+                    :disabled="scope.row.builtin"
+                    placeholder="留空自动编号"
+                  />
+                </template>
+              </el-table-column>
+              <el-table-column label="匹配正则" min-width="240">
+                <template #default="scope">
+                  <el-input v-model="scope.row.pattern" size="small" placeholder="如 EMP-\d{4}" />
+                </template>
+              </el-table-column>
+              <el-table-column label="占位文本" min-width="160">
+                <template #default="scope">
+                  <el-input v-model="scope.row.replacement" size="small" maxlength="60" placeholder="如 [工号已脱敏]" />
+                </template>
+              </el-table-column>
+              <el-table-column label="启用" width="70" align="center">
+                <template #default="scope">
+                  <el-switch v-model="scope.row.enabled" size="small" />
+                </template>
+              </el-table-column>
+              <el-table-column label="来源" width="90" align="center">
+                <template #default="scope">
+                  <el-tag v-if="!scope.row.builtin" type="info" effect="plain" size="small">自定义</el-tag>
+                  <el-tag v-else-if="scope.row.customized" type="warning" effect="plain" size="small">已定制</el-tag>
+                  <el-tag v-else type="success" effect="plain" size="small">内置</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="70" align="center">
+                <template #default="scope">
+                  <el-button
+                    v-if="!scope.row.builtin"
+                    link
+                    type="danger"
+                    size="small"
+                    @click="removeMaskRule(scope.$index)"
+                  >删除</el-button>
+                  <span v-else class="muted">-</span>
+                </template>
+              </el-table-column>
+            </el-table>
+
+            <div class="ai-mask-preview">
+              <el-input
+                v-model="maskPreviewText"
+                size="small"
+                class="ai-mask-preview__input"
+                placeholder="贴一段文本试跑当前规则（不会保存，也不发云端）"
+              />
+              <el-button size="small" :loading="previewingMask" @click="runMaskPreview">试跑脱敏</el-button>
+              <span v-if="maskPreview && maskPreview.count" class="ai-mask-preview__result">
+                <el-tag
+                  v-for="item in maskPreview.types"
+                  :key="item.code"
+                  type="warning"
+                  effect="plain"
+                  size="small"
+                  class="ai-mask-preview__tag"
+                >{{ item.label }} ×{{ item.count }}</el-tag>
+              </span>
+              <span v-else-if="maskPreview" class="muted">未命中任何规则</span>
+            </div>
+
+            <div v-for="(note, index) in maskRuleNotes" :key="index" class="ai-mask-note">{{ note }}</div>
+          </div>
         </div>
       </el-tab-pane>
 
@@ -598,7 +687,7 @@ import { Connection, InfoFilled, Plus, Refresh } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import EvalSettingsPanel from '@/views/eval/EvalSettingsPanel.vue'
 import NodeCapabilitySettings from '@/views/settings/NodeCapabilitySettings.vue'
-import { knowledgeApi, labApi, settingsApi } from '@/api'
+import { aiApi, knowledgeApi, labApi, settingsApi } from '@/api'
 import type {
   AiBudgetStatus,
   AiModelInfo,
@@ -606,6 +695,8 @@ import type {
   AiProfilePrice,
   AiStatus,
   KnowledgeEmbeddingStatus,
+  MaskInfo,
+  MaskRuleItem,
   SelfCheckResult,
 } from '@/api/types'
 
@@ -664,6 +755,14 @@ const aiMaskEnabled = ref(true)
 const savingConfig = ref(false)
 const savingMask = ref(false)
 const aiConfigLoading = ref(false)
+/** 外发脱敏规则表：内置默认可改可停用，自定义字段可增删 */
+const maskRules = ref<MaskRuleItem[]>([])
+const maskRuleNotes = ref<string[]>([])
+const maskRulesCustomized = ref(false)
+const maskRulesLoaded = ref(false)
+const maskPreviewText = ref('')
+const maskPreview = ref<MaskInfo | null>(null)
+const previewingMask = ref(false)
 const costLoading = ref(false)
 let aiConfigLoadVersion = 0
 let costLoadVersion = 0
@@ -926,19 +1025,100 @@ async function saveAiConfig(): Promise<void> {
   }
 }
 
-/** 外发脱敏页签独立保存，只写 ai.mask.enabled 一个键 */
+/** 外发脱敏页签独立保存：开关写 ai.mask.enabled，规则表写 ai.mask.rules */
 async function saveMaskSetting(): Promise<void> {
+  if (!maskRulesLoaded.value) {
+    ElMessage.warning('脱敏规则未加载完成，请刷新后重试')
+    return
+  }
   savingMask.value = true
   try {
     await settingsApi.updateConfig([
       { key: AI_MASK_KEY, value: aiMaskEnabled.value ? 'true' : 'false', valueType: 'bool' },
     ])
-    ElMessage.success('脱敏策略已保存')
+    await settingsApi.saveMaskRules({
+      rules: maskRules.value.map((item) => ({
+        code: item.code,
+        label: item.label,
+        pattern: item.pattern,
+        replacement: item.replacement,
+        enabled: item.enabled,
+        builtin: item.builtin,
+      })),
+    })
+    ElMessage.success('脱敏策略与规则已保存，立即生效')
     await loadAiConfig()
+    await loadMaskRules()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存失败')
+    await loadMaskRules()
   } finally {
     savingMask.value = false
+  }
+}
+
+async function loadMaskRules(): Promise<void> {
+  try {
+    const payload = await settingsApi.maskRules()
+    maskRules.value = (payload.list ?? []).map((item) => ({ ...item }))
+    maskRuleNotes.value = payload.notes ?? []
+    maskRulesCustomized.value = Boolean(payload.customized)
+    maskRulesLoaded.value = true
+  } catch (err) {
+    maskRulesLoaded.value = false
+    ElMessage.error(err instanceof Error ? err.message : '脱敏规则加载失败')
+  }
+}
+
+function addMaskRule(): void {
+  maskRules.value = [
+    ...maskRules.value,
+    { code: '', label: '', pattern: '', replacement: '', enabled: true, builtin: false },
+  ]
+}
+
+function removeMaskRule(index: number): void {
+  maskRules.value.splice(index, 1)
+}
+
+/** 恢复默认 = 清掉服务端全部定制（含自定义字段），不是把默认值再存一遍 */
+async function restoreMaskRules(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '恢复内置默认规则会清掉当前全部定制，包括新增的自定义字段。确认继续？',
+      '恢复默认规则',
+      { type: 'warning', confirmButtonText: '恢复默认', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  savingMask.value = true
+  try {
+    const payload = await settingsApi.saveMaskRules({ reset: true })
+    aiMaskEnabled.value = payload.enabled ?? aiMaskEnabled.value
+    await Promise.all([loadMaskRules(), loadAiConfig()])
+    ElMessage.success('已恢复内置默认规则')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '恢复默认失败')
+  } finally {
+    savingMask.value = false
+  }
+}
+
+/** 站内试跑：只回类型与数量，原文不发云端也不落库 */
+async function runMaskPreview(): Promise<void> {
+  if (!maskPreviewText.value.trim()) {
+    ElMessage.info('先粘贴一段要试跑的文本')
+    return
+  }
+  previewingMask.value = true
+  try {
+    maskPreview.value = await aiApi.maskPreview(maskPreviewText.value)
+    if (!maskPreview.value.count) ElMessage.info('当前规则未命中任何敏感信息')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '试跑失败')
+  } finally {
+    previewingMask.value = false
   }
 }
 
@@ -1099,6 +1279,7 @@ function loadAll(): void {
   void load()
   void loadStatus()
   void loadAiConfig()
+  void loadMaskRules()
   void loadCost()
   void loadEmbedding()
 }
@@ -1394,6 +1575,7 @@ onMounted(loadAll)
 onActivated(() => {
   if (activatedOnce) {
     void loadAiConfig()
+    void loadMaskRules()
     void loadCost()
   }
   activatedOnce = true
@@ -1499,6 +1681,51 @@ onActivated(() => {
   align-items: center;
   gap: 10px;
   margin-bottom: 10px;
+}
+
+.ai-mask-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-mask-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-mask-rules__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.ai-mask-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-mask-preview__input {
+  max-width: 420px;
+}
+
+.ai-mask-preview__tag {
+  margin-right: 6px;
+}
+
+.ai-mask-note {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--aitp-text-weak);
+}
+
+.ai-mask-note::before {
+  content: '·';
+  margin-right: 4px;
 }
 
 .section-head h3 {

@@ -118,7 +118,7 @@ test('手工单标签已通过需求可按标签→标题自动建成测试节�
   }))
   expect(requirement.id).toBeTruthy()
 
-  const health = await open(page, `/settings/modules?projectId=${seed.projectId}`)
+  const health = await open(page, `/assets/nodes?projectId=${seed.projectId}`)
   await expect(page.getByRole('heading', { name: '测试节点层级', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '按需求自动创建' }).click()
   await expect(page.locator('.el-message', { hasText: '已按需求补全测试节点' })).toBeVisible({ timeout: 20_000 })
@@ -158,7 +158,7 @@ test('测试节点层级：单个与批量删除级联空目录，子树有数�
     priority: 'P2',
   })
 
-  const health = await open(page, `/settings/modules?projectId=${project.id}`)
+  const health = await open(page, `/assets/nodes?projectId=${project.id}`)
   await expect(page.getByRole('heading', { name: '测试节点层级', exact: true })).toBeVisible()
 
   const rowA = page.locator('.module-tree__row', { hasText: `删除A-${stamp}` })
@@ -221,7 +221,7 @@ test('层级角色名增减驱动层级类型与测试节点AI能力全局配置
     })
     expect(tooDeep.code, '超过配置层级应被拒绝').toBe(140105)
 
-    await page.goto(`/settings/modules?projectId=${project.id}`)
+    await page.goto(`/assets/nodes?projectId=${project.id}`)
     await expect(page.getByRole('heading', { name: '测试节点层级', exact: true })).toBeVisible()
     await page.getByRole('button', { name: '新增节点' }).click()
     const dialog = page.locator('.el-dialog:visible').last()
@@ -242,7 +242,7 @@ test('层级角色名增减驱动层级类型与测试节点AI能力全局配置
     expect(saved.bindings['场景']).toContain('case_generation')
 
     await page.getByRole('button', { name: '前往测试节点层级' }).click()
-    await expect(page).toHaveURL(/\/settings\/modules/)
+    await expect(page).toHaveURL(/\/assets\/nodes/)
   } finally {
     await api('PUT', '/settings/config', {
       items: [{ key: 'module.default_types', value: original }],

@@ -161,9 +161,10 @@ def delete_version(pk: str) -> Response:
     asset_count = repo.count_assets(target, row.get("project_id"))
     if asset_count:
         raise AppError(
-            ErrorCode.ILLEGAL_OPERATION,
+            ErrorCode.RESOURCE_REFERENCED,
             f"该版本下仍有 {asset_count} 个资产或执行记录（需求/用例/缺陷/报告/脚本/计划/轮次等），"
             "请先迁移或删除后再删版本",
+            {"assetCount": asset_count},
         )
     repo.soft_delete(target)
     commit(conn)

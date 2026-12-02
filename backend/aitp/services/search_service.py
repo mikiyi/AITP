@@ -60,7 +60,7 @@ TYPE_ROUTES: dict[str, str] = {
     TYPE_REQUIREMENT: "/requirements",
     TYPE_CASE: "/test-cases",
     TYPE_BUG: "/bugs",
-    TYPE_MODULE: "/settings/modules",
+    TYPE_MODULE: "/assets/nodes",
     TYPE_REPORT: "/reports",
     TYPE_REGRESSION: "/regressions",
     TYPE_SQL_ANALYSIS: "/sql-analyses",

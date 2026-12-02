@@ -83,10 +83,17 @@ def _run_browser_step(conn: sqlite3.Connection, step: dict[str, Any],
     selector = interface_runner._substitute(str(step.get("selector") or ""), variables)
     value = interface_runner._substitute(str(step.get("value") or ""), variables)
     step_name = str(step.get("name") or "")
-    client = exploratory_service.McpClient(command)
+    # 场景内复用同一个浏览器会话：navigate→click→断言 必须落在同一个页面上，
+    # 否则第二步会在全新空白页上点击。直接调用时（没有共享客户端）仍自建自关。
+    shared = ctx.get("mcpClient")
+    client = shared if isinstance(shared, exploratory_service.McpClient) else (
+        exploratory_service.McpClient(command)
+    )
+    owns_client = shared is None
     try:
-        client.initialize()
-        client.ensure_pinned()
+        if owns_client:
+            client.initialize()
+            client.ensure_pinned()
         heal: dict[str, Any] = {}
         try:
             _dispatch_browser(client, action, url, selector, value)
@@ -126,7 +133,8 @@ def _run_browser_step(conn: sqlite3.Connection, step: dict[str, Any],
                 "request": {"method": "BROWSER", "url": url or selector},
                 "response": {"body": ""}, "assertions": [], "message": str(exc)}
     finally:
-        client.close()
+        if owns_client:
+            client.close()
 
 
 def _run_database_step(conn: sqlite3.Connection, step: dict[str, Any],
@@ -268,9 +276,55 @@ def run_scenario(
     env = interface_runner.load_env(conn, env_id) if env_id else {}
     variables: dict[str, str] = {str(k): str(v) for k, v in (env.get("variables") or {}).items()}
     variables.update({str(k): str(v) for k, v in (record or {}).items()})
+    runtime: dict[str, Any] = {"browser": None}
+    t0 = time.monotonic()
+    try:
+        out, overall = _run_steps(
+            conn, steps, variables, scenario, env, env_id, db_path, runtime
+        )
+    finally:
+        browser = runtime.get("browser")
+        if browser is not None:
+            browser.close()
+    return {
+        "passed": overall,
+        "steps": out,
+        "variables": variables,
+        "durationMs": int((time.monotonic() - t0) * 1000),
+        # B4：标记这条结果对应哪条数据记录，数据驱动失败时能定位「第几条数据失败」
+        "record": dict(record) if record else None,
+    }
+
+
+def _open_browser_client(conn: sqlite3.Connection) -> Any:
+    """为整条场景打开一次浏览器会话；失败返回 None，由单步自己兜底报错。"""
+    from . import exploratory_service
+
+    try:
+        settings = exploratory_service.get_settings(conn)
+        command = str(settings.get("mcpCommand") or "")
+        if not command:
+            return None
+        client = exploratory_service.McpClient(command)
+        client.initialize()
+        client.ensure_pinned()
+        return client
+    except Exception:  # noqa: BLE001 - 启动失败交给单步返回可读失败原因
+        return None
+
+
+def _run_steps(
+    conn: sqlite3.Connection,
+    steps: list[dict[str, Any]],
+    variables: dict[str, str],
+    scenario: dict[str, Any],
+    env: dict[str, Any],
+    env_id: int | None,
+    db_path: Path | None,
+    runtime: dict[str, Any],
+) -> tuple[list[dict[str, Any]], bool]:
     out: list[dict[str, Any]] = []
     overall = True
-    t0 = time.monotonic()
     for idx, step in enumerate(steps, start=1):
         wait = min(int(step.get("waitMs") or 0), MAX_WAIT_MS)
         if wait > 0:
@@ -278,11 +332,19 @@ def run_scenario(
         extra = step.get("extra") or {}
         stype = str(step.get("type") or "interface")
         if stype == "browser":
+            browser = runtime.get("browser")
+            proc = getattr(browser, "proc", None)
+            if browser is None or (proc is not None and proc.poll() is not None):
+                if browser is not None:
+                    browser.close()
+                browser = _open_browser_client(conn)
+                runtime["browser"] = browser
             detail = _run_browser_step(conn, step, variables, {
                 "project_id": scenario.get("project_id"),
                 "scenario_id": scenario.get("id"),
                 "step_no": idx,
                 "env_id": env_id,
+                "mcpClient": browser,
             })
         elif stype == "database":
             detail = _run_database_step(conn, step, env, variables, scenario.get("project_id"))
@@ -324,14 +386,7 @@ def run_scenario(
             overall = False
             if not step.get("continueOnError"):
                 break
-    return {
-        "passed": overall,
-        "steps": out,
-        "variables": variables,
-        "durationMs": int((time.monotonic() - t0) * 1000),
-        # B4：标记这条结果对应哪条数据记录，数据驱动失败时能定位「第几条数据失败」
-        "record": dict(record) if record else None,
-    }
+    return out, overall
 
 
 def run_with_data(

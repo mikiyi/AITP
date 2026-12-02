@@ -65,6 +65,59 @@ class Api:
         return result
 
 
+def _menu_entry_groups(menu: str) -> dict[str, str]:
+    """从 MENU_NODES 取「导航入口 path -> 所属分组 key」，一级直达项分组为空串。"""
+    mapping: dict[str, str] = {}
+    key = ""
+    for line in menu.splitlines():
+        group = re.match(r"\s*key: '([\w-]+)',", line)
+        if group:
+            key = group.group(1)
+            continue
+        item = re.match(r"\s*type: 'item', path: '([^']+)',", line)
+        if item:
+            key = ""
+            mapping[item.group(1)] = key
+            continue
+        entry = re.match(r"\s*\{ path: '([^']+)', title:", line)
+        if entry:
+            mapping[entry.group(1)] = key
+    return mapping
+
+
+def _routed_paths(router: str) -> set[str]:
+    return set(re.findall(r"\n    path: '([^']+)',", router))
+
+
+def _settings_prefix_matches_menu(router: str, menu: str) -> bool:
+    """「设置」分组的入口、导航入口、路由表三处的 /settings 前缀口径必须完全一致。"""
+    routed = {path for path in _routed_paths(router) if path.startswith("/settings")}
+    entries = _menu_entry_groups(menu)
+    grouped = {path for path, group in entries.items() if group == "settings"}
+    prefixed = {path for path in entries if path.startswith("/settings")}
+    return routed == grouped == prefixed
+
+
+def _segment_matches(entry: str, route: str) -> bool:
+    if not route.startswith(":"):
+        return entry == route
+    options = route[route.index("(") + 1:route.index(")")] if "(" in route else ""
+    return not options or entry in options.split("|")
+
+
+def _menu_entries_resolve(router: str, menu: str) -> list[str]:
+    """返回导航里指向不存在路由的入口，用于兜住改路径时只改一处的漏网。"""
+    routed = [path.split("/") for path in _routed_paths(router)]
+    return sorted(
+        path for path in _menu_entry_groups(menu)
+        if not any(
+            len(path.split("/")) == len(pattern)
+            and all(_segment_matches(entry, route) for entry, route in zip(path.split("/"), pattern))
+            for pattern in routed
+        )
+    )
+
+
 def build_app(workdir: pathlib.Path) -> Flask:
     db_path = workdir / "usability.db"
     init_db(db_path)
@@ -260,21 +313,27 @@ def section_frontend() -> None:
     check("SQL 分析详情可分享", "path: '/sql-analyses/:id'" in router)
     check("修复建议详情可分享", "path: '/fix-suggestions/:id'" in router)
     check("评测跑批详情可分享", "path: '/evals/runs/:id'" in router)
-    check("设置根路由明确为操作日志", "path: '/settings'" in router
+    check("操作日志路由不再挂 /settings 前缀", "path: '/audit-logs'" in router
+          and "path: '/settings'," not in router
           and "meta: { title: '操作日志'" in router,
-          "/settings 不是设置总览，文案与帮助不能再把它当设置首页")
+          "操作日志属数据治理域，不能再占用 /settings 根路径")
     settings_log = source("views/settings/SettingsView.vue")
     check("操作日志页面不再自称设置总览", "操作日志" in settings_log and "设置总览" not in settings_log)
     exec_tabs = source("router/subnav.ts")
-    check("执行环境子页签指向真实设置路由", all(
+    check("执行环境子页签指向真实路由", all(
         f"path: '{path}', label: '{label}'" in exec_tabs
         for path, label in (
-            ("/settings/environments", "测试环境"),
-            ("/settings/automation", "自动化"),
-            ("/settings/performance", "性能"),
-            ("/settings/exploratory", "探索性"),
+            ("/environments", "测试环境"),
+            ("/environments/automation", "自动化"),
+            ("/environments/performance", "性能"),
+            ("/environments/exploratory", "探索性"),
         )
-    ), "测试环境、自动化、性能与探索性必须保持各自真实路由")
+    ), "测试环境、自动化、性能与探索性必须保持 /environments 下的各自真实路由")
+    check("/settings 前缀与「设置」分组一一对应", _settings_prefix_matches_menu(router, source("router/menu.ts")),
+          "挂在其他导航分组下的页面不得用 /settings 前缀，设置组内页面必须用 /settings 前缀")
+    dangling = _menu_entries_resolve(router, source("router/menu.ts"))
+    check("导航入口全部命中真实路由", not dangling,
+          f"侧栏点了会 404 的入口：{dangling}")
     precheck = (ROOT / "backend/aitp/services/execution_precheck_service.py").read_text(encoding="utf-8")
     check("执行预检指向真实测试环境与登录态入口",
           "执行与探索 → 执行环境 → 测试环境" in precheck
@@ -296,7 +355,7 @@ def section_frontend() -> None:
         text = source(relative)
         check(f"设置子页返回使用浏览器历史：{relative}",
               '@click="router.back()">返回</el-button>' in text
-              and "router.push('/settings')" not in text,
+              and "router.push('/audit-logs')" not in text,
               "返回按钮不能再去操作日志页")
     home = source("views/workbench/HomeView.vue")
     check("首页近期记录可下钻", "router.push" in home

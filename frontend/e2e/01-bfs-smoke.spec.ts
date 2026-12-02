@@ -8,11 +8,11 @@ const STATIC_ROUTES = [
   '/test-plans', '/traceability', '/bugs', '/sql-analyses', '/knowledge', '/knowledge/assistant',
   '/reports', '/execution-matrices', '/exploratory', '/evals',
   '/automation/web', '/automation/app', '/automation/api', '/automation/performance', '/help',
-  '/settings', '/settings/security', '/settings/ai', '/settings/knowledge', '/settings/modules',
-  '/settings/versions', '/settings/templates', '/settings/backup', '/settings/retention',
-  '/settings/exploratory', '/settings/packages', '/settings/external-imports',
-  '/settings/automation', '/settings/performance', '/settings/environments', '/settings/ci',
-  '/settings/assertions', '/settings/home-cards',
+  '/audit-logs', '/assets/nodes', '/assets/assertions', '/projects/versions', '/projects/stakeholders',
+  '/environments', '/environments/automation', '/environments/performance', '/environments/exploratory',
+  '/knowledge/settings', '/governance/packages', '/governance/external-imports', '/governance/retention',
+  '/settings/security', '/settings/ai', '/settings/templates', '/settings/backup', '/settings/ci',
+  '/settings/mcp', '/settings/home-cards',
 ]
 
 test('BFS 全页面一次访问无白屏/报错', async ({ page }) => {

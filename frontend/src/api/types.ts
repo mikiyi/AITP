@@ -1567,6 +1567,33 @@ export interface MaskInfo {
   count: number
 }
 
+/** 一条外发脱敏规则：内置默认可改可停用，自定义字段可新增可删除。 */
+export interface MaskRuleItem {
+  /** 类型码，写进 AI 记录与统计，小写字母开头。 */
+  code: string
+  /** 中文名，界面与 AI 记录展示用。 */
+  label: string
+  /** 匹配正则（Python re 语法）。 */
+  pattern: string
+  /** 占位文本，支持 \1 反向引用保留键名。 */
+  replacement: string
+  enabled: boolean
+  /** 是否内置规则（内置不可删除，只能改或停用）。 */
+  builtin: boolean
+  /** 与内置默认不一致时置位，界面标「已定制」。 */
+  customized?: boolean
+}
+
+/** `GET /settings/mask-rules` 返回。 */
+export interface MaskRulesResult {
+  list: MaskRuleItem[]
+  defaults?: MaskRuleItem[]
+  enabled?: boolean
+  /** 当前是否存在定制（含新增自定义字段或改过内置规则）。 */
+  customized?: boolean
+  notes?: string[]
+}
+
 /** 一次 AI 能力执行的结构化记录。 */
 export interface AiRecord {
   id: Id
@@ -3907,11 +3934,37 @@ export interface AppDriverProbeResult {
   message: string
 }
 
-/** MCP 工具定义（tools/list 同款）。 */
+/** MCP 工具定义（tools/list 同款）；设置页额外带 kind 供标注。 */
 export interface McpTool {
   name: string
   description: string
   inputSchema: Record<string, unknown>
+  kind?: 'read' | 'write' | 'execute'
+  /** MCP 工具注解：readOnlyHint=false 即写/执行类工具。 */
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean }
+}
+
+/** MCP 资源（具体 URI）与资源模板。 */
+export interface McpResource {
+  uri: string
+  name: string
+  description?: string
+  mimeType?: string
+}
+
+export interface McpResourceTemplate {
+  uriTemplate: string
+  name: string
+  description?: string
+  mimeType?: string
+}
+
+/** MCP 提示词定义（正文由客户端 prompts/get 拉取）。 */
+export interface McpPromptDefinition {
+  name: string
+  title?: string
+  description?: string
+  arguments?: Array<{ name: string; description?: string; required?: boolean }>
 }
 
 /** MCP 访问令牌记录：只含掩码与元数据，永远不含明文。 */
@@ -3922,6 +3975,8 @@ export interface McpTokenRecord {
   status: string
   /** manual / rotated / replaced / migrated */
   disableReason: string
+  /** 项目白名单；空数组 = 全部项目。 */
+  projectScope: number[]
   createdAt: string
   lastUsedAt: string
   lastClient: string
@@ -3933,15 +3988,25 @@ export interface McpTokenRecord {
 export interface McpSettings {
   enabled: boolean
   allowWrite: boolean
+  allowExecute: boolean
+  /** 是否允许执行类工具在 env_kind=prod 的环境上运行。 */
+  allowProductionExecute: boolean
+  /** 每分钟调用上限；0 = 不限。 */
+  rateLimitPerMin: number
   hasToken: boolean
   /** 是否已启用令牌校验：历史上生成过令牌后一直为 true。 */
   tokenRequired: boolean
   tokenPreview: string
+  /** 当前生效令牌的项目白名单；空 = 全部项目。 */
+  tokenScope: number[]
   lastUsedAt: string
   lastClient: string
   endpoint: string
   protocol: string
   tools: McpTool[]
+  resources: McpResource[]
+  resourceTemplates: McpResourceTemplate[]
+  prompts: McpPromptDefinition[]
   tokens: McpTokenRecord[]
   notes: string[]
 }

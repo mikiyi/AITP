@@ -135,7 +135,7 @@ function onTopTab(name: string | number): void {
   if (String(name) === 'projects') {
     void router.push({ path: '/projects', query: tabQuery() })
   } else if (String(name) === 'versions') {
-    void router.push({ path: '/settings/versions', query: tabQuery() })
+    void router.push({ path: '/projects/versions', query: tabQuery() })
   }
 }
 

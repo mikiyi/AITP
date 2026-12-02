@@ -326,7 +326,7 @@ test('项目干系人：tab顺序、邮箱校验与增删改', async ({ page }) 
   const name = `张干系${ts}`
   const updated = `${name}-改`
   const h = attachHealth(page)
-  await page.goto(`/settings/stakeholders?projectId=${project.id}`)
+  await page.goto(`/projects/stakeholders?projectId=${project.id}`)
   await page.locator('.page').waitFor({ state: 'visible' })
 
   const tabs = page.locator('.ia-page-tabs .el-tabs__item')
@@ -335,10 +335,10 @@ test('项目干系人：tab顺序、邮箱校验与增删改', async ({ page }) 
   await expect(page.getByRole('button', { name: '新增干系人' })).toHaveCount(1)
 
   await tabs.filter({ hasText: '版本' }).click()
-  await expect(page).toHaveURL(/\/settings\/versions/)
+  await expect(page).toHaveURL(/\/projects\/versions/)
   await expect(page.locator('.ia-page-tabs .el-tabs__item.is-active')).toHaveText('版本')
   await page.locator('.ia-page-tabs .el-tabs__item', { hasText: '项目干系人' }).click()
-  await expect(page).toHaveURL(/\/settings\/stakeholders/)
+  await expect(page).toHaveURL(/\/projects\/stakeholders/)
   await expect(page.locator('.ia-page-tabs .el-tabs__item.is-active')).toHaveText('项目干系人')
 
   await page.getByRole('button', { name: '新增干系人' }).click()

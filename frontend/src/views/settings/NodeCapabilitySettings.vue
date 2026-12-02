@@ -55,7 +55,7 @@ const loading = ref(false)
 const saving = ref(false)
 
 function goTree(): void {
-  void router.push('/settings/modules')
+  void router.push('/assets/nodes')
 }
 
 async function load(): Promise<void> {

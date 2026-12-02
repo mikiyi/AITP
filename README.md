@@ -56,7 +56,7 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 
 **数据边界**：引擎开源、评测集私有。仓库内只有公开规则构造的演示用例（T+1 交收、印花税、适当性等），不含任何真实业务样本与客户数据。
 
-- **口径核对**：迁移 93 份（至 096）、`/api/v1` 路由 577 条 / 蓝图 52 个、确定性门禁 92 个脚本（`backend/scripts` 下 92 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 92 项）
+- **口径核对**：迁移 95 份（至 098）、`/api/v1` 路由 577 条 / 蓝图 52 个、确定性门禁 94 个脚本（`backend/scripts` 下 94 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 94 项）
 
 设计说明见 [EVAL.md](EVAL.md)。
 
@@ -69,7 +69,10 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 - **MCP 示例**：`examples/mcp/` 给出内置 MCP 端点（只读工具 + 缺陷草稿）的 Cursor 配置、浏览器 MCP 服务的 Claude Desktop 配置，以及 mock 服务用法
 - **发布资产门禁**：新增 `check_release_assets`，校验版本在 `__init__` / 迁移常量 / MCP 服务 / package.json / README / 帮助文档六处一致，容器、离线包、demo、CI、MCP 示例与 `.dockerignore` 排除项逐项在位
 - **生成去重扩面 + 流水线去重**：用例生成 / XMind 转用例 / 接口测试设计 / 回归清单 / 需求批量拆分 / 测试点拆解 六类能力接入本地确定性判重（需求与测试点只标记不摘除），能力卡补「输出校验 / 生成去重 / 覆盖评审」过程标签；需求→用例流水线内置生成去重、发起可选「仅标记 / 增量去重」，评审通过后草稿逐条勾选、疑似默认不勾、只采纳勾选子集；修复探索门禁日志切片随负载漂移的竞态
-- **版本**：v2.9.1；无新增迁移（仍 93 份 / 至 096），接口 577 个 / 52 蓝图，确定性门禁 92 项，E2E 99 条
+- **外发脱敏规则可定制**：「设置 → AI 设置 → 外发脱敏」从「只有一个全局开关」升级为「默认规则 + 手工定制 + 一键恢复」——六类内置规则可改占位文本（支持 `\1` 反向引用保留键名）、可单条停用，还能手工新增脱敏字段（类型码 / 名称 / 正则 / 占位文本），定制存 `sys_config` 的 `ai.mask.rules`、保存后立即生效，非法正则与非法替换串在保存期就拒绝并给中文原因；规则只处理文本，随请求上传的图片无法按正则抹除（页面 notes 已明写）。同时把脱敏收口下移到 `AIClient.chat/chat_stream`，直连实例化的调用（AI 校验服务、探针脚本）也一律覆盖，本地档案仍原样发送；测试数据脱敏样本共用同一规则引擎
+- **MCP 四层开关级联收回**：开放服务 → 允许写入 → 允许执行 → 允许生产执行 逐级依赖，在 UI 保存前、PUT 落库时、运行时读配置三处同时收敛——关掉「开放服务」会把下层三项一并置 0（不再出现「界面置灰、库里还留着开启」），已开启的「允许生产执行」可以正常关掉，直接改库造出的越权组合运行时也不生效；执行类工具被拒时先报「缺少写权限」，避免误导排障
+- **质量工程（脱敏与 MCP）**：`check_ai_masking.py` 扩到 87 项断言（规则默认/定制/停用/新增/恢复、出站只经 `AIClient` 的静态收口扫描），`check_mcp.py` 扩到 59 项（级联收回、库里无残留、越权组合收敛、局部保存只动被提交的开关），新增 E2E `31-mask-rules.spec.ts`，`21-v27.spec.ts` 补 MCP 开关级联与可关闭性断言
+- **版本**：v2.9.1；迁移 95 份 / 至 098（097 为 MCP 令牌作用域、098 为测试节点悬挂引用清理），接口 577 个 / 52 蓝图，确定性门禁 94 项，E2E 30 spec / 100 条
 
 ## v2.9.0 更新（UI 自愈 + 需求测试流水线）
 
@@ -360,7 +363,7 @@ python tools/package_offline.py --no-wheels  # 只验包结构（安装时需联
 | AI 能力一键入库 | AI 实验室产出可直接转为资产：测试数据生成（SQL）的造数语句一键「添加为数据库脚本」，自动化脚本生成按产出代码类型一键「添加为 web/app/接口自动化脚本」，入库自动带 `AI_` 前缀编号并进对应菜单，角标实时更新 |
 | 独立数据池 | 跨用例与场景共享一份测试数据，项目内名称唯一、支持解析预览；用例扩展字段与场景数据源统一按 `pool:<名称>` 引用，解析复用用例测试数据口径，不另造取数逻辑 |
 | Web 探索性测试（GAP-45） | MCP 驱动真实浏览器（`backend/scripts/browser_mcp_server.py`，由「探索性测试设置」里的 `mcpCommand` 一条完整启动命令拉起）按「读快照 → 决策 → 动作 → 观测」循环探索，无脚本发现「用例追不上功能」的漏网问题；正常步按「单步截图数」留证，异常步另强制 3 张截图 + 双锚点 ±N 秒日志切片 + 网络快照 + 控制台错误 + traceId 组成证据包；口令/令牌输入按 PII 规则脱敏；产物先进待审池人工审核，通过才转缺陷 |
-| AITP MCP 服务端 | `POST /api/v1/mcp`（JSON-RPC 2.0：initialize / tools/list / tools/call / ping），默认关闭、仅回环、可选 Bearer 令牌；只读工具覆盖项目 / 用例 / 需求 / 轮次 / 缺陷 / 质量洞察，写工具 `bugs.draft.create` 需显式开启写权限且只写待审草稿；令牌明文只在生成/轮换时展示一次，历史记录保留掩码、状态与最后使用/客户端，可停用/启用/删除；每次调用留痕 `sys_mcp_call_log` |
+| AITP MCP 服务端 | `POST /api/v1/mcp`（JSON-RPC 2.0：initialize / tools/list / tools/call / ping），默认关闭、仅回环、可选 Bearer 令牌；协议版本与客户端协商（2024-11-05 / 2025-03-26 / 2025-06-18），支持批量请求，通知按规范不回包；只读工具覆盖项目/上下文/需求详情/追溯矩阵/计划/轮次逐用例/报告/知识检索/环境/自动化脚本/探索会话/自愈事件/发布门禁/质量看板（offset 翻页 + 真实 total），写工具覆盖缺陷草稿、知识草稿与待办（需开写权限），执行工具覆盖自动化/场景/调度/需求流水线（需同时开启「允许写入」与「允许执行」，生产环境还需单独开启「允许生产执行」；结果进任务队列或人工审核）；另提供 resources（项目上下文/用例/轮次/报告/知识）与 prompts（需求评审/用例生成/失败归因/回归清单，复用内置提示词）；工具带 `readOnlyHint` 注解；令牌可绑定项目白名单，并可配置每分钟调用上限；令牌明文只在生成/轮换时展示一次，历史记录保留掩码、状态与最后使用/客户端，可停用/启用/删除；每次调用留痕 `sys_mcp_call_log`（纳入留存清理） |
 | 知识 / 报告片段跨项目复用（GAP-42） | 片段在来源项目维护一份，目标报告登记引用关系，渲染 / 导出实时读取正文，避免多份副本漂移；被引用的片段禁止删除 |
 | 数据留存与归档（GAP-44） | 按数据类型（轮次 / 自动化执行 / 证据 / 日志 / 待办 / 缺陷截图）配置保留天数与到期动作（归档 / 软删 / 仅留摘要）；引用保护（缺陷引用的证据、矩阵引用的记录到期不清）；到期数据压缩归档到 `data/archive/` 并可检索回看原文；支持干跑预览与启动自动清理 |
 
@@ -379,7 +382,7 @@ python tools/package_offline.py --no-wheels  # 只验包结构（安装时需联
 | 项目资产包 | 结构包导出 / 预览 / 改名导入：模块、版本、需求、用例、缺陷、知识、脚本、断言规则；id 全部重分配、外键重映射，不含密钥与执行历史 |
 | 外部平台导入 | 禅道 / Jira / TestLink 只读单向导入：登录换 token 后只发 GET，绝不回写；禅道与 Jira 导需求 / 用例 / 缺陷，TestLink 导需求 / 用例；凭据入系统密钥库，支持「平台账号 + 服务器级 HTTP Basic」两层认证；映射模板可自定义，按 项目 + 平台 + 外部 id 去重，批次留痕 |
 | CI 与通知 | CI 令牌、通知渠道（Webhook / 钉钉 / 企微 / 飞书 / 邮箱）、渠道类型 + 标题/正文模板 + 变量插入 + 渲染预览、邮件 SMTP（密码入系统密钥库，接口只回 `hasPassword`；发件人与收件人可从项目干系人按姓名/邮箱模糊查找，也支持手工输入，缺邮箱会提示补全）、订阅事件、测试发送与发送记录 |
-| MCP 服务 | `POST /api/v1/mcp` 开关、允许写入开关、端点与令牌状态（生成/轮换后明文只展示一次）、令牌记录（停用/启用/删除、创建与最后使用时间、最后调用客户端）、工具清单、最近调用留痕 |
+| MCP 服务 | `POST /api/v1/mcp` 开关、允许写入 / 允许执行 / 允许生产执行开关（四层逐级依赖：关闭上层同步收回下层并重开需逐项确认）、调用限流（次/分钟，0 = 不限）、令牌项目范围、端点与令牌状态（生成/轮换后明文只展示一次）、令牌记录（停用/启用/删除、项目范围、创建与最后使用时间、最后调用客户端）、工具清单（读 / 写 / 执行分标，展开带入参与可直接跑的调用代码）、最近调用留痕；开启本地访问口令后 MCP 仍走自己的回环 + 令牌边界 |
 | 首页卡片定制 | 首页非固定卡片的显隐与排序 |
 
 ---
@@ -448,7 +451,7 @@ AI 档案除 **API 按量**外支持 **Token 套餐**（`billing_mode=token_plan
 - **同源防护**：写接口必须来自本机页面
 - **本地访问口令（可选）**：在「设置 → 访问口令」启用，12 小时过期
 - **密钥存储**：API Key 存于操作系统密钥库（Windows DPAPI / macOS 钥匙串 / Linux Fernet）
-- **AI 外发脱敏**：云端调用默认自动替换手机号、身份证、邮箱、银行卡号、API Key 等
+- **AI 外发脱敏**：内置手机号、身份证、邮箱、银行卡号、API Key、账号口令六类默认规则，可在「设置 → AI 设置 → 外发脱敏」改占位文本、停用单条、手工新增脱敏字段或一键恢复默认，保存后立即生效；脱敏在模型调用层（`AIClient`）强制收口，凡发往云端档案的请求都先过脱敏（本地模型不出本机、原样发送），随请求上传的图片无法按正则抹除属已知边界
 - **AI 行为安全**：证据不足时明确提示而非编造；不编造知识标题或缺陷编号；AI 不批准上线；P0/P1 与 Prompt 测试结果必须人工复核
 - **生产环境执行统一确认**：轮次 / 接口批量 / 自动化 / 执行矩阵凡涉及生产环境，统一弹「已知晓风险」勾选确认（默认不勾选、不勾不能执行），后端同样强制 `confirmProd`，UI 与 API 双重守卫
 - **终态锁定防绕过**：编排发布后锁定编辑/删除；报告发布/归档为终态、归档不可退回草稿；轮次已完成结果冻结——定稿资产不会被悄悄改回
@@ -481,12 +484,12 @@ cd frontend && npm run build                                              # 前�
 - `check_ai_live` 被 runner 永久排除：它打真实商汤模型接口、烧额度且非确定性，需要时单独手工跑。
 - 新增门禁脚本只要放进 `backend/scripts` 且命名 `check_*.py`，runner 自动纳入，无需改 runner。
 
-门禁清单（runner 实际执行 92 项 = 92 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 92 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 93 行）：
+门禁清单（runner 实际执行 94 项 = 94 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 94 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 95 行）：
 
 | 脚本 | 含义 | 失败怎么查 |
 | --- | --- | --- |
 | `check_ai_live.py` | 真实大模型全路径测试（**不进 runner**，打商汤接口烧额度、非确定性） | 需要时手工单跑，见脚本头部环境变量说明 |
-| `check_ai_masking.py` | AI 外发脱敏：手机号/身份证/邮箱/银行卡/API Key 自动替换 | 看 `backend/aitp/ai/masking` 规则与档案配置 |
+| `check_ai_masking.py` | AI 外发脱敏：六类默认规则的识别/替换/计数，规则可改占位文本、停用、新增字段与一键恢复默认（非法正则与非法替换串在保存期即拒绝、定制落 `sys_config` 且立即生效），并静态扫描「模型出站只经 `AIClient` 收口」；本地档案不脱敏、关闭开关不脱敏 | 看 `backend/aitp/ai/masking.py`、`common/pii.py` 与 `settings` 的 `/mask-rules` |
 | `check_ai_thinking.py` | 「关闭思考模式」全链路：`extra_json.thinking=off` → resolver 解析 → 两个适配器的请求体字段，未置位时不下发（默认语义不变） | 看 `ai/resolver.py::_disable_thinking` 与 `ai/adapters/*` 的 `_body` |
 | `check_ai_cost.py` | AI 成本核算：档案单价与微元折算、日/月预算与单次 token 软阈值、超预算只提示不拦截（GAP-30） | 看 `backend/aitp/ai/cost.py` 与 `sys_ai_profile` 的单价字段 |
 | `check_ai_local_billing.py` | 本地（自托管）档案不参与计费：写侧归零、单价接口拒绝、成本表与币种不被残留值带偏、实跑成本落 NULL | 看 `cost.is_local_profile` 与 `api/settings.py`、`api/lab.py` 的计费字段处理 |
@@ -557,6 +560,7 @@ cd frontend && npm run build                                              # 前�
 | `check_secret_residue.py` | GAP-22 密钥入库收口：引用式存储、残留检测、迁移/回滚与双读 | 看密钥引用表与残留扫描逻辑（全在临时库，不碰正式库） |
 | `check_stream_polling.py` | 流式短轮询契约两端对齐：发起只给 taskId + 取帧路由、帧序与游标、缓冲过期回落，以及前端确实按 `mode:"poll"` 去取帧、发起时带上当前项目（GAP-26 / GAP-29） | 看 `api/lab.py` 的 stream/frames 与 `frontend/src/api/stream.ts` |
 | `check_security.py` | 安全与合规：密钥、注入、路径安全、同源防护 | 看 `backend/aitp/common` 安全工具与中间件 |
+| `check_special_boundary.py` | 特殊场景与功能边界可确定性化的那部分：分页/批量越界、数值区间钳制与拒绝、缺陷状态机 7×7 全矩阵、编号永不复用与唯一冲突、口令锁定、终态冻结、引用保护（版本/环境/节点）、跨项目隔离、缺陷前缀不可伪造 | 看 `docs/AITP-特殊场景与边界用例.md` §E 与对应 API |
 | `check_task_labels.py` | 任务类型标签：已注册 kind 与中文标签表双向相等、筛选下拉同源（GAP-37） | 看 `services/job_queue.py` 的 `KIND_LABELS` |
 | `check_test_data.py` | 测试数据生成（文件分支） | 看生成服务与导出文件 |
 | `check_test_data_samples.py` | 测试数据脱敏样本（GAP-39）：敏感列漏配拒绝、脱敏副本不含原始 PII、方案复用与过期清理 | 看样本池服务与脱敏引擎 |
@@ -576,7 +580,8 @@ cd frontend && npm run build                                              # 前�
 | `check_heuristics_pack.py` | 离线测试知识包：四份字典可加载、关键词命中、能力过滤与默认分类 | 看 `prompts/heuristics/` 与 `heuristics_service.py` |
 | `check_requirement_import.py` | 需求批量拆分：指纹、Schema、拆分与批次、批量采纳幂等、功能点解析、跨项目隔离（迁移 080） | 看 `services/requirement_import_service.py` |
 | `check_case_insight.py` | 执行可信度与资产效率：失败归因规则、flaky 判定、用例质量体检、风险选测、导入幂等、局部修订 patch 采纳/忽略与终态、执行自检、发布就绪结论（迁移 081–083） | 看 `services/failure_attribution_service.py`、`case_patch_service.py`、`case_quality_service.py`、`risk_selection_service.py`、`execution_precheck_service.py` |
-| `check_v27.py` | V2.7 平台能力：App 场景步骤（`mock_adb.py` 桩）成功/失败链路、四渠道模板渲染与邮件必填校验、通知预览、缺陷待审确认/忽略、MCP 开关/令牌生成轮换与启停删/明文仅一次/写权限/调用留痕、失败聚类、依赖防重与防环、影响面闭包（迁移 087–088） | 看 `services/app_scenario_service.py`、`notification_service.py`、`bug_draft_service.py`、`mcp_service.py`、`insight_service.py` |
+| `check_v27.py` | V2.7 平台能力：App 场景步骤（`mock_adb.py` 桩）成功/失败链路、四渠道模板渲染与邮件必填校验、通知预览、缺陷待审确认/忽略、MCP 开关/令牌生成轮换与启停删/明文仅一次/写权限/调用留痕/协议协商/通知与批量/作用域/限流/工具注解/日志留存、失败聚类、依赖防重与防环、影响面闭包（迁移 087–088、097） | 看 `services/app_scenario_service.py`、`notification_service.py`、`bug_draft_service.py`、`mcp_service.py`、`insight_service.py` |
+| `check_mcp.py` | MCP 与访问口令共存：口令开启后 MCP 仍走自己的回环 + 令牌边界，配置令牌后无令牌被拒，普通设置接口仍受口令保护；四层开关（开放服务→写入→执行→生产执行）级联收回、库里不残留下层权限、越权组合运行时收敛、局部保存只动被提交的开关 | 看 `middleware.py` 的 MCP 边界与 `api/mcp.py` |
 | `smoke_api.py` | P3 API 冒烟：临时库跑通全部蓝图关键路径 | 按结尾「失败项」列表定位蓝图 |
 
 通用排查：每个脚本逐条打印 `[FAIL]` 并以 `PASS=n FAIL=n` 收尾；先单跑失败脚本
@@ -605,7 +610,7 @@ cd frontend && npm run build                                              # 前�
 ## 端到端测试（E2E）
 
 基于 Playwright 的全流程端到端测试，位于 `frontend/e2e/`，配置 `frontend/playwright.config.ts`。
-当前 **29 个 spec / 99 条用例**，串行执行；用例代码与前端共用 strict 类型检查（`tsconfig.e2e.json`）。
+当前 **30 个 spec / 100 条用例**，串行执行；用例代码与前端共用 strict 类型检查（`tsconfig.e2e.json`）。
 工装自动拉起**隔离环境**（独立后端 8762 + 临时库、mock 模型 18790/18791、vite 5399），
 绝不触碰正式 8760 与 `data/aitp.db`；teardown 树杀进程并删临时目录。
 
@@ -647,7 +652,7 @@ backend/
     api/          52 个蓝图 / 577 个接口
     ai/           resolver、client、masking、adapters、cost、output_schema
     common/       常量、校验、分页、密钥库、安全工具
-    db/           连接与迁移（93 份）
+    db/           连接与迁移（95 份）
     repositories/ 参数化 SQL 仓储层
     services/     知识落盘、报告导出、备份恢复、执行矩阵、留存归档、探索性测试、外部导入等
     prompts/      提示词模板库

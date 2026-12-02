@@ -232,6 +232,7 @@ def _start_task_queue(app: Flask, cfg: AppConfig) -> None:
     from .services import interface_jobs  # noqa: F401 - 导入即注册处理器
     from .services import knowledge_assistant_service  # noqa: F401 - 导入即注册处理器
     from .services import matrix_jobs  # noqa: F401 - 导入即注册处理器
+    from .services import pipeline_jobs  # noqa: F401 - 导入即注册处理器
     from .services import retention_jobs  # noqa: F401 - 导入即注册处理器
     from .services import notification_service  # noqa: F401 - 导入即注册处理器
     from .services import job_queue

@@ -336,6 +336,7 @@ def start_requirement_pipeline(
     count: int | None = None,
     version_id: Any = FOLLOW_REQUIREMENT_VERSION,
     dedup_mode: str | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     project = ProjectRepository(conn).get(project_id)
     if project is None:
@@ -345,6 +346,20 @@ def start_requirement_pipeline(
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "需求不存在")
     if int(req["project_id"]) != int(project_id):
         raise AppError(ErrorCode.PARAM_ERROR, "需求不属于该项目")
+
+    module_repo = ModuleRepository(conn)
+    bound_module_id = module_repo.active_id(req.get("module_id"), project_id)
+    if req.get("module_id") and bound_module_id is None:
+        # 需求挂的测试节点已被删除/跨项目：解绑后再跑，否则能力绑定解析会直接报「功能点不存在」
+        conn.execute(
+            "UPDATE biz_requirement SET module_id = NULL, updated_at = ? WHERE id = ?",
+            (utcnow_iso(), requirement_id),
+        )
+        conn.commit()
+        logger.info(
+            "需求 %s 指向的测试节点 %s 已不存在，已解绑并继续执行流水线",
+            requirement_id, req.get("module_id"),
+        )
 
     project_name = str(project.get("name") or "")
     types = tuple(t for t in (case_types or _DEFAULT_CASE_TYPES) if t in CASE_TYPE) or _DEFAULT_CASE_TYPES
@@ -417,11 +432,12 @@ def start_requirement_pipeline(
         steps=steps,
         session_id=session_id,
         profile_id=profile_id,
-        module_id=req.get("module_id"),
+        module_id=bound_module_id,
         project_id=project_id,
         title=f"需求→用例：{req.get('title') or ''}",
         variable_resolver=_make_variable_resolver(artifacts),
         step_success_hook=_make_step_hook(run_id, artifact_repo, artifacts),
+        cancel_check=cancel_check,
     )
     run_repo.attach_task(run_id, int(composite["parentTaskId"]), int(session_id))
     conn.commit()
@@ -450,7 +466,7 @@ def start_requirement_pipeline(
     try:
         kept_cases, case_dedup = dedup_service.dedup_output(
             conn, CAP_CASE_GENERATION, cases,
-            project_id=project_id, module_id=req.get("module_id"),
+            project_id=project_id, module_id=bound_module_id,
             requirement_id=requirement_id, mode=resolved_dedup_mode,
         )
         if len(kept_cases) != len(cases):
@@ -720,12 +736,15 @@ def adopt_run(
         cases = [cases[index] for index in dict.fromkeys(normalized)]
 
     requirement = RequirementRepository(conn).get(requirement_id) if requirement_id else None
-    base_parent_id = requirement.get("module_id") if requirement else None
+    base_parent_id = (
+        ModuleRepository(conn).active_id(requirement.get("module_id"), project_id)
+        if requirement else None
+    )
     root_id, leaf_map, modules_created = _materialize_modules(
         conn, project_id, tree, base_parent_id
     )
 
-    if requirement is not None and not requirement.get("module_id") and root_id is not None:
+    if requirement is not None and base_parent_id is None and root_id is not None:
         conn.execute(
             "UPDATE biz_requirement SET module_id = ?, updated_at = ? WHERE id = ?",
             (root_id, utcnow_iso(), requirement_id),

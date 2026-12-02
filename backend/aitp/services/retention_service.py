@@ -38,6 +38,8 @@ TYPE_TEST_RUN = "test_run"
 TYPE_AUTOMATION_RUN = "automation_run"
 TYPE_EVIDENCE = "evidence"
 TYPE_LOG = "log"
+#: 外部 AI 客户端（MCP）的调用留痕，单独一类，便于按外部访问量单独设保留期
+TYPE_MCP_LOG = "mcp_log"
 TYPE_TODO = "todo"
 TYPE_BUG_SCREENSHOT = "bug_screenshot"
 #: 四期专项 C：执行媒体（视频 / Trace），按目录最后访问时间到期清理
@@ -47,13 +49,14 @@ TYPE_EVAL_RESULT = "eval_result"
 
 DATA_TYPES: tuple[str, ...] = (
     TYPE_TEST_RUN, TYPE_AUTOMATION_RUN, TYPE_EVIDENCE, TYPE_BUG_SCREENSHOT,
-    TYPE_EXEC_MEDIA, TYPE_LOG, TYPE_TODO, TYPE_EVAL_RESULT,
+    TYPE_EXEC_MEDIA, TYPE_LOG, TYPE_MCP_LOG, TYPE_TODO, TYPE_EVAL_RESULT,
 )
 TYPE_LABELS = {
     TYPE_TEST_RUN: "测试轮次",
     TYPE_AUTOMATION_RUN: "自动化执行记录",
     TYPE_EVIDENCE: "执行证据",
     TYPE_LOG: "操作日志",
+    TYPE_MCP_LOG: "MCP 调用日志",
     TYPE_TODO: "已完成待办",
     TYPE_BUG_SCREENSHOT: "缺陷截图",
     TYPE_EXEC_MEDIA: "执行媒体",
@@ -72,6 +75,7 @@ TYPE_ACTIONS: dict[str, tuple[str, ...]] = {
     TYPE_AUTOMATION_RUN: (ACTION_ARCHIVE, ACTION_DELETE, ACTION_SUMMARY),
     TYPE_EVIDENCE: (ACTION_ARCHIVE, ACTION_DELETE, ACTION_SUMMARY),
     TYPE_LOG: (ACTION_ARCHIVE, ACTION_DELETE),
+    TYPE_MCP_LOG: (ACTION_ARCHIVE, ACTION_DELETE),
     TYPE_TODO: (ACTION_ARCHIVE, ACTION_DELETE),
     TYPE_BUG_SCREENSHOT: (ACTION_ARCHIVE, ACTION_DELETE),
     TYPE_EXEC_MEDIA: (ACTION_DELETE,),
@@ -240,6 +244,12 @@ def _due_rows_with_protected(
             (cutoff, _MAX_DUE),
         ).fetchall()
         return [dict(row) for row in rows], []
+    if data_type == TYPE_MCP_LOG:
+        rows = conn.execute(
+            "SELECT * FROM sys_mcp_call_log WHERE created_at < ? ORDER BY id LIMIT ?",
+            (cutoff, _MAX_DUE),
+        ).fetchall()
+        return [dict(row) for row in rows], []
     if data_type == TYPE_TODO:
         rows = conn.execute(
             "SELECT * FROM biz_todo WHERE is_deleted = 0 AND status = 'done'"
@@ -300,6 +310,8 @@ def _item_title(data_type: str, row: dict[str, Any]) -> str:
         return str(row.get("title") or f"证据 #{row.get('id')}")
     if data_type == TYPE_LOG:
         return f"{row.get('action') or ''} {row.get('resource_type') or ''} {row.get('resource_label') or ''}".strip()
+    if data_type == TYPE_MCP_LOG:
+        return f"{row.get('method') or ''} {row.get('tool') or ''}".strip()
     if data_type == TYPE_TODO:
         return str(row.get("title") or f"待办 #{row.get('id')}")
     if data_type == TYPE_BUG_SCREENSHOT:
@@ -318,6 +330,9 @@ def _item_summary(data_type: str, row: dict[str, Any]) -> str:
         return f"结论 {row.get('result') or ''} 耗时 {row.get('duration_ms') or 0}ms 来源 {row.get('source_type') or ''}"
     if data_type == TYPE_LOG:
         return f"actor={row.get('actor') or ''} result={row.get('result') or ''}"
+    if data_type == TYPE_MCP_LOG:
+        return f"status={row.get('status') or ''} {int(row.get('duration_ms') or 0)}ms"
+
     if data_type == TYPE_TODO:
         return f"状态 {row.get('status') or ''} 优先级 {row.get('priority') or ''}"
     if data_type == TYPE_BUG_SCREENSHOT:
@@ -478,6 +493,10 @@ def _apply_archive(conn: sqlite3.Connection, data_type: str, rows: list[dict[str
         ids = [int(row["id"]) for row in rows]
         marks = ",".join("?" for _ in ids)
         conn.execute(f"DELETE FROM sys_audit_log WHERE id IN ({marks})", ids)
+    elif data_type == TYPE_MCP_LOG:
+        ids = [int(row["id"]) for row in rows]
+        marks = ",".join("?" for _ in ids)
+        conn.execute(f"DELETE FROM sys_mcp_call_log WHERE id IN ({marks})", ids)
     elif data_type == TYPE_TODO:
         ids = [int(row["id"]) for row in rows]
         marks = ",".join("?" for _ in ids)
@@ -523,6 +542,11 @@ def _apply_delete(conn: sqlite3.Connection, data_type: str, rows: list[dict[str,
         ids = [int(row["id"]) for row in rows]
         marks = ",".join("?" for _ in ids)
         conn.execute(f"DELETE FROM sys_audit_log WHERE id IN ({marks})", ids)
+        return len(rows)
+    if data_type == TYPE_MCP_LOG:
+        ids = [int(row["id"]) for row in rows]
+        marks = ",".join("?" for _ in ids)
+        conn.execute(f"DELETE FROM sys_mcp_call_log WHERE id IN ({marks})", ids)
         return len(rows)
     if data_type == TYPE_EVIDENCE:
         ids = [int(row["id"]) for row in rows]

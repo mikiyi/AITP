@@ -257,12 +257,13 @@ def _kind_of(data: dict[str, Any]) -> str:
 
 
 def _require_not_referenced(conn: Any, env_id: int) -> None:
-    """被计划/轮次/脚本引用的环境不能删，否则历史执行记录会指向空环境。"""
+    """被计划/轮次/脚本/场景/矩阵引用的环境不能删，否则历史执行记录会指向空环境。"""
     refs: list[str] = []
     for table, column, label in (
         ("biz_test_plan", "default_env_id", "测试计划"),
         ("biz_test_run", "env_id", "测试轮次"),
         ("biz_automation_script", "env_id", "自动化脚本"),
+        ("biz_api_scenario", "env_id", "接口场景"),
     ):
         count = int(conn.execute(
             f"SELECT COUNT(*) FROM {table} WHERE {column} = ? AND is_deleted = 0",
@@ -270,6 +271,14 @@ def _require_not_referenced(conn: Any, env_id: int) -> None:
         ).fetchone()[0])
         if count:
             refs.append(f"{count} 个{label}")
+    matrix_count = int(conn.execute(
+        "SELECT COUNT(*) FROM biz_execution_matrix m, json_each(m.env_ids_json) e"
+        " WHERE m.is_deleted = 0 AND json_valid(m.env_ids_json)"
+        " AND CAST(e.value AS INTEGER) = ?",
+        (env_id,),
+    ).fetchone()[0])
+    if matrix_count:
+        refs.append(f"{matrix_count} 个执行矩阵")
     if refs:
         raise AppError(
             ErrorCode.RESOURCE_REFERENCED,

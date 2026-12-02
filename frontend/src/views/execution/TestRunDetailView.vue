@@ -1074,7 +1074,7 @@ async function loadEnvs(): Promise<void> {
 function openEnvironmentSettings(): void {
   interfaceDialogVisible.value = false
   precheckVisible.value = false
-  void router.push('/settings/environments')
+  void router.push('/environments')
 }
 
 function openInterface(row?: TestRunCase): void {

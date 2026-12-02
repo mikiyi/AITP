@@ -186,7 +186,8 @@ def main() -> int:
 
         # 1. 配置：默认读取 + 改短保留期
         settings = api.data("GET", f"{V1}/retention/settings")
-        check("配置含八类数据（含评测结果）", len(settings["items"]) == 8, str(settings["items"])[:300])
+        check("配置含九类数据（含评测结果与 MCP 日志）",
+              len(settings["items"]) == 9, str(settings["items"])[:300])
         items = {
             item["dataType"]: {"days": item["days"], "action": item["action"]}
             for item in settings["items"]
@@ -196,6 +197,7 @@ def main() -> int:
             {"dataType": "automation_run", "days": 30, "action": "archive"},
             {"dataType": "evidence", "days": 30, "action": "archive"},
             {"dataType": "log", "days": 30, "action": "archive"},
+            {"dataType": "mcp_log", "days": 30, "action": "archive"},
             {"dataType": "todo", "days": 30, "action": "archive"},
             {"dataType": "bug_screenshot", "days": 30, "action": "archive"},
             {"dataType": "exec_media", "days": 30, "action": "delete"},
@@ -207,7 +209,8 @@ def main() -> int:
 
         # 2. 干跑：只统计不动库
         dry = api.data("POST", f"{V1}/retention/cleanup", {"dryRun": True})
-        check("干跑统计到到期数据", dry["dryRun"] is True and len(dry["types"]) == 8, str(dry)[:300])
+        check("干跑统计到到期数据",
+              dry["dryRun"] is True and len(dry["types"]) == 9, str(dry)[:300])
         check("干跑不动库",
               conn.execute("SELECT COUNT(*) FROM biz_test_run WHERE is_deleted = 0").fetchone()[0] >= 1)
         check("干跑提示被引用证据", any(

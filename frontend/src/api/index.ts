@@ -92,6 +92,8 @@ import type {
   ImageAttachment,
   KnowledgeEmbeddingStatus,
   MaskInfo,
+  MaskRuleItem,
+  MaskRulesResult,
   ModuleCoverageResult,
   ModuleNode,
   ModuleOption,
@@ -1401,6 +1403,12 @@ export const updateApi = {
   config: () => get<SystemConfigItem[]>('/settings/config'),
   updateConfig: (items: Array<{ key: string; value: string; valueType?: string }>) =>
     put('/settings/config', { items }),
+  /** 外发脱敏规则：当前生效集 + 内置默认；default 取内置默认，供「恢复默认」预览。 */
+  maskRules: (params: { default?: boolean } = {}) =>
+    get<MaskRulesResult>('/settings/mask-rules', params.default ? { default: 1 } : {}),
+  /** 保存脱敏规则定制；reset 为 true 时清掉定制回到内置默认。 */
+  saveMaskRules: (body: { rules?: MaskRuleItem[]; reset?: boolean }) =>
+    put<MaskRulesResult>('/settings/mask-rules', body),
   /** 首页卡片布局：固定区 + 可定制区，含每张卡的显隐与顺序；default 取服务端默认排布。 */
   homeCards: (params: { default?: boolean } = {}) =>
     get<{ list: HomeCardItem[] }>('/settings/home-cards', params.default ? { default: 1 } : {}),
@@ -1466,11 +1474,19 @@ export const updateApi = {
     post<AppDriverProbeResult>('/settings/app-driver/probe', body),
   /** MCP 服务端设置：开关、写权限、令牌与工具清单。 */
   mcpSettings: () => get<McpSettings>('/settings/mcp'),
-  saveMcpSettings: (body: { enabled?: boolean; allowWrite?: boolean }) =>
-    put<McpSettings>('/settings/mcp', body),
-  /** 生成或轮换 MCP 令牌：响应里只带一次明文 token。 */
-  rotateMcpToken: () =>
-    post<{ token: string; tokenPreview: string; id: number; rotated: boolean }>('/settings/mcp/token'),
+  saveMcpSettings: (body: {
+    enabled?: boolean
+    allowWrite?: boolean
+    allowExecute?: boolean
+    allowProductionExecute?: boolean
+    rateLimitPerMin?: number
+  }) => put<McpSettings>('/settings/mcp', body),
+  /** 生成或轮换 MCP 令牌：响应里只带一次明文 token；projectIds 为空 = 全部项目。 */
+  rotateMcpToken: (projectIds: number[] = []) =>
+    post<{ token: string; tokenPreview: string; id: number; rotated: boolean; projectScope: number[] }>(
+      '/settings/mcp/token',
+      { projectIds },
+    ),
   /** 停用/启用/删除历史令牌，响应都是最新的 MCP 设置。 */
   disableMcpToken: (id: number) => post<McpSettings>(`/settings/mcp/tokens/${id}/disable`),
   enableMcpToken: (id: number) => post<McpSettings>(`/settings/mcp/tokens/${id}/enable`),

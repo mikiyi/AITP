@@ -2015,7 +2015,7 @@ function runErrorText(err: unknown): string {
 function openModuleSettings(): void {
   if (!moduleSettingsModuleId.value) return
   void router.push({
-    path: '/settings/modules',
+    path: '/assets/nodes',
     query: {
       moduleId: String(moduleSettingsModuleId.value),
       ...(appStore.currentProjectId ? { projectId: String(appStore.currentProjectId) } : {}),

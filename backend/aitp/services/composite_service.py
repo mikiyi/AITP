@@ -25,6 +25,7 @@ from ..repositories.ai_record_repo import AIRecordRepository
 from ..repositories.ai_session_repo import AITaskRepository
 from ..repositories.ai_step_repo import AIStepRepository, step_summary
 from ..repositories.base import dumps
+from ..repositories.module_repo import ModuleRepository
 from . import ai_record_service, lab_service
 
 #: 父任务类型
@@ -162,6 +163,7 @@ def run_composite(
     continue_on_error: bool = False,
     variable_resolver: Callable[[dict[str, Any], dict[int, str]], dict[str, Any]] | None = None,
     step_success_hook: Callable[[dict[str, Any], Any], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """按顺序跑一条能力流水线，返回父任务与每一步的结果。
 
@@ -172,12 +174,16 @@ def run_composite(
     _validate_steps(steps)
     task_repo = AITaskRepository(conn)
     step_repo = AIStepRepository(conn)
+    # 节点可能已被删除（历史编排/工作台入口存的是旧 id）：收敛成「无绑定」继续跑，
+    # 否则每一步都会在能力绑定解析处报「功能点不存在」。
+    module_repo = ModuleRepository(conn)
+    inherited_module_id = module_repo.active_id(module_id, project_id)
 
     parent_task_id = task_repo.start(
         COMPOSITE_TASK,
         session_id=session_id,
         profile_id=profile_id,
-        module_id=module_id,
+        module_id=inherited_module_id,
         capability=COMPOSITE_CAPABILITY,
         request_json=dumps({"steps": steps, "title": title}),
     )
@@ -196,12 +202,15 @@ def run_composite(
         variables = dict(step.get("variables") or {})
         if variable_resolver is not None:
             variables = variable_resolver(step, step_outputs)
-        step_module_id = step.get("moduleId") or module_id
+        step_module_id = module_repo.active_id(
+            step.get("moduleId") or inherited_module_id, project_id
+        )
         step_name = str(step.get("name") or label_of(capability))
 
         # 每一步边界重读父任务状态：用户在别的请求里点了取消，
         # 这里就得停下来，否则剩下的步骤会继续跑、继续计费。
-        if str((task_repo.get(parent_task_id) or {}).get("status")) == "cancelled":
+        if (str((task_repo.get(parent_task_id) or {}).get("status")) == "cancelled"
+                or (cancel_check is not None and cancel_check())):
             error_message = "用户取消"
             break
 
@@ -315,7 +324,10 @@ def run_composite(
 
     # 取消可能发生在最后一步执行期间：收尾前再读一次父任务状态，
     # 否则会把用户明确叫停的流水线写成 success。
-    if not failed and str((task_repo.get(parent_task_id) or {}).get("status")) == "cancelled":
+    if not failed and (
+        str((task_repo.get(parent_task_id) or {}).get("status")) == "cancelled"
+        or (cancel_check is not None and cancel_check())
+    ):
         error_message = "用户取消"
 
     skipped = len(steps) - len(trajectories)

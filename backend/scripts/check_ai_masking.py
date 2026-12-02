@@ -6,6 +6,9 @@
 - 云端默认脱敏、本地模型不脱敏、设置关闭后不脱敏
 - 同步 / 流式调用都会把脱敏结果回传，并写入 AI 执行记录（只留类型与数量）
 - 站内检查接口只回类型与数量，不回显原文
+- 规则默认可用、可定制、可增删字段、可一键恢复内置
+- 定制规则落 sys_config（value_type=json），改完立即生效，非法正则或替换串在保存期就报错
+- 所有云端外发（含直调 AIClient / 探针 / 校验服务）都在 AIClient 内收口脱敏，本地档案原样发送
 
     python backend/scripts/check_ai_masking.py
 
@@ -17,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import sys
@@ -45,6 +49,7 @@ from aitp.ai.types import (  # noqa: E402
     Usage,
 )
 from aitp.app import create_app  # noqa: E402
+from aitp.common import pii  # noqa: E402
 from aitp.common.pii import (  # noqa: E402
     TYPE_LABELS,
     detect_sensitive_counts,
@@ -399,6 +404,141 @@ def check_off_local(api: Api, db_path: pathlib.Path) -> None:
             ADAPTERS["openai_compat"] = original
 
 
+def check_rules(api: Api, spy: SpyAdapter) -> None:
+    """规则可定制：内置默认值 + 手工改/停用/新增字段 + 一键恢复默认，保存即生效。"""
+    from aitp.ai.client import AIClient
+
+    payload = api.data("GET", "/api/v1/settings/mask-rules")
+    listed = payload.get("list") or []
+    codes = [str(item.get("code")) for item in listed]
+    check("默认规则含六类内置字段",
+          {"id_card", "phone", "email", "bank_card", "api_key", "password"} <= set(codes), str(codes))
+    check("未定制时规则全部标记内置",
+          all(item.get("builtin") for item in listed) and not payload.get("customized"),
+          str(payload)[:160])
+    check("规则接口给出处置说明", bool(payload.get("notes")), str(payload)[:120])
+    check("规则接口同时回内置默认", len(payload.get("defaults") or []) == len(listed), str(codes))
+
+    edited = [{**item} for item in listed]
+    for item in edited:
+        if item["code"] == "phone":
+            item["replacement"] = "[PHONE_MASKED]"
+        if item["code"] == "email":
+            item["enabled"] = False
+    edited.append({
+        "code": "staff_no", "label": "工号", "pattern": r"EMP-\d{4}",
+        "replacement": "[工号已脱敏]", "enabled": True, "builtin": False,
+    })
+    saved = api.data("PUT", "/api/v1/settings/mask-rules", {"rules": edited})
+    check("保存后标记为已定制", bool(saved.get("customized")), str(saved)[:160])
+    saved_codes = [str(item.get("code")) for item in saved.get("list") or []]
+    check("自定义字段进入生效规则", "staff_no" in saved_codes, str(saved_codes))
+    check("改过占位文本的内置规则标已定制",
+          any(item.get("code") == "phone" and item.get("customized")
+              for item in saved.get("list") or []), str(saved)[:200])
+
+    rows = api.data("GET", "/api/v1/settings/config")
+    rule_row = next((row for row in rows if row.get("key") == "ai.mask.rules"), None)
+    check("规则定制落系统配置且类型为 json",
+          rule_row is not None and rule_row.get("valueType") == "json", str(rule_row)[:160])
+
+    text = f"手机 {PHONE}，邮箱 {EMAIL}，工号 EMP-0001"
+    preview_body = api.client.post("/api/v1/ai/mask/preview", json={"text": text}).get_json() or {}
+    preview = cast(JsonDict, preview_body.get("data") or {})
+    hit_codes = {str(item.get("code")) for item in preview.get("types") or []}
+    check("自定义字段参与站内预览", "staff_no" in hit_codes, str(preview))
+    check("停用规则不再命中预览", "email" not in hit_codes, str(preview))
+    check("自定义类型预览带中文名",
+          any(item.get("label") == "工号" for item in preview.get("types") or []), str(preview))
+
+    spy.sent.clear()
+    chat_with_fallback([cloud_config()], [Message(role="user", content=text)])
+    sent = message_texts(spy.sent[-1])
+    check("定制占位文本生效", "[PHONE_MASKED]" in sent and PHONE not in sent, sent[:200])
+    check("停用后邮箱原样外发", EMAIL in sent, sent[:200])
+    check("自定义字段出站已脱敏", "EMP-0001" not in sent and "[工号已脱敏]" in sent, sent[:200])
+
+    direct = AIClient(cloud_config())
+    spy.sent.clear()
+    direct.chat([Message(role="user", content=f"手机 {PHONE}")])
+    direct_sent = message_texts(spy.sent[-1])
+    check("绕开降级链直调也脱敏",
+          PHONE not in direct_sent and "[PHONE_MASKED]" in direct_sent, direct_sent[:160])
+    check("直调回传脱敏统计", direct.last_mask.applied and direct.last_mask.count == 1,
+          str(direct.last_mask.as_dict()))
+    spy.sent.clear()
+    AIClient(local_config()).chat([Message(role="user", content=f"手机 {PHONE}")])
+    check("本地档案直调不脱敏", PHONE in message_texts(spy.sent[-1]))
+
+    rejected = [
+        ("非法正则被拒", [{"code": "broken", "label": "坏正则", "pattern": "([", "replacement": "[x]"}]),
+        ("类型码重复被拒", [
+            {"code": "dup", "label": "甲", "pattern": "a", "replacement": "[甲]"},
+            {"code": "dup", "label": "乙", "pattern": "b", "replacement": "[乙]"},
+        ]),
+        ("类型码格式非法被拒", [{"code": "手机号", "label": "中文码", "pattern": "a", "replacement": "[x]"}]),
+        ("占位文本越界引用被拒", [{"code": "ghost", "label": "越界引用", "pattern": "abc", "replacement": r"\1"}]),
+        ("缺少匹配正则被拒", [{"code": "nopattern", "label": "没正则", "pattern": "", "replacement": "[x]"}]),
+    ]
+    for name, rules in rejected:
+        _, body = api.call("PUT", "/api/v1/settings/mask-rules", {"rules": rules})
+        check(name, body.get("code") != ErrorCode.SUCCESS, str(body)[:160])
+    kept = api.data("GET", "/api/v1/settings/mask-rules")
+    check("非法保存不影响已生效规则",
+          any(item.get("code") == "staff_no" for item in kept.get("list") or []),
+          str(kept)[:160])
+
+    named = api.call("PUT", "/api/v1/settings/mask-rules", {"rules": [
+        {"code": "named", "label": "命名引用", "pattern": r"\d+", "replacement": r"\g<ghost>"},
+    ]})
+    check("未定义的命名分组被拒", named[1].get("code") != ErrorCode.SUCCESS, str(named[1])[:160])
+
+    # 引用未参与匹配的分组只会替换成空串，真正会中途抛错的是非法转义：保存期必须拦住
+    bad_repl = api.call("PUT", "/api/v1/settings/mask-rules", {"rules": [
+        {"code": "esc", "label": "非法转义", "pattern": r"B\w*", "replacement": r"\x"},
+    ]})
+    check("占位文本非法转义在保存期被拒",
+          bad_repl[1].get("code") != ErrorCode.SUCCESS, str(bad_repl[1])[:160])
+
+    # 兜底：坏规则万一从别处进了注册表（手改库/旧数据），只能跳过这一条，不能拖垮整次外发
+    spy.sent.clear()
+    original_compiled = pii._compiled
+    pii._compiled = (("boom", re.compile(r"B\w*"), r"\x"),) + original_compiled
+    try:
+        broken = chat_with_fallback([cloud_config()], [Message(role="user", content=f"手机 {PHONE} 选 Bob")])
+    finally:
+        pii._compiled = original_compiled
+    broken_sent = message_texts(spy.sent[-1])
+    check("运行期出错的正则只跳过不阻断调用",
+          "选 Bob" in broken_sent and PHONE not in broken_sent and bool(broken.result.content),
+          broken_sent[:160])
+
+    restored = api.data("PUT", "/api/v1/settings/mask-rules", {"reset": True})
+    restored_codes = [str(item.get("code")) for item in restored.get("list") or []]
+    check("恢复默认回到内置六类",
+          restored_codes == ["id_card", "phone", "email", "bank_card", "api_key", "password"],
+          str(restored_codes))
+    check("恢复默认清掉自定义字段", "staff_no" not in restored_codes, str(restored_codes))
+    check("恢复默认后不再标记定制", not restored.get("customized"), str(restored)[:160])
+    spy.sent.clear()
+    chat_with_fallback([cloud_config()], [Message(role="user", content=text)])
+    back = message_texts(spy.sent[-1])
+    check("恢复默认后按内置规则脱敏",
+          "[手机号已脱敏]" in back and "[邮箱已脱敏]" in back and "EMP-0001" in back, back[:200])
+
+
+def check_chokepoint() -> None:
+    """出站只能经 AIClient：绕过收口就等于绕过脱敏与脱敏留痕。"""
+    offenders: list[str] = []
+    for path in (ROOT / "backend" / "aitp").rglob("*.py"):
+        if path.parent.name == "adapters" or path.name == "client.py":
+            continue
+        source = path.read_text(encoding="utf-8")
+        if "get_adapter(" in source or ".adapter.chat" in source:
+            offenders.append(path.name)
+    check("模型出站只经 AIClient 收口", not offenders, str(offenders)[:200])
+
+
 def main() -> int:
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="aitp_mask_"))
     original_key = os.environ.get("AITP_AI_API_KEY")
@@ -432,8 +572,11 @@ def main() -> int:
             check_preview_api(api)
             check_run_api(api, db_path, spy)
             check_off_local(api, db_path)
+            check_rules(api, spy)
+            check_chokepoint()
         finally:
             conn.close()
+            pii.reset_rules()
             if original_adapter is not None:
                 ADAPTERS["openai_compat"] = original_adapter
     finally:

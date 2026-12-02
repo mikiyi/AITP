@@ -154,11 +154,11 @@ export const MENU_NODES: MenuNode[] = [
     children: [
       { path: '/projects', title: '项目与版本', icon: Folder },
       { path: '/requirements', title: '需求', icon: Document },
-      { path: '/settings/modules', title: '测试节点', icon: Menu },
+      { path: '/assets/nodes', title: '测试节点', icon: Menu },
       { path: '/test-cases', title: '测试用例', icon: Finished },
       { path: '/bugs', title: '缺陷', icon: Warning },
       { path: '/fix-suggestions', title: '修复建议', icon: MagicStick },
-      { path: '/settings/assertions', title: '断言库', icon: DocumentChecked },
+      { path: '/assets/assertions', title: '断言库', icon: DocumentChecked },
     ],
   },
   {
@@ -194,7 +194,7 @@ export const MENU_NODES: MenuNode[] = [
     children: [
       { path: '/execution-matrices', title: '执行矩阵', icon: Grid },
       { path: '/exploratory', title: '探索性测试', icon: Aim },
-      { path: '/settings/environments', title: '执行环境', icon: Connection },
+      { path: '/environments', title: '执行环境', icon: Connection },
     ],
   },
   {
@@ -205,7 +205,7 @@ export const MENU_NODES: MenuNode[] = [
     children: [
       { path: '/knowledge', title: '知识库管理', icon: Collection },
       { path: '/knowledge/assistant', title: '问答助手', icon: ChatLineRound },
-      { path: '/settings/knowledge', title: '知识库设置', icon: CollectionTag },
+      { path: '/knowledge/settings', title: '知识库设置', icon: CollectionTag },
     ],
   },
   {
@@ -214,10 +214,10 @@ export const MENU_NODES: MenuNode[] = [
     title: '数据治理',
     icon: Switch,
     children: [
-      { path: '/settings/packages', title: '项目资产包', icon: Suitcase },
-      { path: '/settings/external-imports', title: '外部平台导入', icon: Upload },
-      { path: '/settings/retention', title: '数据留存与归档', icon: Box },
-      { path: '/settings', title: '操作日志', icon: Memo },
+      { path: '/governance/packages', title: '项目资产包', icon: Suitcase },
+      { path: '/governance/external-imports', title: '外部平台导入', icon: Upload },
+      { path: '/governance/retention', title: '数据留存与归档', icon: Box },
+      { path: '/audit-logs', title: '操作日志', icon: Memo },
     ],
   },
   {
@@ -292,11 +292,11 @@ interface MenuAlias {
 const MENU_ALIASES: MenuAlias[] = [
   { prefix: '/test-runs', path: '/test-plans', title: '轮次明细' },
   { prefix: '/lab/sessions', path: '/lab/records', title: '会话明细' },
-  { prefix: '/settings/versions', path: '/projects', title: '版本' },
-  { prefix: '/settings/stakeholders', path: '/projects', title: '项目干系人' },
-  { prefix: '/settings/automation', path: '/automation/web', title: '自动化设置' },
-  { prefix: '/settings/performance', path: '/automation/performance', title: '性能设置' },
-  { prefix: '/settings/exploratory', path: '/exploratory', title: '探索设置' },
+  { prefix: '/projects/versions', path: '/projects', title: '版本' },
+  { prefix: '/projects/stakeholders', path: '/projects', title: '项目干系人' },
+  { prefix: '/environments/automation', path: '/automation/web', title: '自动化设置' },
+  { prefix: '/environments/performance', path: '/automation/performance', title: '性能设置' },
+  { prefix: '/environments/exploratory', path: '/exploratory', title: '探索设置' },
 ]
 
 function aliasOf(path: string): MenuAlias | undefined {

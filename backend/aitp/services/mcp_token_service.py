@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import secrets
 import sqlite3
@@ -121,14 +122,63 @@ def touch(conn: sqlite3.Connection, token_id: int, client: str) -> None:
     conn.commit()
 
 
-def create_token(conn: sqlite3.Connection) -> tuple[str, RowDict, bool]:
+def _clean_scope(project_ids: Any) -> list[int]:
+    if project_ids is not None and not isinstance(project_ids, (list, tuple)):
+        raise AppError(ErrorCode.PARAM_ERROR, "projectIds 必须是数组")
+    raw_items = list(project_ids or []) if isinstance(project_ids, (list, tuple)) else []
+    if len(raw_items) > 100:
+        raise AppError(ErrorCode.PARAM_ERROR, "projectIds 最多 100 个")
+    result: list[int] = []
+    for item in raw_items:
+        if isinstance(item, bool):
+            raise AppError(ErrorCode.PARAM_ERROR, "projectIds 必须全部是整数")
+        try:
+            value = int(item)
+        except (TypeError, ValueError) as exc:
+            raise AppError(ErrorCode.PARAM_ERROR, "projectIds 必须全部是整数") from exc
+        if value > 0 and value not in result:
+            result.append(value)
+    return result
+
+
+def scope_of(row: Any) -> list[int]:
+    """解析令牌项目作用域；空列表 = 全部项目。"""
+    raw = str((row or {}).get("project_scope_json") or "") if row else ""
+    try:
+        data = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    return _clean_scope(data)
+
+
+def create_token(conn: sqlite3.Connection,
+                 project_ids: list[int] | None = None) -> tuple[str, RowDict, bool]:
     """生成新令牌；已有生效令牌时自动轮换。
 
     返回 ``(明文, 新令牌行, 是否轮换)``；明文只在此刻返回一次。
+    ``project_ids`` 为空表示不限制项目。
     """
     repo = McpTokenRepository(conn)
     now = utcnow_iso()
     previous = repo.get_active()
+    if project_ids is None:
+        # 轮换未显式指定作用域时继承旧令牌，避免静默放大到全部项目
+        scope = scope_of(previous)
+    else:
+        scope = _clean_scope(project_ids)
+        if scope:
+            marks = ",".join("?" for _ in scope)
+            rows = conn.execute(
+                f"SELECT id FROM biz_project WHERE is_deleted = 0 AND id IN ({marks})",
+                scope,
+            ).fetchall()
+            existing = {int(dict(row).get("id") or 0) for row in rows}
+            missing = [item for item in scope if item not in existing]
+            if missing:
+                raise AppError(
+                    ErrorCode.PARAM_ERROR,
+                    f"projectIds 含不存在项目：{'、'.join(str(item) for item in missing)}",
+                )
     if previous is not None:
         repo.update(previous["id"], {
             "status": STATUS_DISABLED,
@@ -142,6 +192,7 @@ def create_token(conn: sqlite3.Connection) -> tuple[str, RowDict, bool]:
         "status": STATUS_ACTIVE,
         "disable_reason": "",
         "rotated_from": int(previous["id"]) if previous is not None else None,
+        "project_scope_json": json.dumps(scope),
         "created_at": now,
         "updated_at": now,
         "last_client": "",
@@ -216,6 +267,7 @@ def to_public(row: Any) -> dict[str, Any]:
         "preview": row["preview"],
         "status": row["status"],
         "disableReason": row["disable_reason"],
+        "projectScope": scope_of(row),
         "createdAt": row["created_at"],
         "lastUsedAt": row["last_used_at"] or "",
         "lastClient": row["last_client"] or "",

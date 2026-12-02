@@ -81,6 +81,12 @@ class Stub:
         self.anomaly = False
         self.anomaly_kind = "http"
         self.shot_count = 0
+        self.initialized = False
+
+    def note(self, method: str) -> None:
+        """记录客户端通知（用于校验 initialized 是否按规范发送）。"""
+        if method == "notifications/initialized":
+            self.initialized = True
 
     def handle(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "initialize":
@@ -90,6 +96,9 @@ class Stub:
                 "serverInfo": {"name": "aitp-stub-mcp", "version": "1.0"},
             }
         if method == "tools/list":
+            if (os.environ.get("AITP_MCP_REQUIRE_INIT", "").strip() == "1"
+                    and not self.initialized):
+                raise ValueError("client did not send notifications/initialized")
             missing = os.environ.get("AITP_MCP_MISSING_TOOL", "")
             tools = [
                 {"name": name, "description": f"stub {name}", "inputSchema": {"type": "object"}}
@@ -107,6 +116,11 @@ class Stub:
             payload = {"url": self.current_url, "title": "Stub 页面"}
         elif name in ("browser_click", "browser_type"):
             selector = str(args.get("selector") or "")
+            if os.environ.get("AITP_MCP_REQUIRE_NAV", "").strip() == "1" and not self.current_url:
+                raise ValueError(
+                    f"Page.{'click' if name == 'browser_click' else 'fill'}: "
+                    "no page navigated in this session (blank page)"
+                )
             if _fails(selector):
                 raise ValueError(f"Page.{'click' if name == 'browser_click' else 'fill'}: "
                                  f"Timeout 10000ms exceeded. waiting for locator \"{selector}\"")
@@ -156,12 +170,20 @@ class Stub:
                        "ambiguous": False, "url": self.current_url}
         else:
             raise ValueError(f"未知工具：{name}")
+        if (os.environ.get("AITP_MCP_TOOL_ISERROR", "").strip() == "1"
+                and name in ("browser_snapshot", "browser_click")):
+            return {"content": [{"type": "text", "text": "stub tool-level failure"}],
+                    "isError": True}
         return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
                 "isError": False}
 
 
 def main() -> int:
     stub = Stub()
+    if os.environ.get("AITP_MCP_STDERR_SPAM", "").strip() == "1":
+        # 超过 64KB 管道缓冲：客户端不抽干 stderr 就会卡死
+        sys.stderr.write("stub-stderr-" + ("x" * 100000) + "\n")
+        sys.stderr.flush()
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -170,6 +192,9 @@ def main() -> int:
             request = json.loads(line)
         except ValueError:
             continue
+        if "id" not in request:
+            stub.note(str(request.get("method") or ""))
+            continue  # JSON-RPC 通知不回复
         request_id = request.get("id")
         try:
             result = stub.handle(str(request.get("method") or ""), request.get("params") or {})
@@ -177,6 +202,11 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001 - 桩把异常作为 JSON-RPC error 返回
             response = {"jsonrpc": "2.0", "id": request_id,
                         "error": {"code": -32000, "message": str(exc)}}
+        if os.environ.get("AITP_MCP_NOTIFY_BEFORE_REPLY", "").strip() == "1":
+            # 响应前插一条通知：客户端必须按 id 取结果，不能把通知当成自己的响应
+            sys.stdout.write(json.dumps(
+                {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}}
+            ) + "\n")
         sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
         sys.stdout.flush()
     return 0

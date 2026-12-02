@@ -136,9 +136,9 @@ onMounted(() => {
 /** 「项目与版本」页签：项目/干系人/版本共用入口，切 tab 走各自路由。 */
 function onTopTab(name: string | number): void {
   if (String(name) === 'versions') {
-    void router.push({ path: '/settings/versions', query: tabQuery() })
+    void router.push({ path: '/projects/versions', query: tabQuery() })
   } else if (String(name) === 'stakeholders') {
-    void router.push({ path: '/settings/stakeholders', query: tabQuery() })
+    void router.push({ path: '/projects/stakeholders', query: tabQuery() })
   }
 }
 const injectingDemo = ref(false)

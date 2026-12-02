@@ -38,7 +38,11 @@ from aitp.app import create_app  # noqa: E402
 from aitp.config import AppConfig  # noqa: E402
 from aitp.db.migrator import init_db  # noqa: E402
 from aitp.errors import ErrorCode  # noqa: E402
-from aitp.repositories.module_repo import ModuleRepository, module_role_names  # noqa: E402
+from aitp.repositories.module_repo import (  # noqa: E402
+    ModuleCapabilityRepository,
+    ModuleRepository,
+    module_role_names,
+)
 from aitp.repositories.pipeline_repo import (  # noqa: E402
     ARTIFACT_CASE_DRAFTS,
     ARTIFACT_DEDUP_REPORT,
@@ -270,6 +274,109 @@ def check_materialization(conn: sqlite3.Connection) -> None:
     check("物化-用例可映射到具体模块或回退根节点", target is not None, str(target))
 
 
+def check_module_binding(conn: sqlite3.Connection) -> None:
+    """需求/流水线拿悬挂节点当绑定时应收敛为「无绑定」。"""
+    repo = ModuleRepository(conn)
+    node_id = repo.create_node(1, "存活测试节点", node_type=module_role_names(conn)[0])
+    conn.commit()
+    check("绑定-存活节点可解析", repo.active_id(node_id, 1) == node_id, str(node_id))
+    check("绑定-跨项目节点视为无绑定", repo.active_id(node_id, 2) is None, str(node_id))
+    check("绑定-空值与非法值视为无绑定",
+          repo.active_id(None, 1) is None and repo.active_id("x", 1) is None)
+    conn.execute("UPDATE biz_module SET is_deleted = 1 WHERE id = ?", (node_id,))
+    conn.commit()
+    check("绑定-已删节点视为无绑定", repo.active_id(node_id, 1) is None, str(node_id))
+
+
+def check_purge_module_refs(conn: sqlite3.Connection) -> None:
+    """删节点时所有 module_id 引用都要解绑，执行快照保留冻结的模块名文本。"""
+    repo = ModuleRepository(conn)
+    node_id = repo.create_node(1, "待清理节点", node_type=module_role_names(conn)[0])
+    conn.commit()
+    now = "2026-12-01T00:00:00Z"
+    inserts: dict[str, tuple[str, tuple[Any, ...]]] = {
+        "biz_requirement": (
+            "INSERT INTO biz_requirement (project_id, req_no, title, module_id, status, priority,"
+            " created_at, updated_at) VALUES (1, 'REQ-CLEAN', '清理需求', ?, 'draft', 'P2', ?, ?)",
+            (node_id, now, now),
+        ),
+        "biz_ai_task": (
+            "INSERT INTO biz_ai_task (task_type, module_id, created_at, updated_at)"
+            " VALUES ('single', ?, ?, ?)",
+            (node_id, now, now),
+        ),
+        "biz_automation_script": (
+            "INSERT INTO biz_automation_script (script_no, name, file_name, module_id,"
+            " created_at, updated_at) VALUES ('AUTO-CLEAN', '清理脚本', 'clean.py', ?, ?, ?)",
+            (node_id, now, now),
+        ),
+        "biz_test_data_batch": (
+            "INSERT INTO biz_test_data_batch (project_id, batch_no, ext, module_id,"
+            " created_at, updated_at) VALUES (1, 'BATCH-CLEAN', 'json', ?, ?, ?)",
+            (node_id, now, now),
+        ),
+        "biz_todo": (
+            "INSERT INTO biz_todo (todo_no, title, module_id, created_at, updated_at)"
+            " VALUES ('TODO-CLEAN', '清理待办', ?, ?, ?)",
+            (node_id, now, now),
+        ),
+        "biz_sql_analysis": (
+            "INSERT INTO biz_sql_analysis (project_id, sql_no, title, module_id,"
+            " created_at, updated_at) VALUES (1, 'SQL-CLEAN', '清理分析', ?, ?, ?)",
+            (node_id, now, now),
+        ),
+        "biz_knowledge_article": (
+            "INSERT INTO biz_knowledge_article (title, content, module_id, created_at, updated_at)"
+            " VALUES ('清理知识', '正文', ?, ?, ?)",
+            (node_id, now, now),
+        ),
+        "biz_knowledge_draft": (
+            "INSERT INTO biz_knowledge_draft (title, content, module_id, created_at, updated_at)"
+            " VALUES ('清理草稿', '正文', ?, ?, ?)",
+            (node_id, now, now),
+        ),
+        "biz_test_run_case": (
+            "INSERT INTO biz_test_run_case (run_id, case_id, module_id, module,"
+            " created_at, updated_at) VALUES (1, 1, ?, '冻结模块名', ?, ?)",
+            (node_id, now, now),
+        ),
+    }
+    row_ids: dict[str, int] = {}
+    for table, (sql, params) in inserts.items():
+        row_ids[table] = int(conn.execute(sql, params).lastrowid or 0)
+    conn.execute(
+        "INSERT INTO biz_assertion_rule (project_id, rule_no, name, rule, module_id,"
+        " created_at, updated_at) VALUES (1, 'AR-CLEAN', '清理规则', 'true', ?, ?, ?)",
+        (node_id, now, now),
+    )
+    rule_id = int(conn.execute("SELECT MAX(id) FROM biz_assertion_rule").fetchone()[0])
+    ModuleCapabilityRepository(conn).set_binding(node_id, "log_analysis", enabled=True)
+    conn.commit()
+
+    repo.purge_subtrees([node_id])
+    conn.commit()
+
+    check("删节点-节点本身已软删", repo.get_node(node_id) is None, str(node_id))
+    for table, row_id in row_ids.items():
+        row = conn.execute(
+            f"SELECT module_id FROM {table} WHERE id = ?", (row_id,)  # noqa: S608
+        ).fetchone()
+        check(f"删节点-{table} 已解绑", row is not None and row["module_id"] is None,
+              str(row["module_id"] if row else None))
+    rule = conn.execute(
+        "SELECT is_deleted, module_id FROM biz_assertion_rule WHERE id = ?", (rule_id,)
+    ).fetchone()
+    check("删节点-节点级断言规则随节点软删",
+          rule is not None and int(rule["is_deleted"]) == 1, str(dict(rule) if rule else None))
+    binding = ModuleCapabilityRepository(conn).get_binding(node_id, "log_analysis")
+    check("删节点-能力绑定一并删除", binding is None, str(binding))
+    frozen = conn.execute(
+        "SELECT module FROM biz_test_run_case WHERE id = ?", (row_ids["biz_test_run_case"],)
+    ).fetchone()
+    check("删节点-执行快照保留冻结模块名文本",
+          frozen is not None and frozen["module"] == "冻结模块名", str(dict(frozen) if frozen else None))
+
+
 def check_gate_mode_config(conn: sqlite3.Connection) -> None:
     cfg = SysConfigRepository(conn)
     cfg.set_value(pipeline_service.CONFIG_GATE_MODE_KEY, "block", "string", "门禁")
@@ -283,6 +390,50 @@ def check_gate_mode_config(conn: sqlite3.Connection) -> None:
     # 阻断判定谓词与服务收尾条件一致：block 且审计不通过才阻断
     failing = pipeline_coverage.audit_coverage({}, [])
     check("阻断谓词-空产出审计不通过", not failing["passed"])
+
+
+def check_cancel_channel(conn: sqlite3.Connection, db_path: pathlib.Path) -> None:
+    """取消信号必须进到流水线内部：首步之前生效，并能从任务队列取消透传。"""
+    from aitp.services import pipeline_jobs, task_control
+
+    now = "2026-12-01T00:00:00Z"
+    cur = conn.execute(
+        "INSERT INTO biz_requirement (project_id, req_no, title, status, priority,"
+        " content, created_at, updated_at, is_deleted)"
+        " VALUES (1, 'REQ-CANCEL', '取消门禁需求', 'approved', 'P0', '登录后可退出', ?, ?, 0)",
+        (now, now),
+    )
+    requirement_id = int(cur.lastrowid or 0)
+    conn.commit()
+
+    # 步骤模板校验要读提示词目录；纯领域段没有服务，给一个最小应用上下文
+    prompt_app = Flask("cancel-gate")
+    prompt_app.config["AITP_PROMPTS_DIR"] = str(ROOT / "backend" / "prompts")
+    with prompt_app.app_context():
+        run = pipeline_service.start_requirement_pipeline(
+            conn, project_id=1, requirement_id=requirement_id, cancel_check=lambda: True,
+        )
+    check("取消-check 在首步模型调用前生效",
+          run.get("status") == "cancelled", str(run.get("status")))
+    children = conn.execute(
+        "SELECT COUNT(*) FROM biz_ai_task WHERE parent_id = ?", (run.get("parentTaskId"),)
+    ).fetchone()[0]
+    check("取消-未创建任何步骤子任务", int(children) == 0, f"children={children}")
+
+    task_id = 900001
+    key = f"task:{task_id}"
+    task_control.register(key)
+    task_control.cancel(key)
+    try:
+        with prompt_app.app_context():
+            result = pipeline_jobs.run_pipeline_job(
+                conn, {"projectId": 1, "requirementId": requirement_id},
+                {"id": task_id}, db_path,
+            )
+    finally:
+        task_control.release(key)
+    check("取消-任务队列取消透传到流水线",
+          result.get("status") == "cancelled", str(result))
 
 
 def check_attachment_builder(conn: sqlite3.Connection) -> None:
@@ -741,6 +892,86 @@ def check_dedup_flow(api: Api, db_path: pathlib.Path, project_id: int) -> None:
           str(adopted_b["adopted"]))
 
 
+def check_legacy_dangling_requirement(api: Api, db_path: pathlib.Path, project_id: int) -> None:
+    """历史脏数据：需求挂着已软删节点时，流水线仍能跑通并在采纳时重新回链。"""
+    module = api.data("POST", "/api/v1/modules", {
+        "projectId": project_id, "name": "历史遗留测试节点",
+    })
+    module_id = int(module["id"])
+    req = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "title": "悬挂功能点需求", "status": "approved",
+        "moduleId": module_id,
+    })
+    req_id = int(req["id"])
+    # 模拟 v2.8.1 之前的删除路径：节点软删、需求引用没被清掉
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("UPDATE biz_module SET is_deleted = 1 WHERE id = ?", (module_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    run = api.data("POST", "/api/v1/lab/pipeline/runs", {
+        "projectId": project_id, "requirementId": req_id, "gateMode": "warn",
+    })
+    check("悬挂引用-流水线不再因功能点缺失失败",
+          run["status"] == "awaiting_review" and not run.get("errorMessage"),
+          f"status={run.get('status')} err={run.get('errorMessage')}")
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        bound = conn.execute(
+            "SELECT module_id FROM biz_requirement WHERE id = ?", (req_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    check("悬挂引用-启动时自动解绑", bound is not None and bound["module_id"] is None,
+          str(bound["module_id"] if bound else None))
+
+    api.data("POST", f"/api/v1/lab/pipeline/runs/{int(run['id'])}/review",
+             {"decision": "approved", "comment": "悬挂引用门禁"})
+    adopted = api.data("POST", f"/api/v1/lab/pipeline/runs/{int(run['id'])}/adopt", {})
+    check("悬挂引用-采纳正常物化",
+          adopted["status"] == "adopted"
+          and adopted["adopted"]["casesCreated"] == MOCK_SERVER_CASE_COUNT,
+          str(adopted.get("adopted")))
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        relinked = conn.execute(
+            "SELECT module_id FROM biz_requirement WHERE id = ?", (req_id,)
+        ).fetchone()
+        root_module = adopted["adopted"].get("rootModuleId")
+        live = (
+            conn.execute("SELECT is_deleted FROM biz_module WHERE id = ?",
+                         (relinked["module_id"],)).fetchone()
+            if relinked is not None and relinked["module_id"] is not None else None
+        )
+    finally:
+        conn.close()
+    check("悬挂引用-采纳后回链到可用模块",
+          relinked is not None and relinked["module_id"] is not None
+          and int(relinked["module_id"]) == int(root_module or 0)
+          and live is not None and int(live["is_deleted"]) == 0,
+          f"module={relinked['module_id'] if relinked else None} root={root_module}")
+
+    # 顺序执行（自由编排/工作台入口）保存的旧节点 id 同样不应把整条流水线跑挂
+    composite = api.data("POST", "/api/v1/lab/composite/run", {
+        "moduleId": module_id,
+        "title": "悬挂节点顺序执行",
+        "steps": [{
+            "capability": "requirement_confirm", "name": "需求评审",
+            "moduleId": module_id,
+            "variables": {"projectName": "流水线电商", "requirement": "验证码登录"},
+        }],
+    })
+    check("悬挂引用-顺序执行忽略失效节点绑定",
+          composite["status"] == "success"
+          and composite["steps"][0]["status"] == "success",
+          str(composite.get("steps")))
+
+
 def main() -> int:
     # A. 纯领域层（独立临时库）
     pure_dir = pathlib.Path(tempfile.mkdtemp(prefix="aitp_pipe_pure_"))
@@ -751,7 +982,10 @@ def main() -> int:
         check_coverage_negative_controls()
         check_resolver_and_hook(pure_conn)
         check_materialization(pure_conn)
+        check_module_binding(pure_conn)
+        check_purge_module_refs(pure_conn)
         check_gate_mode_config(pure_conn)
+        check_cancel_channel(pure_conn, pure_dir / "pure.db")
         check_attachment_builder(pure_conn)
     finally:
         pure_conn.close()
@@ -781,6 +1015,7 @@ def main() -> int:
         project_id = check_full_flow(api, workdir / "check_pipeline.db")
         db_file = workdir / "check_pipeline.db"
         check_dedup_flow(api, db_file, project_id)
+        check_legacy_dangling_requirement(api, db_file, project_id)
     finally:
         mock.terminate()
         try:

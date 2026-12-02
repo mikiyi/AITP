@@ -239,10 +239,33 @@ def main() -> int:
         check("开启 MCP", code_of(payload) == 200000)
 
         status, payload = api(client, "post", "/api/v1/mcp",
-                              {"jsonrpc": "2.0", "id": 2, "method": "initialize"})
+                              {"jsonrpc": "2.0", "id": 2, "method": "initialize",
+                               "params": {"protocolVersion": "2025-06-18"}})
         result = payload.get("result") or {}
-        check("MCP initialize 返回协议版本", result.get("protocolVersion") is not None,
+        check("MCP initialize 按客户端版本协商",
+              result.get("protocolVersion") == "2025-06-18",
               json.dumps(payload, ensure_ascii=False)[:300])
+
+        notified = client.post("/api/v1/mcp", json={
+            "jsonrpc": "2.0", "method": "notifications/initialized",
+        })
+        check("MCP 通知不回错误", notified.status_code == 202 and notified.get_data() == b"",
+              f"status={notified.status_code} body={notified.get_data()[:120]!r}")
+        cancelled = client.post("/api/v1/mcp", json={
+            "jsonrpc": "2.0", "method": "notifications/cancelled", "params": {},
+        })
+        check("MCP 未知通知也不回错误", cancelled.status_code == 202
+              and cancelled.get_data() == b"", f"status={cancelled.status_code}")
+
+        batch = client.post("/api/v1/mcp", json=[
+            {"jsonrpc": "2.0", "id": 101, "method": "ping"},
+            {"jsonrpc": "2.0", "id": 102, "method": "tools/list"},
+        ])
+        batch_payload = batch.get_json(silent=True) or []
+        check("MCP 批量请求返回数组", batch.status_code == 200
+              and isinstance(batch_payload, list) and len(batch_payload) == 2
+              and (batch_payload[0].get("result") or {}) == {},
+              str(batch_payload)[:300])
 
         status, payload = api(client, "post", "/api/v1/mcp",
                               {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
@@ -250,6 +273,10 @@ def main() -> int:
         tool_names = {item["name"] for item in tools}
         check("MCP 工具清单含只读与待审写入",
               {"projects.list", "cases.search", "bugs.draft.create"} <= tool_names)
+        check("MCP 工具带只读注解",
+              all(isinstance(item.get("annotations"), dict)
+                  and "readOnlyHint" in item["annotations"] for item in tools),
+              str(tools)[:300])
 
         status, payload = api(client, "post", "/api/v1/mcp", {
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
@@ -284,6 +311,23 @@ def main() -> int:
                                   {"note": "门禁忽略"})
             check("待审草稿可忽略", code_of(payload) == 200000)
 
+        # MCP 来源的草稿确认后必须带 MCP_BUG 前缀，不能退化成手工 BUG
+        status, payload = api(client, "post", "/api/v1/mcp", {
+            "jsonrpc": "2.0", "id": 31, "method": "tools/call",
+            "params": {"name": "bugs.draft.create",
+                       "arguments": {"projectId": project_id, "title": "MCP 编号缺陷"}},
+        })
+        text = ((payload.get("result") or {}).get("content") or [{}])[0].get("text") or "{}"
+        try:
+            second_draft_id = int(json.loads(text).get("draftId") or 0)
+        except (TypeError, ValueError):
+            second_draft_id = 0
+        status, payload = api(client, "post",
+                              f"/api/v1/bugs/drafts/{second_draft_id}/confirm", {})
+        bug_no = str((payload.get("data") or {}).get("bugNo") or "")
+        check("MCP 草稿确认后编号带 MCP_BUG 前缀", bug_no.startswith("MCP_BUG"),
+              f"bugNo={bug_no} {str(payload)[:200]}")
+
         status, payload = api(client, "post", "/api/v1/settings/mcp/token")
         generated = payload.get("data") or {}
         raw_token = str(generated.get("token") or "")
@@ -299,6 +343,68 @@ def main() -> int:
                               {"jsonrpc": "2.0", "id": 8, "method": "ping"},
                               headers={"Authorization": f"Bearer {raw_token}"})
         check("携带令牌可调用", status == 200 and "result" in payload)
+
+        # 令牌项目作用域：只允许看到绑定项目，越界 projectId 直接拒绝
+        stamp = "2026-01-01T00:00:00Z"
+        cursor = conn.execute(
+            "INSERT INTO biz_test_env (name, env_kind, created_at, updated_at, is_deleted)"
+            " VALUES ('MCP 引用环境', 'test', ?, ?, 0)", (stamp, stamp),
+        )
+        scoped_env_id = int(cursor.lastrowid or 0)
+        conn.execute(
+            "INSERT INTO biz_api_scenario (scenario_no, project_id, name, env_id,"
+            " steps_json, status, created_at, updated_at, is_deleted)"
+            " VALUES ('V27-SCN-ENV', ?, 'MCP 环境场景', ?, '[]', 'ready', ?, ?, 0)",
+            (project_id, scoped_env_id, stamp, stamp),
+        )
+        cursor = conn.execute(
+            "INSERT INTO biz_test_env (name, env_kind, created_at, updated_at, is_deleted)"
+            " VALUES ('MCP 未引用环境', 'test', ?, ?, 0)", (stamp, stamp),
+        )
+        unreferenced_env_id = int(cursor.lastrowid or 0)
+        conn.commit()
+        status, payload = api(client, "post", "/api/v1/projects",
+                              {"code": f"V27-SCOPE-{workdir.name[-6:]}", "name": "MCP 范围外项目"})
+        other_project = int((payload.get("data") or {}).get("id") or 0)
+        status, payload = api(client, "post", "/api/v1/settings/mcp/token",
+                              {"projectIds": [project_id]})
+        scoped_token = (payload.get("data") or {}).get("token") or ""
+        check("生成项目作用域令牌",
+              bool(scoped_token) and (payload.get("data") or {}).get("projectScope") == [project_id],
+              str(payload)[:300])
+        status, payload = api(client, "post", "/api/v1/mcp", {
+            "jsonrpc": "2.0", "id": 20, "method": "tools/call",
+            "params": {"name": "projects.list", "arguments": {}},
+        }, headers={"Authorization": f"Bearer {scoped_token}"})
+        text = ((payload.get("result") or {}).get("content") or [{}])[0].get("text") or "{}"
+        try:
+            listed = json.loads(text)
+        except (TypeError, ValueError):
+            listed = {}
+        listed_ids = {int(item.get("id") or 0) for item in listed.get("items") or []}
+        check("作用域令牌只看到授权项目",
+              project_id in listed_ids and other_project not in listed_ids,
+              f"ids={sorted(listed_ids)}")
+        status, payload = api(client, "post", "/api/v1/mcp", {
+            "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+            "params": {"name": "cases.search",
+                       "arguments": {"projectId": other_project}},
+        }, headers={"Authorization": f"Bearer {scoped_token}"})
+        check("作用域令牌越界项目被拒",
+              bool((payload.get("result") or {}).get("isError")), str(payload)[:300])
+        status, payload = api(client, "post", "/api/v1/mcp", {
+            "jsonrpc": "2.0", "id": 25, "method": "tools/call",
+            "params": {"name": "environments.list", "arguments": {}},
+        }, headers={"Authorization": f"Bearer {scoped_token}"})
+        text = ((payload.get("result") or {}).get("content") or [{}])[0].get("text") or "{}"
+        try:
+            env_data = json.loads(text)
+        except (TypeError, ValueError):
+            env_data = {}
+        env_ids = {int(item.get("id") or 0) for item in env_data.get("items") or []}
+        check("作用域令牌只看到项目引用环境",
+              scoped_env_id in env_ids and unreferenced_env_id not in env_ids,
+              f"ids={sorted(env_ids)}")
 
         status, payload = api(client, "get", "/api/v1/settings/mcp")
         settings = payload.get("data") or {}
@@ -320,6 +426,28 @@ def main() -> int:
                               {"jsonrpc": "2.0", "id": 10, "method": "ping"},
                               headers={"Authorization": f"Bearer {rotated}"})
         check("轮换后新令牌可用", status == 200 and "result" in payload)
+        status, payload = api(client, "get", "/api/v1/settings/mcp")
+        check("轮换未指定范围时继承旧作用域",
+              (payload.get("data") or {}).get("tokenScope") == [project_id],
+              str((payload.get("data") or {}).get("tokenScope")))
+
+        # 调用限流：1 次/分钟时第二次 tools/call 应被拒
+        api(client, "put", "/api/v1/settings/mcp",
+            {"enabled": True, "allowWrite": True, "rateLimitPerMin": 1})
+        status, payload = api(client, "post", "/api/v1/mcp", {
+            "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+            "params": {"name": "projects.list", "arguments": {}},
+        }, headers={"Authorization": f"Bearer {rotated}"})
+        first_ok = status == 200 and not (payload.get("result") or {}).get("isError")
+        status, payload = api(client, "post", "/api/v1/mcp", {
+            "jsonrpc": "2.0", "id": 23, "method": "tools/call",
+            "params": {"name": "projects.list", "arguments": {}},
+        }, headers={"Authorization": f"Bearer {rotated}"})
+        limited = (bool((payload.get("result") or {}).get("isError"))
+                   or (payload.get("error") or {}).get("code") == -32005) and "频繁" in str(payload)
+        check("MCP 调用限流生效", first_ok and limited, str(payload)[:300])
+        api(client, "put", "/api/v1/settings/mcp",
+            {"enabled": True, "allowWrite": True, "rateLimitPerMin": 120})
 
         status, payload = api(client, "get", "/api/v1/settings/mcp")
         rows = (payload.get("data") or {}).get("tokens") or []
@@ -366,6 +494,11 @@ def main() -> int:
 
         status, payload = api(client, "get", "/api/v1/settings/mcp/logs")
         check("MCP 调用有留痕", len((payload.get("data") or {}).get("list") or []) > 0)
+
+        from aitp.services import retention_service
+        check("MCP 调用日志纳入留存类型",
+              retention_service.TYPE_MCP_LOG in retention_service.DATA_TYPES
+              and retention_service.TYPE_LABELS.get(retention_service.TYPE_MCP_LOG) == "MCP 调用日志")
 
         # ---------------- P2：质量洞察 ----------------
         case_ids: list[int] = []

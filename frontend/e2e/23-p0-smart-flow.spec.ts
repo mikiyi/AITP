@@ -187,7 +187,7 @@ test('P0：功能点能力配置失败可直达模块管理并选中该节点', 
   await page.getByRole('button', { name: '顺序执行' }).click()
   await expect(page.getByText(`功能点「登录功能-${stamp}」未启用「用例生成」能力`).last()).toBeVisible({ timeout: 30_000 })
   await page.getByRole('button', { name: '马上去模块管理做设置' }).click()
-  await expect(page).toHaveURL(new RegExp(`/settings/modules\\?moduleId=${module.id}`))
+  await expect(page).toHaveURL(new RegExp(`/assets/nodes\\?moduleId=${module.id}`))
   await expect(page.locator('.module-detail__head')).toContainText(`登录功能-${stamp}`)
   await expect(page.locator('.module-tree__row.is-active')).toContainText(`登录功能-${stamp}`)
   await expect(page.locator('.cap-row', { hasText: '用例生成' }).locator('.el-switch')).not.toHaveClass(/is-checked/)
