@@ -22,6 +22,7 @@ from typing import Any
 
 import httpx
 
+from ..common.net import is_loopback_url
 from ..logging_setup import log_event
 from ..repositories.sys_config_repo import SysConfigRepository
 from .adapters.base import _proxy_env_fixed
@@ -40,9 +41,6 @@ PROTOCOL_OPENAI = "openai_compat"
 DEFAULT_TIMEOUT = 30
 #: 一次最多送多少段文本，避免单请求体过大
 MAX_BATCH = 16
-
-#: 本地地址前缀：本地嵌入默认放行，不要求显式开启
-_LOCAL_HOSTS = ("http://127.0.0.1", "http://localhost", "http://0.0.0.0", "http://[::1]")
 
 
 def settings(conn: sqlite3.Connection | None) -> dict[str, Any]:
@@ -73,8 +71,8 @@ def settings(conn: sqlite3.Connection | None) -> dict[str, Any]:
 
 
 def is_local(base_url: str) -> bool:
-    low = str(base_url or "").strip().lower()
-    return any(low.startswith(host) for host in _LOCAL_HOSTS)
+    """只有回环地址算本地；局域网/公网嵌入按云端处理。"""
+    return is_loopback_url(base_url)
 
 
 def usable(settings_map: dict[str, Any]) -> bool:

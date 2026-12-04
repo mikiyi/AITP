@@ -17,6 +17,7 @@ from ..common import pii
 from ..common.constants import AI_DEFAULT_TIMEOUT, PLANS, PROVIDERS
 from ..common.env_scope import normalize_scope
 from ..common.secret_store import get_store
+from ..common.net import is_loopback_url
 from ..common.time_utils import utcnow_iso
 from ..common.validators import (
     optional_int,
@@ -70,7 +71,7 @@ CONFIG_HINTS: dict[str, str] = {
     "ai.mask.enabled": (
         "可填 true 或 false，默认 true。true：调用云端模型前自动把手机号、身份证、邮箱、"
         "银行卡号、API Key、账号口令替换成占位文本，AI 记录里只留类型与数量；"
-        "false：原样发送。本地模型不出本机，始终不脱敏。"
+        "false：原样发送。只有回环地址（127.0.0.1 / localhost / ::1）的本机模型不出本机、不做脱敏；远程或局域网地址即使档案标了本地也按云端脱敏。"
     ),
     "ai.mask.rules": (
         "外发脱敏规则集（JSON 数组），留空即内置默认：身份证号 / 手机号 / 邮箱 / 银行卡号 / "
@@ -325,6 +326,12 @@ def create_profile() -> Response:
     repo = AIProfileRepository(conn)
     is_local = 1 if (data.get("isLocal") if data.get("isLocal") is not None
                      else (spec.name == "ollama" if spec else False)) else 0
+    if is_local and not is_loopback_url(base_url):
+        raise AppError(
+            ErrorCode.PARAM_ERROR,
+            "只有回环地址（127.0.0.1 / localhost / ::1）可以标记为本地模型；"
+            "远程或局域网地址按云端处理并强制脱敏",
+        )
     new_id = repo.insert({
         "name": name,
         "provider": provider,
@@ -422,6 +429,18 @@ def update_profile(pk: str) -> Response:
     if any(key in data for key in ("useEnvKey", "envKeyName", "envKeyScope")):
         final_provider = str(payload.get("provider") or row.get("provider") or "")
         payload.update(_local_key_rule(PROVIDERS.get(final_provider), _env_key_columns(data, row)))
+    # 「本地」安全边界：远程/局域网地址不能标本地（否则等于绕过脱敏）。
+    # 显式提交 isLocal=true 直接拒绝；历史档案把地址改成远程时自动摘掉本地标记。
+    final_base_url = str(payload.get("base_url") or row.get("base_url") or "")
+    final_is_local = bool(payload["is_local"]) if "is_local" in payload else bool(row.get("is_local"))
+    if final_is_local and not is_loopback_url(final_base_url):
+        if "is_local" in payload:
+            raise AppError(
+                ErrorCode.PARAM_ERROR,
+                "只有回环地址（127.0.0.1 / localhost / ::1）可以标记为本地模型；"
+                "远程或局域网地址按云端处理并强制脱敏",
+            )
+        payload["is_local"] = 0
     # 本地模型跑在自己机器上，不产生云服务费：单价与套餐额度对它都不成立。
     # 这里按「改完之后的档案」判定本地，云端转本地时顺带清掉历史残留的计费值。
     if ai_cost.is_local_profile({**dict(row), **payload}):
@@ -580,7 +599,7 @@ def get_mask_rules() -> Response:
             "内置规则是默认值，可改占位文本、停用，或新增自定义字段；保存后立即生效，无需重启。",
             "「恢复默认」清掉全部定制，回到内置规则集（自定义字段会被删除）。",
             "占位文本支持反向引用，例如账号口令默认写成 \\1=[凭证已脱敏]，保留键名只抹掉值。",
-            "本地模型不出本机，始终不脱敏；这里只影响发往云端模型的输入。",
+            "只有回环地址的本机模型不出本机、不做脱敏；远程或局域网地址即使档案标了本地也按云端脱敏。这里只影响发往云端模型的输入。",
             "规则只处理文本：随请求上传的截图/图片无法按正则抹除，含敏感信息的图片请先自行打码。",
         ],
     })

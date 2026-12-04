@@ -27,7 +27,7 @@ from ..services import mcp_service, mcp_token_service
 bp = Blueprint("mcp", __name__)
 
 SERVER_NAME = "aitp"
-SERVER_VERSION = "2.9.1"
+SERVER_VERSION = "2.9.2"
 MAX_LOG_DETAIL = 300
 RATE_WINDOW_SECONDS = 60.0
 MAX_BATCH_ITEMS = 50

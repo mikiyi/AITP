@@ -50,6 +50,7 @@ from aitp.ai.types import (  # noqa: E402
 )
 from aitp.app import create_app  # noqa: E402
 from aitp.common import pii  # noqa: E402
+from aitp.common.constants import EGRESS_THIRD_PARTY  # noqa: E402
 from aitp.common.pii import (  # noqa: E402
     TYPE_LABELS,
     detect_sensitive_counts,
@@ -257,9 +258,104 @@ def check_client(workdir: pathlib.Path) -> None:
         check("本地流式不发 mask 事件",
               "mask" not in [event.type for event in local_events]
               and PHONE in message_texts(spy.sent[-1]))
+
+        # 加固：远程/局域网地址即使档案标了本地，也必须按云端脱敏
+        spy.sent.clear()
+        fake_local = ResolvedAIConfig(
+            provider="custom", protocol="openai_compat",
+            base_url="https://api.example.com/v1", model="remote-local",
+            is_local=True,
+        )
+        chat_with_fallback([fake_local], messages)
+        sent = message_texts(spy.sent[-1])
+        check("远程地址标本地仍脱敏", PHONE not in sent and "[手机号已脱敏]" in sent, sent[:200])
+        check("远程地址 egress 记为第三方", fake_local.egress == EGRESS_THIRD_PARTY,
+              fake_local.egress)
+        lan_local = ResolvedAIConfig(
+            provider="custom", protocol="openai_compat",
+            base_url="http://192.168.1.9:11434", model="lan-local", is_local=True,
+        )
+        spy.sent.clear()
+        chat_with_fallback([lan_local], messages)
+        check("局域网地址标本地仍脱敏", PHONE not in message_texts(spy.sent[-1]))
     finally:
         if original is not None:
             ADAPTERS["openai_compat"] = original
+
+
+def check_embeddings() -> None:
+    """嵌入通道也要走同一脱敏口径：云端脱敏、回环原样、局域网按云端。"""
+    from aitp.ai import embeddings
+
+    captured: list[dict[str, Any]] = []
+
+    class _Resp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {"data": [{"index": 0, "embedding": [0.1, 0.2]}]}
+
+    class _Client:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> "_Client":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def post(self, url: str, headers: Any = None, json: Any = None) -> _Resp:
+            captured.append(json or {})
+            return _Resp()
+
+    import httpx
+
+    original = httpx.Client
+    setattr(httpx, "Client", _Client)
+    try:
+        cloud = {"enabled": True, "protocol": "openai_compat",
+                 "baseUrl": "https://api.example.com/v1", "model": "m", "apiKey": "sk-x"}
+        embeddings.embed_texts([f"手机 {PHONE}"], cloud)
+        sent = json.dumps(captured[-1], ensure_ascii=False)
+        check("云端嵌入出站已脱敏", PHONE not in sent and "[手机号已脱敏]" in sent, sent[:200])
+
+        loopback = {"enabled": False, "protocol": "openai_compat",
+                    "baseUrl": "http://127.0.0.1:11434", "model": "m", "apiKey": ""}
+        embeddings.embed_texts([f"手机 {PHONE}"], loopback)
+        check("回环嵌入原样发送", PHONE in json.dumps(captured[-1], ensure_ascii=False))
+
+        lan = {"enabled": True, "protocol": "openai_compat",
+               "baseUrl": "http://192.168.1.9:11434", "model": "m", "apiKey": ""}
+        embeddings.embed_texts([f"手机 {PHONE}"], lan)
+        sent = json.dumps(captured[-1], ensure_ascii=False)
+        check("局域网嵌入按云端脱敏", PHONE not in sent and "[手机号已脱敏]" in sent, sent[:200])
+    finally:
+        setattr(httpx, "Client", original)
+
+
+def check_local_guard(api: Api) -> None:
+    """档案接口：远程/局域网地址不能借「本地」标记绕过脱敏。"""
+    _, bad = api.call("POST", "/api/v1/settings/ai/profiles", {
+        "name": "伪装本地", "provider": "custom", "protocol": "openai_compat",
+        "baseUrl": "https://api.example.com/v1", "model": "remote-mask-check", "isLocal": True,
+    })
+    check("远程地址创建本地档案被拒", bad.get("code") == ErrorCode.PARAM_ERROR,
+          str(bad.get("code")))
+    _, bad_lan = api.call("POST", "/api/v1/settings/ai/profiles", {
+        "name": "局域网伪装本地", "provider": "custom", "protocol": "openai_compat",
+        "baseUrl": "http://192.168.1.9:11434", "model": "lan-mask-check", "isLocal": True,
+    })
+    check("局域网地址创建本地档案被拒", bad_lan.get("code") == ErrorCode.PARAM_ERROR,
+          str(bad_lan.get("code")))
+    loopback = api.data("POST", "/api/v1/settings/ai/profiles", {
+        "name": "回环本地", "provider": "custom", "protocol": "openai_compat",
+        "baseUrl": "http://127.0.0.1:11434/v1", "model": "loopback-mask-check", "isLocal": True,
+    })
+    check("回环地址可标记本地", bool(loopback.get("id")), str(loopback)[:120])
 
 
 def check_switch(api: Api, conn: sqlite3.Connection) -> None:
@@ -546,6 +642,7 @@ def main() -> int:
     try:
         check_pii()
         check_client(workdir)
+        check_embeddings()
 
         app = build_app(workdir)
         api = Api(app)
@@ -568,6 +665,7 @@ def main() -> int:
         conn = sqlite3.connect(db_path)
         conn.row_factory = sqlite3.Row
         try:
+            check_local_guard(api)
             check_switch(api, conn)
             check_preview_api(api)
             check_run_api(api, db_path, spy)

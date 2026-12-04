@@ -2,7 +2,7 @@
 
 产出一个可直接拷进内网机器的 zip：
 
-    aitp-offline-v2.9.1-windows-amd64.zip
+    aitp-offline-v2.9.2-windows-amd64.zip
     ├─ backend/ frontend/ ...          源码（含预构建 static，安装后不需要 Node）
     ├─ wheelhouse/                     当前平台的依赖轮子（pip download）
     ├─ install_offline.sh / .bat       建 venv + 离线装依赖

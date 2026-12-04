@@ -4,7 +4,7 @@ English | [简体中文](README.md)
 
 A personal AI testing workstation — **single-user, local-first, offline-capable** — a quality-control tool built around **prompt engineering and data masking for LLM calls**.
 
-Current version **v2.9.1**: the same value served by `aitp.__version__`, `db/migrator.py::APP_VERSION`,
+Current version **v2.9.2**: the same value served by `aitp.__version__`, `db/migrator.py::APP_VERSION`,
 the `appVersion` field of `GET /api/v1/health` and the `app_version` recorded by each migration.
 
 It folds the AI lab, test cases, defects, log analysis, SQL analysis, regression, reports, knowledge base, task list and workspace configuration into one closed loop of LLM-assisted testing:
@@ -56,9 +56,17 @@ python tools/eval_toolkit/build_config.py      # generate the Promptfoo config
 
 **Data boundary**: the engine is open source, the evaluation corpus is not. Only public-rule demo cases ship in this repository — no real business samples or customer data.
 
-- **Numbers**: 95 migrations (up to 098), 577 `/api/v1` routes across 52 blueprints, 94 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 94 items)
+- **Numbers**: 98 migrations (up to 101), 588 `/api/v1` routes across 52 blueprints, 96 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 96 items)
 
 Design notes: [EVAL.md](EVAL.md).
+
+## v2.9.2 changes (requirement-to-case pipeline review workbench)
+
+- **Pipeline review workbench**: the run page gains a full-screen review workspace — review items are grouped by dimension and decided one by one (accept / dispute / waive, waiver needs a reason); clarification questions and acceptance criteria can be added by hand and written back to the requirement body in one click (tagged with the run id, no duplicate blocks on re-sync); case drafts are edited inline or added manually (the server tags `ai` / `ai_edited` / `manual` against the original AI snapshot and computes a revision rate); adoption lets you pick cases and test-point branches; a coverage-gate block can be waived with a reason; revision rerun reuses the previous review, skips the review step and shows a two-round diff; approving or rejecting a review flips the run's main status too (run history, detail page and status filter follow), the save controls of all four sub-tabs live in the footer after "revision rerun" and swap per tab, and review tables become one item per row with inline Markdown (bold/code) rendered; migration 099 adds `parent_run_id`, migration 100 backfills review statuses and rebuilds legacy items, the `lab` blueprint gains 7 review routes, plus `check_pipeline_review.py` and E2E `32-pipeline-review.spec.ts`
+- **Masking chokepoint hardening**: "does not leave this machine" now requires a loopback address (127.0.0.1 / localhost / ::1); a remote or LAN endpoint is force-masked even when the profile is marked local, and the profile API rejects such saves; cloud embeddings follow the same rule; `check_ai_masking` gained embedding and fake-local assertions (87 → 96)
+- **Stale deep-link self-healing**: when an eval run detail (drawer or `/evals/runs/:id` deep link) points at a deleted run, the page closes the drawer, clears the dead id, refreshes the list and warns once with the trace id; the session detail gained a "session not found" empty state; other detail pages (cases / bugs / reports / regressions / knowledge / execution records) already had the same fallback
+- **Quality engineering**: new gate `check_pipeline_review.py` (47 assertions) and E2E `32-pipeline-review.spec.ts` (3 cases); migration 099 adds `parent_run_id`, migration 100 links review status and rebuilds legacy items, and the `lab` blueprint gains 7 review routes (per-item decisions / clarification save and sync / draft save / gate waiver / revision rerun / two-round diff)
+- **Version**: v2.9.2; 98 migrations (up to 101 — 097 MCP token scope, 098 test-node dangling reference cleanup, 099 pipeline review workbench, 100 review-status linkage and item rebuild, 101 capability-review state and adoption idempotency), 588 endpoints across 52 blueprints, 96 deterministic gates, 33 E2E specs / 109 cases
 
 ## v2.9.1 changes (release wrap-up: containers / offline package / CI and MCP examples)
 
@@ -69,7 +77,7 @@ Design notes: [EVAL.md](EVAL.md).
 - **MCP examples**: `examples/mcp/` shows the built-in MCP endpoint (read tools + defect draft) for Cursor, the browser MCP server config for Claude Desktop, and how to use the mock server.
 - **Release-asset gate**: new `check_release_assets` keeps the version consistent across `__init__` / migration constant / MCP server / package.json / README / in-app help, and verifies every release asset (container files, offline script, demo, CI, MCP examples, `.dockerignore` exclusions).
 - **Expanded generation dedup + pipeline dedup**: case generation / XMind-to-case / API test design / regression generation / requirement batch split / test-point generation now run local deterministic dedup (requirements and test points are mark-only); capability cards add "output validation / generation dedup / coverage review" tags; the requirement-to-case pipeline dedups internally with a "mark only / incremental drop" choice, and after approval drafts are checked row by row (duplicate suspects unchecked, only the checked subset adopted); fixed the exploratory-gate log-slice race under load
-- **Configurable egress masking**: "Settings → AI Settings → Egress masking" grew from a single global switch into "built-in defaults + manual customisation + restore defaults" — the six built-in rules (phone / ID / email / bank card / API key / credentials) can have their placeholder text edited (`\1` back-references keep the key name), be disabled one by one, and new fields can be added by hand (type code / label / regex / placeholder). Customisations are stored in `sys_config.ai.mask.rules`, take effect immediately on save without a restart, and invalid regex or invalid replacement strings are rejected at save time with a Chinese reason. Rules only cover text — images uploaded with a request cannot be regex-masked (stated in the page notes). Masking was also moved into `AIClient.chat/chat_stream` so every cloud profile call is covered, including directly instantiated clients (AI check service, probe scripts); local profiles still send as-is, and the test-data masking sample now shares the same rule engine
+- **Configurable egress masking**: "Settings → AI Settings → Egress masking" grew from a single global switch into "built-in defaults + manual customisation + restore defaults" — the six built-in rules (phone / ID / email / bank card / API key / credentials) can have their placeholder text edited (`\1` back-references keep the key name), be disabled one by one, and new fields can be added by hand (type code / label / regex / placeholder). Customisations are stored in `sys_config.ai.mask.rules`, take effect immediately on save without a restart, and invalid regex or invalid replacement strings are rejected at save time with a Chinese reason. Rules only cover text — images uploaded with a request cannot be regex-masked (stated in the page notes). Masking was also moved into `AIClient.chat/chat_stream` so every cloud profile call is covered, including directly instantiated clients (AI check service, probe scripts); only loopback profiles (127.0.0.1 / localhost / ::1) still send as-is — a remote or LAN endpoint is masked even if the profile is marked local — and the test-data masking sample now shares the same rule engine
 - **Four-level MCP switch cascade**: open service → allow write → allow execute → allow production execute now depend on each other and are enforced in three places (before the UI saves, when the PUT persists, and when the runtime reads config). Turning off "open service" writes the three lower switches back to 0 in the database (no more "greyed out in the UI but still enabled in storage"), "allow production execute" can be turned off again, and an over-privileged combination created by editing the database directly stays inert at runtime; a rejected execute call now reports the missing write permission first so troubleshooting is not misled
 - **Quality engineering (masking and MCP)**: `check_ai_masking.py` extended to 87 assertions (default/custom/disable/add-field/restore, plus a static scan that model egress only goes through `AIClient`), `check_mcp.py` extended to 59 assertions (cascade revocation, no residue in storage, over-privileged combination collapsed at runtime, a partial save only touches submitted switches), new E2E `31-mask-rules.spec.ts`, and `21-v27.spec.ts` adds the MCP cascade and toggle-off assertions
 - **Version**: v2.9.1; 95 migrations (up to 098 — 097 MCP token scope, 098 test-node dangling reference cleanup), 577 endpoints across 52 blueprints, 94 deterministic gates, 30 E2E specs / 100 cases.
@@ -180,13 +188,25 @@ Both demos below run on a **local Ollama mock model** (`docs/screenshots/` holds
 
 > The demo uses a local mock model as the default profile and consumes no cloud quota; point it at a cloud key and the same pipeline calls a real LLM.
 
-**Home dashboard** — data overview, knowledge-base Q&A entry, customizable cards:
+**Home dashboard** — data overview, smart-analysis entry, quick-access shortcuts and customizable cards:
 
 ![Home dashboard](https://gitee.com/mikiyi/AITP/raw/master/docs/screenshots/01-dashboard.png)
 
 **Test cases** — browse by test-point tree, filter, import/export, coverage matrix:
 
 ![Test case list](https://gitee.com/mikiyi/AITP/raw/master/docs/screenshots/02-cases.png)
+
+**Egress masking** — the six built-in rules can have their placeholder text edited, be disabled one by one, or be extended with custom fields; cloud calls are masked automatically while local models send as-is:
+
+![Egress masking rules](https://gitee.com/mikiyi/AITP/raw/master/docs/screenshots/03-mask-rules.png)
+
+**UI self-healing** — a failed selector first searches the heal cache / element library / a read-only scan, retries only after a unique visible match, and marks healed steps:
+
+![UI self-healing](https://gitee.com/mikiyi/AITP/raw/master/docs/screenshots/04-ui-heal.png)
+
+**Requirement-to-case pipeline** — review → test points → cases → coverage audit, then human review; the run page opens a full-screen review workspace with per-item decisions, and nothing is written to formal assets before adoption:
+
+![Requirement-to-case pipeline](https://gitee.com/mikiyi/AITP/raw/master/docs/screenshots/05-pipeline-review.png)
 
 ---
 
@@ -258,7 +278,7 @@ On the isolated machine unzip it, run `install_offline.bat` (Windows) or `bash i
 
 ## Feature map
 
-Frontend: 66 routes / 70 page components. Backend: 52 blueprints / 577 endpoints, all under `/api/v1`.
+Frontend: 66 routes / 70 page components. Backend: 52 blueprints / 588 endpoints, all under `/api/v1`.
 
 ### First-launch tour and demo project
 
@@ -485,12 +505,12 @@ cd frontend && npm run build                                              # fron
 - Any new gate script dropped into `backend/scripts` named `check_*.py` is picked up
   automatically without touching the runner.
 
-Gate inventory (the runner executes 94 items: 94 `check_*.py` scripts minus `check_ai_live`, plus `smoke_api.py`; the table lists all 94 check scripts, including the excluded `check_ai_live`, plus smoke, for 95 rows):
+Gate inventory (the runner executes 96 items: 96 `check_*.py` scripts minus `check_ai_live`, plus `smoke_api.py`; the table lists all 96 check scripts, including the excluded `check_ai_live`, plus smoke, for 97 rows):
 
 | Script | Covers | When it fails, look at |
 | --- | --- | --- |
 | `check_ai_live.py` | Live SenseTime model full-path test (**never in the runner**: real calls, burns quota, non-deterministic) | run it manually; see env vars in the script header |
-| `check_ai_masking.py` | AI outbound masking: six default rule types plus configurable rules (edit placeholder, disable a rule, add a field, restore defaults), rejection of invalid regex/replacement at save time, the process-wide registry that makes edits effective without a restart, and a static check that model egress only goes through `AIClient`; local profiles and the switch-off case stay unmasked | `backend/aitp/ai/masking.py`, `common/pii.py` and the `/settings/mask-rules` endpoints |
+| `check_ai_masking.py` | AI outbound masking: six default rule types plus configurable rules (edit placeholder, disable a rule, add a field, restore defaults), rejection of invalid regex/replacement at save time, the process-wide registry that makes edits effective without a restart, and a static check that model egress only goes through `AIClient`; only loopback profiles stay unmasked (remote/LAN profiles are masked even when marked local), the switch-off case stays unmasked, and cloud embeddings plus fake-local profile saves are asserted | `backend/aitp/ai/masking.py`, `common/pii.py` and the `/settings/mask-rules` endpoints |
 | `check_ai_thinking.py` | "Disable thinking mode" end to end: `extra_json.thinking=off` -> resolver -> request body of both adapters; nothing is sent when the flag is unset (default semantics unchanged) | `ai/resolver.py::_disable_thinking` and `_body` in `ai/adapters/*` |
 | `check_ai_cost.py` | AI cost accounting: per-profile unit prices and micro-unit conversion, daily/monthly budgets and per-call token soft threshold, over-budget only warns and never blocks (GAP-30) | `backend/aitp/ai/cost.py` and the price fields of `sys_ai_profile` |
 | `check_ai_local_billing.py` | Self-hosted (local) profiles are never billed: write side zeroes out, the unit-price endpoint refuses, cost table and currency are not skewed by leftover values, real runs store NULL cost | `cost.is_local_profile`, plus billing handling in `api/settings.py` and `api/lab.py` |
@@ -537,6 +557,7 @@ Gate inventory (the runner executes 94 items: 94 `check_*.py` scripts minus `che
 | `check_p2.py` | P2 closure: schedule CRUD / trigger-now / due `_tick` dispatch, execution metrics, JMeter load model emitting `-Jthreads`, browser steps inside API scenarios (mock MCP); schedules carry SCH numbers, a script counts as "in use" only when referenced by a scenario automation step with refs returning the scenario SCN numbers (schedule-only references and execution history do not count), scenario disabled status persists while invalid status values are rejected | `api/schedules.py`, `services/test_schedule_service.py::_tick`, `services/automation_service.py::_jmeter_command` |
 | `check_pagination.py` | List pagination and cursor continuation: no endpoint dumps whole tables, `total` matches row count, case tree pages by `afterId` (GAP-25) | `common/pagination.py` and the list endpoints |
 | `check_pipeline_artifacts.py` | Requirement-to-case pipeline: the fixed three-step template and `artifact:testpoints` placeholder, run status machine (awaiting review is never success), approve/reject with terminal guards, idempotent adoption with zero formal-DB writes beforehand, module-tree and case materialisation after adoption (`ai_generated` / `not_executed`), cancel semantics, leaf-token coverage audit with warn/block gate modes, and project isolation | `services/pipeline_service.py`, `services/pipeline_coverage.py`, `repositories/pipeline_repo.py` and the `/lab/pipeline/runs` routes in `api/lab.py` |
+| `check_pipeline_review.py` | Pipeline review workbench: splits the review markdown into row-level items plus clarification and acceptance-criteria panels; per-item decisions (waiver requires a reason), idempotent clarification write-back to the requirement, draft origin tagging (`ai` / `ai_edited` / `manual`) with revision rate; adoption materialises only the selected test-point branches; gate waiver only applies to blocked runs; revision rerun reuses the previous review and exposes a two-round diff | `services/pipeline_review.py`, `services/pipeline_service.py` and the `/lab/pipeline/runs/<id>/*` routes in `api/lab.py` |
 | `check_portability.py` | Cross-platform delivery: preflight, PDF CJK fonts, secret-store fallback, script portability | printed platform-specific checks (never writes the real DB) |
 | `check_prompt_regression.py` | Prompt-effect regression set: offline mock batch plus six-metric baseline (pass rate, retention rate, completeness, duplicate rate, issue count, prompt size) so edits are comparable (GAP-31) | `backend/prompts/regression/` samples and baseline file |
 | `check_prompts.py` | Prompt library: parseable, variables complete, no render leftovers, capability alignment | `backend/prompts` YAML and capability mapping |
@@ -614,9 +635,9 @@ when any case fails. MCP integration samples live in `examples/mcp/`.
 ## End-to-end tests (E2E)
 
 Playwright-based full-flow E2E tests live in `frontend/e2e/`, configured by `frontend/playwright.config.ts`.
-Currently **30 specs / 100 cases**, run serially; spec code shares the strict type check with the frontend (`tsconfig.e2e.json`).
+Currently **33 specs / 109 cases**, run serially; spec code shares the strict type check with the frontend (`tsconfig.e2e.json`).
 The harness boots an **isolated environment** (separate backend on 8762 + temp DB, mock model on
-18790/18791, vite on 5399) and never touches the live 8760 service or `data/aitp.db`; teardown kills the
+18790/18791, vite on 5601) and never touches the live 8760 service or `data/aitp.db`; teardown kills the
 process tree and removes the temp directory.
 
 ```bash
@@ -654,10 +675,10 @@ examples/                        CI (GitHub Actions / GitLab CI) and MCP samples
 tools/                           offline-package builder
 backend/
   aitp/
-    api/          52 blueprints / 577 endpoints
+    api/          52 blueprints / 588 endpoints
     ai/           resolver, client, masking, adapters, cost, output_schema
     common/       constants, validation, pagination, keystore, security utilities
-    db/           connections and migrations (94 files)
+    db/           connections and migrations (98 files)
     repositories/ parameterized SQL repository layer
     services/     knowledge persistence, report export, backup/restore, execution matrix, retention/archival, exploratory testing, external import
     prompts/      prompt template library

@@ -327,7 +327,7 @@
               <div class="ai-config-hint">
                 <el-icon class="ai-config-hint__icon"><InfoFilled /></el-icon>
                 <span class="ai-config-hint__text">
-                  true：调用云端模型前自动按下方规则把敏感信息替换成占位文本，AI 记录只留类型与数量；false：原样发送。本地模型不出本机，始终不脱敏。
+                  true：调用云端模型前自动按下方规则把敏感信息替换成占位文本，AI 记录只留类型与数量；false：原样发送。只有回环地址（127.0.0.1 / localhost / ::1）的本机模型不出本机、不做脱敏；远程或局域网地址即使档案标了本地也按云端脱敏。
                 </span>
               </div>
               <div class="ai-config-hint">

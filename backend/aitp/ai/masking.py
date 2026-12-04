@@ -1,7 +1,7 @@
 """AI 外发脱敏。
 
 云端模型的输入会离开本机，系统提示词、用户输入、知识检索结果都要经过这一层。
-本地模型不出本机，不做脱敏；是否对云端模型脱敏由 sys_config 的
+只有「档案标记本地且地址是回环」的模型才不出本机、不做脱敏；远程/局域网地址按云端处理；是否对云端模型脱敏由 sys_config 的
 ``ai.mask.enabled`` 控制，默认开启；规则集由 ``ai.mask.rules`` 定制，未配置时用内置默认。
 """
 
@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..common import pii
+from ..common.net import is_loopback_url
 from ..common.pii import TYPE_LABELS, scan_sensitive
 from .types import Message
 
@@ -163,12 +164,16 @@ def mask_messages(messages: list[Message]) -> tuple[list[Message], MaskInfo]:
 def prepare_messages(
     config: Any, messages: list[Message], *, mask_enabled: bool | None = None
 ) -> tuple[list[Message], MaskInfo]:
-    """外发前的唯一收口：本地档案原样发送，云端档案一律按当前规则集脱敏。
+    """外发前的唯一收口：回环地址的本机模型原样发送，其余一律脱敏。
 
-    ``mask_enabled`` 为 None 时跟随设置页开关；显式传 False 才允许跳过。
+    「本地」不能只信档案标记：远程/局域网地址即使标了本地，数据仍会离开本机，
+    必须按云端处理。``mask_enabled`` 为 None 时跟随设置页开关；显式 False 才允许跳过。
     """
     enabled = _policy_enabled if mask_enabled is None else bool(mask_enabled)
-    if getattr(config, "is_local", False):
+    local_safe = bool(getattr(config, "is_local", False)) and is_loopback_url(
+        str(getattr(config, "base_url", "") or "")
+    )
+    if local_safe:
         return messages, MaskInfo(enabled=enabled, applied=False)
     if not enabled:
         return messages, MaskInfo(enabled=False, applied=False)

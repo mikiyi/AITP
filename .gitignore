@@ -3,7 +3,9 @@
 /knowledge/
 
 # 过程文档（测试用例集、缺陷记录等，只留本机不入库）
-/docs/
+/docs/*
+# 例外：README 演示截图可入库（只放界面截图，不含业务数据）
+!/docs/screenshots/
 
 # 内部测试工装（依赖本机 docs/data，线上不存在；只留本机不入库）
 /scripts/
