@@ -270,7 +270,8 @@ def run_composite(
             model=result.model,
             latency_ms=result.latency_ms,
         )
-        task_repo.finish(child_task_id, "success", {
+        # 模型跑完 ≠ 审核通过：需人工复核的子任务终态写 awaiting_review（迁移 096 口径）
+        task_repo.finish(child_task_id, "awaiting_review" if result.review_required else "success", {
             "output": result.output,
             "model": result.model,
             "usage": result.usage,

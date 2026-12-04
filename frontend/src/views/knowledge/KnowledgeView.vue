@@ -95,12 +95,26 @@
             </template>
             <template #reviewStatus="{ row }">
               <el-tag :type="row.reviewStatus === 'pending' ? 'warning' : 'info'" size="small" effect="plain">
-                {{ row.reviewStatus === 'pending' ? '待审核' : row.reviewStatus }}
+                {{ reviewStatusText(row.reviewStatus) }}
               </el-tag>
             </template>
             <template #actions="{ row }">
-              <el-button link type="success" @click.stop="review(row, 'approve')">通过</el-button>
-              <el-button link type="danger" @click.stop="review(row, 'reject')">驳回</el-button>
+              <el-button
+                link
+                type="success"
+                :disabled="row.reviewStatus !== 'pending'"
+                @click.stop="review(row, 'approve')"
+              >
+                通过
+              </el-button>
+              <el-button
+                link
+                type="danger"
+                :disabled="row.reviewStatus !== 'pending'"
+                @click.stop="review(row, 'reject')"
+              >
+                驳回
+              </el-button>
             </template>
           </BaseProTable>
         </div>
@@ -414,6 +428,15 @@ const categoryStore = useKnowledgeCategoryStore()
 const aiGuard = useAiGuardStore()
 
 const activeTab = ref('drafts')
+
+/** 草稿审核状态的中文名：后端枚举不直接外露（pending 之外同样是英文枚举）。 */
+function reviewStatusText(status: string): string {
+  if (status === 'pending') return '待审核'
+  if (status === 'approved') return '已通过'
+  if (status === 'rejected') return '已驳回'
+  return status
+}
+
 const articleScope = ref<'available' | 'project' | 'global' | 'all' | 'revoked'>('available')
 const keyword = ref('')
 const pendingCount = ref(0)

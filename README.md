@@ -56,9 +56,17 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 
 **数据边界**：引擎开源、评测集私有。仓库内只有公开规则构造的演示用例（T+1 交收、印花税、适当性等），不含任何真实业务样本与客户数据。
 
-- **口径核对**：迁移 95 份（至 098）、`/api/v1` 路由 577 条 / 蓝图 52 个、确定性门禁 94 个脚本（`backend/scripts` 下 94 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 94 项）
+- **口径核对**：迁移 98 份（至 101）、`/api/v1` 路由 588 条 / 52 个蓝图、确定性门禁 96 个脚本（`backend/scripts` 下 96 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 96 项）
 
 设计说明见 [EVAL.md](EVAL.md)。
+
+## v2.9.2 更新（需求→用例流水线审阅工作台）
+
+- **流水线审阅工作台**：结果页新增「全屏审阅」——评审意见按维度分组逐条「认可 / 有异议 / 豁免」（豁免必填理由），待确认问题与验收标准可人工补充并一键回写需求正文（带运行号、重复同步不堆叠），用例草稿行内编辑与手补（服务端按 AI 原始快照打 `ai / ai_edited / manual` 并算修订率），采纳前勾选用例与测试点分支，覆盖门禁阻断可填理由豁免，带修订重跑沿用上一轮评审结论、跳过评审段并给出两轮差异；评审通过/驳回后运行主状态同步翻转（运行历史、详情页与状态筛选跟随），四个子 tab 的保存类全局按钮统一收在页脚「带修订重跑」之后并按 tab 切换，评审意见表格整行成条、行内 Markdown（加粗/代码）直接渲染；迁移 099 增加 `parent_run_id`、迁移 100 回填历史评审状态并重建旧版条目，`lab` 蓝图新增 7 条审阅路由，新增门禁 `check_pipeline_review.py` 与 E2E `32-pipeline-review.spec.ts`
+- **脱敏收口加固**：本地模型的「不出本机」改为只认回环地址（127.0.0.1 / localhost / ::1），远程或局域网地址即使档案勾了「本地」也强制按云端脱敏并在档案接口拒绝保存；云端嵌入同样走这条口径；门禁 `check_ai_masking` 增加嵌入与「伪装本地」断言（87 → 96 项）
+- **失效深链自愈**：AI 评测跑批详情（抽屉与 `/evals/runs/:id` 深链）遇到已删除的跑批时，自动关闭抽屉、清除死编号、刷新列表并只提示一次（带追踪号）；会话详情补「会话不存在」空态；其余详情页（用例 / 缺陷 / 报告 / 回归 / 知识 / 执行记录）已有同类兜底
+- **质量工程**：新增门禁 `check_pipeline_review.py`（47 项断言）与 E2E `32-pipeline-review.spec.ts`（3 条用例）；迁移 099 增加 `parent_run_id`、迁移 100 联动评审状态并重建旧版条目，`lab` 蓝图新增 7 条审阅路由（逐条判定 / 澄清保存与同步 / 草稿保存 / 门禁豁免 / 带修订重跑 / 两轮差异）
+- **版本**：v2.9.2；迁移 97 份 / 至 100（097 为 MCP 令牌作用域、098 为测试节点悬挂引用清理、099 为流水线审阅工作台、100 为评审状态联动与条目重建），接口 588 个 / 52 蓝图，确定性门禁 95 项，E2E 31 spec / 106 条
 
 ## v2.9.1 更新（发布收尾：容器化 / 离线包 / CI 与 MCP 示例）
 
@@ -484,12 +492,12 @@ cd frontend && npm run build                                              # 前�
 - `check_ai_live` 被 runner 永久排除：它打真实商汤模型接口、烧额度且非确定性，需要时单独手工跑。
 - 新增门禁脚本只要放进 `backend/scripts` 且命名 `check_*.py`，runner 自动纳入，无需改 runner。
 
-门禁清单（runner 实际执行 94 项 = 94 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 94 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 95 行）：
+门禁清单（runner 实际执行 96 项 = 96 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 96 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 97 行）：
 
 | 脚本 | 含义 | 失败怎么查 |
 | --- | --- | --- |
 | `check_ai_live.py` | 真实大模型全路径测试（**不进 runner**，打商汤接口烧额度、非确定性） | 需要时手工单跑，见脚本头部环境变量说明 |
-| `check_ai_masking.py` | AI 外发脱敏：六类默认规则的识别/替换/计数，规则可改占位文本、停用、新增字段与一键恢复默认（非法正则与非法替换串在保存期即拒绝、定制落 `sys_config` 且立即生效），并静态扫描「模型出站只经 `AIClient` 收口」；本地档案不脱敏、关闭开关不脱敏 | 看 `backend/aitp/ai/masking.py`、`common/pii.py` 与 `settings` 的 `/mask-rules` |
+| `check_ai_masking.py` | AI 外发脱敏：六类默认规则的识别/替换/计数，规则可改占位文本、停用、新增字段与一键恢复默认（非法正则与非法替换串在保存期即拒绝、定制落 `sys_config` 且立即生效），并静态扫描「模型出站只经 `AIClient` 收口」；只有回环地址的本地档案不脱敏（远程/局域网标本地也脱敏）、关闭开关不脱敏，云端嵌入与「伪装本地」档案接口一并断言 | 看 `backend/aitp/ai/masking.py`、`common/pii.py` 与 `settings` 的 `/mask-rules` |
 | `check_ai_thinking.py` | 「关闭思考模式」全链路：`extra_json.thinking=off` → resolver 解析 → 两个适配器的请求体字段，未置位时不下发（默认语义不变） | 看 `ai/resolver.py::_disable_thinking` 与 `ai/adapters/*` 的 `_body` |
 | `check_ai_cost.py` | AI 成本核算：档案单价与微元折算、日/月预算与单次 token 软阈值、超预算只提示不拦截（GAP-30） | 看 `backend/aitp/ai/cost.py` 与 `sys_ai_profile` 的单价字段 |
 | `check_ai_local_billing.py` | 本地（自托管）档案不参与计费：写侧归零、单价接口拒绝、成本表与币种不被残留值带偏、实跑成本落 NULL | 看 `cost.is_local_profile` 与 `api/settings.py`、`api/lab.py` 的计费字段处理 |
@@ -503,6 +511,7 @@ cd frontend && npm run build                                              # 前�
 | `check_automation_writeback.py` | 自动化结果回写用例/轮次（GAP-07） | 核对回写服务与轮次状态机 |
 | `check_backup_schedule.py` | 定时备份与保留策略（GAP-13） | 看备份服务与 `data/` 目录保留逻辑 |
 | `check_bug_screenshots.py` | 缺陷编号与截图（迁移 074）：来源列与三类前缀（BUG / AI_BUG / Auto_BUG）、缺陷号全局唯一、软删不复用、取号进写事务、截图命名 `pic_<编号>_001` 与单张 10MB / 单号 30 张上限、删除后序号不回退、截图默认不进整包 / 资产包 / 留存 | 看 `db/migrations/074_bug_numbering_screenshots.sql` 与 `repositories/bug_repo.py::next_bug_no` |
+| `check_capability_review.py` | 能力卡产出审核收口（迁移 101）：导出器对裸数组 / `{cases}` 包装 / ```json 围栏三种输入判型一致、带 `recordId` 重复采纳只落一份资产、采纳回写 approved 且审核轨迹留痕、`rejected→approved` 被拒与同状态幂等、已驳回记录不能采纳、流缓冲过期回落帧把库里 `review_required` 原样带回、badges 的 `review` 分区随采纳/驳回实时增减 | 看 `services/ai_record_service.py`（`REVIEW_TRANSITIONS`/`claim_adoption`）、`api/lab.py` 终态写入与 `services/nav_badge_service.py::pending_review_count` |
 | `check_business_attachments.py` | 业务对象持久附件：缺陷/用例上传、回读、下载、删除、内容幂等、跨项目/未知 owner/空文件拒绝、SVG 强制下载 | 看 `services/business_attachment_service.py` 与业务附件接口 |
 | `check_case_test_data.py` | 用例多行步骤/预期按行配对 + 测试数据多格式解析（内联文本/JSON、txt/csv/xlsx/json/sql 文件、URL 与未知格式拒绝）、自动化执行消费 `AITP_TEST_DATA`、JMeter 指向解析后的 `testdata.csv`（BUG-44/45） | 看测试数据解析服务与用例步骤/数据落库 |
 | `check_ci_boundary.py` | CI Token 访问边界：路由白名单、项目范围、有效期、吊销、审计区分（GAP-24） | 看 CI 令牌鉴权中间件与审计来源标记 |

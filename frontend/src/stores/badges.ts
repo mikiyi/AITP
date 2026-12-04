@@ -16,16 +16,17 @@ export const SECTION_BY_PATH: Record<string, string> = {
   '/automation/performance': 'automation_performance',
   '/sql-scripts': 'sql_scripts',
   '/knowledge': 'knowledge',
+  '/lab/records': 'review',
   '/todos': 'todos',
   '/ui-heal': 'ui_heal',
 }
 
 /**
  * 不随「进入页面」清零的分区：它们的数字是实时状态而非未读累加。
- * knowledge = 待审池真实条数，todos = 全部未完成任务数，ui_heal = 待确认自愈事件，
- * 点进页面都不归零。
+ * knowledge = 待审池真实条数，review = 待复核 AI 产出条数，
+ * todos = 全部未完成任务数，ui_heal = 待确认自愈事件，点进页面都不归零。
  */
-const PERSISTENT_SECTIONS = new Set(['knowledge', 'todos', 'ui_heal'])
+const PERSISTENT_SECTIONS = new Set(['knowledge', 'review', 'todos', 'ui_heal'])
 
 export function sectionOfPath(path: string): string {
   for (const [prefix, section] of Object.entries(SECTION_BY_PATH)) {
@@ -102,5 +103,16 @@ export const useBadgeStore = defineStore('badges', () => {
     }
   }
 
-  return { items, total, load, countOf, isOverdue, clearForPath }
+  /**
+   * 业务动作（审核 / 采纳）改变实时分区计数后重算：持久分区不走未读累加，
+   * 不能本地 +N/-N，只能重新拉一次全量；load 自带并发去重。
+   */
+  function invalidate(section: string): void {
+    if (!section || !PERSISTENT_SECTIONS.has(section)) {
+      return
+    }
+    void load()
+  }
+
+  return { items, total, load, countOf, isOverdue, clearForPath, invalidate }
 })

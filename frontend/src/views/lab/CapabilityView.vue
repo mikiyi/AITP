@@ -1002,6 +1002,10 @@ const cancelled = ref(false)
 const stopping = ref(false)
 let streamAbort: AbortController | null = null
 let activeTaskId: number | null = null
+/** 执行代际：换能力 / 重新执行时 +1，旧流迟到的帧按代际丢弃，不污染新一轮产出。 */
+let runSeq = 0
+/** 历史详情请求代际：连续点两条历史时，慢的那条响应回来不能覆盖后点的。 */
+let historySeq = 0
 const output = ref('')
 const loadedRecordId = ref<number | null>(null)
 const reasoning = ref('')
@@ -1421,11 +1425,39 @@ async function loadHistory(page = 1): Promise<void> {
   }
 }
 
-async function openHistory(item: AiRecord): Promise<void> {
+/**
+ * 生成完成后的历史刷新：用户在第 1 页就原地刷最新列表；
+ * 翻在更后面的页时只同步总数，不拽走列表页码，也不清空正在看的详情。
+ */
+async function loadHistoryQuietly(): Promise<void> {
+  if (historyPage.value <= 1) {
+    await loadHistory(1)
+    return
+  }
   try {
-    historyDetail.value = await recordApi.get(Number(item.id))
+    const result = await recordApi.list({
+      capability: capability.value,
+      pageNum: 1,
+      pageSize: 1,
+    })
+    historyTotal.value = result.total
+  } catch {
+    // 静默失败：总数刷新不打扰用户
+  }
+}
+
+async function openHistory(item: AiRecord): Promise<void> {
+  const mySeq = ++historySeq
+  try {
+    const detail = await recordApi.get(Number(item.id))
+    // 请求期间用户又点了另一条：慢响应直接丢弃，不覆盖后点的那条
+    if (mySeq === historySeq) {
+      historyDetail.value = detail
+    }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载历史产出详情失败')
+    if (mySeq === historySeq) {
+      ElMessage.error(err instanceof Error ? err.message : '加载历史产出详情失败')
+    }
   }
 }
 
@@ -1835,6 +1867,7 @@ async function run(): Promise<void> {
   cancelled.value = false
   stopping.value = false
   activeTaskId = null
+  const mySeq = ++runSeq
   const controller = new AbortController()
   streamAbort = controller
   output.value = ''
@@ -1865,6 +1898,7 @@ async function run(): Promise<void> {
       },
       {
         onStart: (frame) => {
+          if (mySeq !== runSeq) return
           activeTaskId = frame.taskId == null ? null : Number(frame.taskId)
           egressWarning.value = String(frame.egressWarning ?? '')
           const list = frame.refs
@@ -1873,12 +1907,15 @@ async function run(): Promise<void> {
           }
         },
         onDelta: (content) => {
+          if (mySeq !== runSeq) return
           output.value += content
         },
         onReasoning: (content) => {
+          if (mySeq !== runSeq) return
           reasoning.value += content
         },
         onUsage: (usage) => {
+          if (mySeq !== runSeq) return
           const name = usage.model ?? usage.modelName
           if (typeof name === 'string' && name) {
             model.value = name
@@ -1886,9 +1923,11 @@ async function run(): Promise<void> {
         },
         onDegrade,
         onMask: (info) => {
+          if (mySeq !== runSeq) return
           maskInfo.value = info
         },
         onDone: (text, frame) => {
+          if (mySeq !== runSeq) return
           if (text) {
             output.value = text
           }
@@ -1906,10 +1945,11 @@ async function run(): Promise<void> {
           latencyMs.value = Date.now() - startedAt
           // 用例类能力同步生成 Excel 产出，产出面板里直接可下载
           void prepareExcelArtifact()
-          // 本次执行已经入库，刷新历史列表，让计数和最新一条马上可见
-          void loadHistory(1)
+          // 本次执行已经入库：只刷第 1 页；用户正翻在后面时不拽走列表与正在看的详情
+          void loadHistoryQuietly()
         },
         onError: (message) => {
+          if (mySeq !== runSeq) return
           // 用户自己点停止时流会以「用户取消」收尾，这是预期结果，不该再弹红色错误
           if (!cancelled.value) {
             ElMessage.error(localizedError(message))
@@ -2024,6 +2064,8 @@ async function confirmSaveKnowledge(): Promise<void> {
     ElMessage.success('已进入待审核池，审核通过后才计入数字资产')
     markAdopted('knowledge', '知识库待审草稿')
     knowledgeVisible.value = false
+    // 知识库待审数是实时分区，入池后要重算角标
+    await badgeStore.load()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存失败')
   } finally {
@@ -2298,13 +2340,15 @@ async function openAdopt(): Promise<void> {
   const parsed = parseStructured(output.value)
   adoptRows.value = parsed.ok ? withDupMarks(toAdoptItems(unwrapRecords(parsed.value))) : []
   if (!parsed.ok) {
-    ElMessage.warning('产出不是合法 JSON，无法自动采纳')
-  }
-  adoptSelection.value = []
-  if (!adoptRows.value.length) {
-    adoptVisible.value = true
+    ElMessage.warning('产出不是合法 JSON，无法自动采纳；请检查原文里的代码块是否完整')
     return
   }
+  if (!adoptRows.value.length) {
+    // 解析出 0 条时开弹窗只会得到一张空白表：明确告诉用户去原文里定位问题
+    ElMessage.warning('产出里没有解析出可采纳的结构化条目；请检查原文 JSON 是否为 {cases:[…]} 包装或条目数组')
+    return
+  }
+  adoptSelection.value = []
   adoptForm.projectId = appStore.currentProjectId
   await loadAdoptScope()
   if (adoptForm.projectId === appStore.currentProjectId) {

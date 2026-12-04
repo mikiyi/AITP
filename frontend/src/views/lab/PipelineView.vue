@@ -1021,6 +1021,7 @@ import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import PipelineReviewWorkbench from './PipelineReviewWorkbench.vue'
 import { attachmentApi, labApi, requirementApi, workbenchApi } from '@/api'
+import { useBadgeStore } from '@/stores/badges'
 import { useProjectVersionOptions } from '@/composables/useProjectOptions'
 import { caseTypeText, dateTimeText, percentText } from '@/utils/format'
 import { textareaHint } from '@/utils/inputHints'
@@ -1063,6 +1064,7 @@ interface StepForm {
 const labStore = useLabStore()
 const route = useRoute()
 const router = useRouter()
+const badgeStore = useBadgeStore()
 const aiGuard = useAiGuardStore()
 const appStore = useAppStore()
 const { variablesOf, loadMany } = usePromptTemplates()
@@ -1504,6 +1506,8 @@ async function adoptCurrent(): Promise<void> {
     )
     selectedRun.value = updated
     await loadRuns()
+    // 采纳新建了正式用例/功能点，导航角标（cases 分区）立即重算
+    await badgeStore.load()
     ElMessage.success(
       `已采纳：新增功能点 ${updated.adopted.modulesCreated ?? 0} 个、正式用例 ${updated.adopted.casesCreated ?? 0} 条`,
     )

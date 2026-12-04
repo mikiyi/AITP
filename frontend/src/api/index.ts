@@ -254,6 +254,7 @@ export const workbenchApi = {
   updateEntry: (id: number, body: Record<string, unknown>) =>
     put<WorkbenchEntry>(`/workbench/entries/${id}`, body),
   publishEntry: (id: number) => post<WorkbenchEntry>(`/workbench/entries/${id}/publish`),
+  archiveEntry: (id: number) => post<WorkbenchEntry>(`/workbench/entries/${id}/archive`),
   removeEntry: (id: number) => del(`/workbench/entries/${id}`),
   runEntry: (id: number, body: Record<string, unknown>) =>
     post<PipelineResult & { entryId: number; entryVersion: number }>(

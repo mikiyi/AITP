@@ -13,6 +13,12 @@ const CASE_TYPE_LABELS: Record<string, string> = {
   exception: '异常测试',
 }
 
+/** 用例类型下拉/多选统一候选项：值用后端枚举，展示用中文。 */
+export const CASE_TYPE_OPTIONS = Object.entries(CASE_TYPE_LABELS).map(([value, label]) => ({
+  value,
+  label,
+}))
+
 const CASE_SOURCE_LABELS: Record<string, string> = {
   manual: '手工',
   ai_generated: 'AI 生成',

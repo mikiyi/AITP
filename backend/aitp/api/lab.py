@@ -835,7 +835,10 @@ def run_capability(capability: str) -> Response:
     payload = result.as_dict()
     payload["taskId"] = task_id
     payload["sessionId"] = session_id
-    AITaskRepository(conn).finish(task_id, "success", {
+    # 模型跑完 ≠ 审核通过：需人工复核的任务终态写 awaiting_review（迁移 096 口径），
+    # 让「有产出在等我审核」在任务列表里可被看见，而不是混进 success。
+    AITaskRepository(conn).finish(
+        task_id, "awaiting_review" if result.review_required else "success", {
         "output": result.output,
         "model": result.model,
         "usage": result.usage,
@@ -1069,6 +1072,7 @@ def _run_stream_job(app: Flask, job: _StreamJob, sink: stream_broker.StreamSink)
     model = ""
     output = ""
     status = "success"
+    review_required = False
     error_code: int | None = None
     error_message: str | None = None
     # 云端候选真正发出去后由 mask 帧覆盖；本地候选保持「未脱敏」
@@ -1195,8 +1199,11 @@ def _run_stream_job(app: Flask, job: _StreamJob, sink: stream_broker.StreamSink)
         task_control.release(job.control_key)
         if not output:
             output = "".join(collected)
+        # 模型跑完 ≠ 审核通过：需人工复核的任务终态写 awaiting_review（迁移 096 口径），
+        # 与同步路径 / 流水线运行保持同一语义。
+        final_status = "awaiting_review" if (status == "success" and review_required) else status
         _finish_task(
-            job.db_path, job.task_id, status,
+            job.db_path, job.task_id, final_status,
             result={"output": output, "usage": usage, "model": model},
             error_code=error_code,
             error_message=error_message,
@@ -1232,7 +1239,8 @@ def _expired_stream_payload(task_id: int, after: int) -> dict[str, Any]:
     frames: list[dict[str, Any]] = []
     if finished:
         result = loads(row.get("result_json"), {}) or {}
-        if status == "success":
+        # awaiting_review 也是成功终态（需人工复核），回落帧同样要把审核状态带回
+        if status in ("success", "awaiting_review"):
             # 回落帧必须把落库的审核状态原样带回：探索/修复建议等强制人审能力
             # 刷新一次就被判成「无需复核」是红线问题；记录缺失时宁可要求复核。
             record = conn.execute(

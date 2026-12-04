@@ -338,6 +338,7 @@ import { Delete, InfoFilled, Plus, RefreshRight } from '@element-plus/icons-vue'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { labApi } from '@/api'
+import { useBadgeStore } from '@/stores/badges'
 import { CASE_PRIORITY_OPTIONS, CASE_TYPE_OPTIONS } from '@/constants/enums'
 import { useAppStore } from '@/stores/app'
 import type {
@@ -375,6 +376,7 @@ const emit = defineEmits<{
 }>()
 
 const appStore = useAppStore()
+const badgeStore = useBadgeStore()
 const loading = ref(false)
 const saving = ref(false)
 const activeTab = ref<'items' | 'questions' | 'criteria' | 'drafts' | 'diff'>('items')
@@ -829,6 +831,8 @@ async function confirmAdopt(): Promise<void> {
     })
     applyRun(detail)
     adoptVisible.value = false
+    // 采纳新建了正式用例，导航角标（cases 分区）立即重算
+    void badgeStore.load()
     ElMessage.success(`已采纳 ${detail.adopted?.casesCreated ?? 0} 条用例`)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '采纳失败')

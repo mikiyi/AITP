@@ -232,10 +232,18 @@
             />
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" :loading="submitting" @click="submitReview">
+            <el-button
+              type="primary"
+              :loading="submitting"
+              :disabled="record.reviewStatus !== 'pending'"
+              @click="submitReview"
+            >
               提交复核结论
             </el-button>
-            <span v-if="record.reviewedAt" class="muted" style="margin-left: 12px">
+            <span v-if="record.reviewStatus !== 'pending'" class="muted" style="margin-left: 12px">
+              该记录已{{ record.reviewStatus === 'rejected' ? '驳回' : '审核通过' }}（终态，不能翻案；需要改结论请重新生成新记录）
+            </span>
+            <span v-else-if="record.reviewedAt" class="muted" style="margin-left: 12px">
               最近复核：{{ record.reviewedAt }}
             </span>
           </el-form-item>

@@ -8,7 +8,7 @@
  * - 主题：frontend/src/stores/theme.ts（10 套）
  * - 问答模式：backend/aitp/api/knowledge.py 的 ASSISTANT_MODES = kb / llm / hybrid
  * - 后台任务种类：backend/aitp/services/job_queue.py 的 KIND_LABELS（12 类）
- * - 规模数字：66 路由 / 70 视图、52 蓝图 577 接口、95 个迁移、406 种测试文件格式、94 个门禁脚本（94 个 check 除 check_ai_live + 冒烟，一键跑 94 项）、30 条 E2E spec / 100 条用例
+ * - 规模数字：66 路由 / 70 视图、52 蓝图 588 接口、98 个迁移、406 种测试文件格式、96 个门禁脚本（96 个 check 除 check_ai_live + 冒烟，一键跑 96 项）、31 条 E2E spec / 106 条用例
  * 页面里的按钮名、弹窗名、列名一律按界面原文写，方便读者照着走通。
  */
 
@@ -139,15 +139,15 @@ export const RUNTIME_FACTS: string[] = [
 /** 产品规模：能在代码里数出来的数字，不写「业界领先」。 */
 export const PRODUCT_STATS = [
   { label: '页面路由 / 组件', value: '66 / 70', note: '侧栏每个入口都对应独立页面' },
-  { label: '后端接口', value: '577 个 / 52 蓝图', note: '统一挂在 /api/v1 下' },
+  { label: '后端接口', value: '588 个 / 52 蓝图', note: '统一挂在 /api/v1 下' },
   { label: 'AI 能力', value: '23 项（23 张卡片）', note: '新增「用例局部修订」，保留修复建议与需求批量拆分' },
   { label: '提示词模板', value: '27 份', note: '能力卡片与变量清单的来源，含修复建议、需求拆分与用例修订' },
   { label: '测试文件格式', value: '406 种', note: '本地构造，不调模型' },
   { label: '离线知识字典', value: '4 份', note: '对抗串 / 边界值 / SFDIPOT / 注入探测，零 token' },
-  { label: '数据库迁移', value: '94 次', note: '启动时按序自动执行' },
+  { label: '数据库迁移', value: '98 次', note: '启动时按序自动执行' },
   { label: '内置主题', value: '10 套', note: '含黑 / 科技 / 工业 3 套深色' },
-  { label: '门禁脚本', value: '94 个', note: 'check 脚本 94 个（check_ai_live 不进 runner，实际跑 93 个）+ API 冒烟；一键跑 94 项' },
-  { label: '端到端用例', value: '30 条 spec', note: '100 条用例，隔离端口 + 临时库 + 本地 mock 模型与 adb 桩' },
+  { label: '门禁脚本', value: '96 个', note: 'check 脚本 96 个（check_ai_live 不进 runner，实际跑 95 个）+ API 冒烟；一键跑 96 项' },
+  { label: '端到端用例', value: '31 条 spec', note: '106 条用例，隔离端口 + 临时库 + 本地 mock 模型与 adb 桩' },
 ]
 
 /** 版本更新记录：升级版本号时与 README 同步维护。 */

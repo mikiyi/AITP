@@ -1010,7 +1010,9 @@ def _check_lab_inner(api: Api, project_id: int, feature_id: int) -> None:
 
     # 任务与会话落库
     task = api.data("GET", f"/api/v1/lab/tasks/{task_ids[0]}")
-    check("任务状态为 success", task.get("status") == "success", str(task.get("status")))
+    # mock 评审输出含 P0（测试设计建议表），按 P1-7 口径任务终态是待审核而非 success
+    check("任务终态为 awaiting_review（输出含 P0 需人工复核）",
+          task.get("status") == "awaiting_review", str(task.get("status")))
     check("任务记录能力编号", task.get("capability") == "requirement_confirm", str(task.get("capability")))
     tasks = api.data("GET", "/api/v1/lab/tasks?pageSize=100")
     check("任务列表可查", tasks["total"] >= len(task_ids), str(tasks["total"]))
@@ -1053,8 +1055,9 @@ def _check_lab_inner(api: Api, project_id: int, feature_id: int) -> None:
     check("发起后立刻轮询就有帧或终态",
           bool(first.get("frames")) or bool(first.get("finished")), str(first)[:200])
     running_detail = _wait_task_finished(api, task2)
-    check("停止轮询后任务仍自行跑到 success",
-          str(running_detail.get("status")) == "success", str(running_detail)[:200])
+    check("停止轮询后任务仍自行跑完落终态（含 P0 时为 awaiting_review）",
+          str(running_detail.get("status")) in ("success", "awaiting_review"),
+          str(running_detail)[:200])
 
     # 显式取消：验证进程内注册表真的叫停了模型输出（而不是只改库、模型继续计费）。
     started_cancel = api.data("POST", "/api/v1/lab/requirement_confirm/stream", {
