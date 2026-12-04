@@ -102,6 +102,15 @@
                 :value="option.value"
               />
             </el-select>
+            <el-autocomplete
+              v-else-if="field.type === 'project'"
+              v-model="values[field.name]"
+              class="cap-field-select"
+              :fetch-suggestions="projectSuggestions"
+              :trigger-on-focus="true"
+              clearable
+              :placeholder="field.placeholder ?? '下拉选择或直接输入项目名称'"
+            />
             <el-input
               v-else-if="field.type === 'textarea'"
               v-model="values[field.name]"
@@ -2003,7 +2012,10 @@ function resetValues(): void {
   allFields.forEach((field) => {
     values[field.name] = field.defaultValue ?? ''
     if (field.type === 'multiselect') {
-      multiValues[field.name] = []
+      multiValues[field.name] = (field.defaultValue ?? '')
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean)
     }
   })
   // 目标类型与框架联动：默认框架若不适用于当前目标类型，落到第一个可用项
@@ -2021,6 +2033,16 @@ function resetValues(): void {
     labStore.currentModuleId = moduleId.value
   }
   syncModulePath()
+}
+
+/** 项目名称：下拉列出已有项目，同时允许直接输入新名称。 */
+function projectSuggestions(query: string, cb: (items: Array<{ value: string }>) => void): void {
+  const keyword = query.trim().toLowerCase()
+  cb(
+    appStore.projects
+      .filter((item) => !keyword || item.name.toLowerCase().includes(keyword))
+      .map((item) => ({ value: item.name })),
+  )
 }
 
 /** 框架候选项随目标类型联动，当前选中的框架不再可选时自动换成第一个可用项。 */

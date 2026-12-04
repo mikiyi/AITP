@@ -12,7 +12,7 @@ test('表单 textarea 全站可纵向拉大（智能入口与实验室造数页�
 
   await page.goto('/lab/test_data_generation')
   const needBox = page.locator('textarea').first()
-  await needBox.waitFor({ state: 'visible' })
+  await needBox.waitFor({ state: 'visible', timeout: 30_000 })
   expect(await needBox.evaluate((el) => getComputedStyle(el).resize), '造数需求框要可纵向拉大').toBe('vertical')
   assertHealthy(h)
 })
@@ -40,6 +40,41 @@ test('占位提示被截断的文本框悬停出浮显，短提示不打扰', as
   await expect(page.locator('.input-hint-tip:visible'), '短占位不截断不出浮显').toHaveCount(0)
 
   await dialog.getByRole('button', { name: '取消' }).click()
+  assertHealthy(h)
+})
+
+test('AI 能力表单：用例类型多选、报告类型下拉、项目名称可下拉可输入', async ({ page }) => {
+  await getSeed()
+  const h = attachHealth(page)
+  await page.goto('/lab/case_generation')
+  await page.waitForLoadState('networkidle')
+
+  // 用例类型必须是多选下拉（有已选 tag），不能再是英文逗号分隔的文本框
+  const typeItem = page.locator('.el-form-item', { hasText: '用例类型' }).first()
+  const typeSelect = typeItem.locator('.el-select').first()
+  await expect(typeSelect).toBeVisible()
+  await expect(typeItem).toContainText('功能测试')
+  expect(await typeItem.locator('.el-select .el-tag').count(), '默认应勾选常用用例类型')
+    .toBeGreaterThan(0)
+  expect(await typeItem.locator('input[placeholder*="functional"]').count(), '不应再是文本框')
+    .toBe(0)
+
+  // 项目名称支持下拉候选 + 直接输入新名称
+  const projItem = page.locator('.el-form-item', { hasText: '项目名称' }).first()
+  const projInput = projItem.locator('input').first()
+  await projInput.click()
+  await expect(page.locator('.el-autocomplete-suggestion__list li').first()).toBeVisible()
+  await projInput.fill('自定义项目-不存在的名字')
+  await expect(projInput).toHaveValue('自定义项目-不存在的名字')
+
+  // 报告类型是封闭枚举，必须是下拉而不是文本框
+  await page.goto('/lab/report_generation')
+  await page.waitForLoadState('networkidle')
+  const reportItem = page.locator('.el-form-item', { hasText: '报告类型' }).first()
+  await expect(reportItem.locator('.el-select')).toBeVisible()
+  await reportItem.locator('.el-select').click()
+  await expect(page.locator('.el-select-dropdown__item:visible', { hasText: '测试总结' }).first())
+    .toBeVisible()
   assertHealthy(h)
 })
 

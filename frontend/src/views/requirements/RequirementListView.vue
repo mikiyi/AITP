@@ -64,6 +64,7 @@
         </template>
         <template #actions="{ row }">
           <el-button link type="primary" @click.stop="openEdit(row)">编辑</el-button>
+          <el-button link type="warning" @click.stop="openPipeline(row)">流水线增补</el-button>
           <el-button link type="success" @click.stop="openKnowledge(row)">加入知识库</el-button>
           <el-button link type="danger" @click.stop="remove(row)">删除</el-button>
         </template>
@@ -207,6 +208,45 @@
     </el-dialog>
   </div>
 
+  <el-dialog v-model="pipelineVisible" title="来自流水线的澄清与验收标准" width="760px">
+    <p class="muted">
+      这些增补项由「需求→用例流水线」的人工审阅写入需求正文，正文里带「运行 #id」小节可追溯。
+    </p>
+    <el-table v-loading="pipelineLoading" :data="pipelineSyncedRows" size="small" border>
+      <el-table-column label="运行" width="120">
+        <template #default="{ row }">
+          #{{ row.id }}
+          <el-tag v-if="(row.revisionRound ?? 1) > 1" size="small" type="info" effect="plain">
+            第 {{ row.revisionRound }} 轮
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="同步时间" width="170">
+        <template #default="{ row }">{{ dateTimeText(row.clarificationSync?.syncedAt) }}</template>
+      </el-table-column>
+      <el-table-column label="增补内容" min-width="200">
+        <template #default="{ row }">
+          澄清 {{ row.clarificationSync?.questions ?? 0 }} 条 · 验收标准 {{ row.clarificationSync?.criteria ?? 0 }} 条
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="110">
+        <template #default="{ row }">
+          <el-button link type="primary" @click="goPipeline(row)">查看运行</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+    <el-alert
+      v-if="!pipelineLoading && !pipelineSyncedRows.length"
+      type="info"
+      :closable="false"
+      show-icon
+      title="这个需求还没有流水线回写的澄清或验收标准"
+    />
+    <template #footer>
+      <el-button @click="pipelineVisible = false">关闭</el-button>
+    </template>
+  </el-dialog>
+
     <AddToKnowledgeDialog
       v-model="knowledgeVisible"
       :title="knowledgePayload.title"
@@ -218,7 +258,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onActivated, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Upload } from '@element-plus/icons-vue'
 import BaseProTable, { type ColumnDef, type SearchField, type TableExpose } from '@/components/BaseProTable.vue'
@@ -227,14 +268,71 @@ import AddToKnowledgeDialog from '@/components/AddToKnowledgeDialog.vue'
 import AiAttachmentInput from '@/components/AiAttachmentInput.vue'
 import AttachmentManager from '@/components/AttachmentManager.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
-import { projectVersionApi, requirementApi } from '@/api'
+import { labApi, projectVersionApi, requirementApi } from '@/api'
 import { CASE_PRIORITY_OPTIONS } from '@/constants/enums'
-import type { DocumentAttachment, Requirement, RequirementImportItem, RequirementImportSplit } from '@/api/types'
+import type {
+  DocumentAttachment,
+  PipelineRun,
+  Requirement,
+  RequirementImportItem,
+  RequirementImportSplit,
+} from '@/api/types'
 import { useProjectScope } from '@/composables/useProjectScope'
 import { useProjectExtraQuery, useProjectVersionOptions } from '@/composables/useProjectOptions'
+import { dateTimeText } from '@/utils/format'
 import { useAppStore } from '@/stores/app'
 
 const appStore = useAppStore()
+const router = useRouter()
+
+// ---------------- 流水线回写的澄清/验收标准 ----------------
+
+const pipelineVisible = ref(false)
+const pipelineLoading = ref(false)
+const pipelineRows = ref<PipelineRun[]>([])
+const pipelineTarget = ref<Requirement | null>(null)
+
+const pipelineSyncedRows = computed(() =>
+  pipelineRows.value.filter((run) => Boolean(run.clarificationSync?.syncedAt)),
+)
+
+async function openPipeline(requirement: Requirement): Promise<void> {
+  pipelineTarget.value = requirement
+  pipelineVisible.value = true
+  pipelineLoading.value = true
+  pipelineRows.value = []
+  try {
+    const projectId = appStore.currentProjectId
+    if (!projectId) return
+    const result = await labApi.pipelineRuns(projectId, {
+      requirementId: requirement.id,
+      pageSize: 50,
+    })
+    // 列表接口不带澄清回写标记，只有详情才有；单个需求下的运行通常个位数，取最近 10 条详情再筛
+    const details = await Promise.all(
+      (result.list ?? []).slice(0, 10).map((run) =>
+        labApi.pipelineRun(run.id, projectId).catch(() => null)),
+    )
+    pipelineRows.value = details.filter(
+      (run): run is PipelineRun => Boolean(run?.clarificationSync?.syncedAt),
+    )
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载流水线运行失败')
+  } finally {
+    pipelineLoading.value = false
+  }
+}
+
+async function goPipeline(run: PipelineRun): Promise<void> {
+  pipelineVisible.value = false
+  await router.push({
+    path: '/lab/pipeline',
+    query: {
+      ...(pipelineTarget.value ? { requirementId: String(pipelineTarget.value.id) } : {}),
+      runId: String(run.id),
+    },
+  })
+}
 
 /** 列表只展示本页当前项目的需求。 */
 const extraQuery = useProjectExtraQuery()
@@ -321,7 +419,7 @@ const form = reactive({
 const formVersionOptions = ref<Array<{ label: string; value: number }>>([])
 const formVersionProjectId = ref<number | null>(null)
 
-watch(() => form.projectId, async (pid) => {
+async function loadFormVersionOptions(pid: number | null): Promise<void> {
   if (!pid) {
     formVersionOptions.value = []
     formVersionProjectId.value = null
@@ -339,7 +437,19 @@ watch(() => form.projectId, async (pid) => {
   } catch {
     formVersionOptions.value = []
   }
-}, { immediate: true })
+}
+
+watch(() => form.projectId, (pid) => void loadFormVersionOptions(pid), { immediate: true })
+
+// keep-alive 缓存下返回本页不会重新挂载：版本管理页新增的版本要靠激活时重拉
+let formVersionActivated = false
+onActivated(() => {
+  if (!formVersionActivated) {
+    formVersionActivated = true
+    return
+  }
+  void loadFormVersionOptions(form.projectId ?? null)
+})
 
 /** 表单里换了项目，版本必须跟着换，否则会挂到别的项目的版本上。 */
 function onProjectChange(): void {
