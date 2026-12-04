@@ -651,7 +651,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DataAnalysis, DocumentChecked, Aim, MagicStick, Plus, Upload, UploadFilled } from '@element-plus/icons-vue'
@@ -1162,7 +1162,7 @@ const formModuleLoading = ref(false)
 /** 请求回来时项目可能已经换过一次，只认最后一次请求的项目。 */
 const formScopeProjectId = ref<number | null>(null)
 
-watch(() => form.projectId, async (pid) => {
+async function loadFormOptions(pid: number | null): Promise<void> {
   formScopeProjectId.value = pid ?? null
   if (!pid) {
     formVersionOptions.value = []
@@ -1209,7 +1209,19 @@ watch(() => form.projectId, async (pid) => {
   } finally {
     formModuleLoading.value = false
   }
-}, { immediate: true })
+}
+
+watch(() => form.projectId, (pid) => void loadFormOptions(pid), { immediate: true })
+
+// keep-alive 缓存下返回本页不会重新挂载：别处新增的版本/功能点/需求要靠激活时重拉
+let formOptionsActivated = false
+onActivated(() => {
+  if (!formOptionsActivated) {
+    formOptionsActivated = true
+    return
+  }
+  void loadFormOptions(form.projectId ?? null)
+})
 
 /** 表单里换了项目，版本、功能点、需求都会指向别的项目，必须一起清掉。 */
 function onProjectChange(): void {

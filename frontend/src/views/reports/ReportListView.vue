@@ -133,7 +133,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onActivated, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { MagicStick, Plus } from '@element-plus/icons-vue'
@@ -249,7 +249,7 @@ const form = reactive({
 const formVersionOptions = ref<Array<{ label: string; value: number }>>([])
 const formVersionProjectId = ref<number | null>(null)
 
-watch(() => form.projectId, async (pid) => {
+async function loadFormVersionOptions(pid: number | null): Promise<void> {
   if (!pid) {
     formVersionOptions.value = []
     formVersionProjectId.value = null
@@ -265,7 +265,19 @@ watch(() => form.projectId, async (pid) => {
       }))
     }
   } catch { formVersionOptions.value = [] }
-}, { immediate: true })
+}
+
+watch(() => form.projectId, (pid) => void loadFormVersionOptions(pid), { immediate: true })
+
+// keep-alive 缓存下返回本页不会重新挂载：版本管理页新增的版本要靠激活时重拉
+let formVersionActivated = false
+onActivated(() => {
+  if (!formVersionActivated) {
+    formVersionActivated = true
+    return
+  }
+  void loadFormVersionOptions(form.projectId ?? null)
+})
 
 /** 表单里换了项目，版本必须跟着换，否则会挂到别的项目的版本上。 */
 function onProjectChange(): void {

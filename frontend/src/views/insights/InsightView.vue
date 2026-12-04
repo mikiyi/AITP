@@ -217,7 +217,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
@@ -397,6 +397,16 @@ async function removeDependency(row: CaseDependency): Promise<void> {
 }
 
 onMounted(reload)
+
+// keep-alive 缓存下返回本页不会重新挂载：只重拉用例/需求下拉，保留已算出的影响面结果
+let insightActivated = false
+onActivated(() => {
+  if (!insightActivated) {
+    insightActivated = true
+    return
+  }
+  void loadOptions()
+})
 watch(() => appStore.currentProjectId, () => {
   // 先同步清空，旧请求返回前也不能把 A 项目的选择/结果展示在 B 项目下。
   impactCaseIds.value = []

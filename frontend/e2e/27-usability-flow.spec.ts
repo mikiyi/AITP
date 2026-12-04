@@ -28,6 +28,19 @@ async function openPage(page: Page, route: string): Promise<ReturnType<typeof at
   return health
 }
 
+/** 侧边菜单默认按业务域折叠，子项要点开分组才可见（SPA 跳转必须走菜单点击）。 */
+async function expandMenuGroups(page: Page): Promise<void> {
+  const groups = page.locator('.aitp-menu > li.el-sub-menu')
+  const count = await groups.count()
+  for (let index = 0; index < count; index++) {
+    const group = groups.nth(index)
+    const panel = group.locator('> ul.el-menu')
+    if (await panel.isVisible().catch(() => false)) continue
+    await group.locator('> .el-sub-menu__title').click()
+    await panel.waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {})
+  }
+}
+
 test('轮次用例详情支持手工执行保存且首次加载不重复请求', async ({ page }) => {
   const projectName = `E2E 单用例执行 ${stamp()}`
   const projectId = await newProject(projectName)
@@ -337,5 +350,42 @@ test('失效深链：已删除的跑批、会话与执行记录落到友好空�
   await page.goto('/lab/records/999999', { waitUntil: 'commit' })
   await expect(page.locator('.page')).toBeVisible({ timeout: 60_000 })
   await expect(page.getByText('执行记录不存在，可能已被删除')).toBeVisible()
+  assertHealthy(health)
+})
+
+test('别处新增的需求在返回 AI 流水线时自动进入需求下拉，且不清空已选', async ({ page }) => {
+  const projectName = `E2E 流水线需求刷新 ${stamp()}`
+  const projectId = await newProject(projectName)
+  await api('POST', '/requirements', { projectId, title: '登录页支持手机验证码', priority: 'P1' })
+
+  const health = await openPage(page, '/lab/pipeline')
+  await switchProject(page, projectName)
+  const reqSelect = page.locator('.req-left .el-select').first()
+  await reqSelect.click()
+  await expect(page.locator('.el-select-dropdown:visible .el-select-dropdown__item')).toHaveCount(1)
+  await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').first().click()
+  await expect(reqSelect).toContainText('登录页支持手机验证码')
+
+  // 走侧边菜单跳转（SPA，不重载文档），keep-alive 缓存才会真正生效
+  await expandMenuGroups(page)
+  await page.locator('.aitp-menu .el-menu-item').filter({ hasText: /^\s*需求\s*$/ }).first().click()
+  await expect(page).toHaveURL(/\/requirements$/)
+  await button(page, '新建需求').click()
+  const dialog = visibleDialog(page)
+  await dialog.getByPlaceholder('例如 手机号+验证码登录').fill('导出中心支持按租户隔离')
+  await button(dialog, '保存').click()
+  await expect(dialog).toHaveCount(0)
+
+  await expandMenuGroups(page)
+  await page.locator('.aitp-menu .el-menu-item', { hasText: 'AI 流水线' }).first().click()
+  await expect(page).toHaveURL(/\/lab\/pipeline$/)
+  await expect(reqSelect, '返回时的增量刷新不能把用户已选的需求清掉').toContainText('登录页支持手机验证码')
+  await reqSelect.click()
+  const dropdown = page.locator('.el-select-dropdown:visible').last()
+  await expect(dropdown.locator('.el-select-dropdown__item', { hasText: '导出中心支持按租户隔离' })).toHaveCount(1)
+  await expect(dropdown.locator('.req-select__header')).toContainText('当前项目共 2 条需求')
+  await button(dropdown, '刷新').click()
+  await expect(dropdown.locator('.el-select-dropdown__item')).toHaveCount(2)
+  await page.keyboard.press('Escape')
   assertHealthy(health)
 })
