@@ -851,6 +851,18 @@
           {{ adoptSuspectsRestored ? '取消勾选疑似重复' : `一键恢复 ${adoptSuspectRows.length} 条` }}
         </el-button>
       </div>
+      <div v-if="adoptTypeGroups.length" class="adopt-type-filter">
+        <span class="adopt-type-filter__label">按类型勾选</span>
+        <el-checkbox
+          v-for="group in adoptTypeGroups"
+          :key="group.type"
+          :model-value="isTypeAllSelected(group.type)"
+          :indeterminate="isTypePartial(group.type)"
+          @change="toggleType(group.type)"
+        >
+          {{ caseTypeText(group.type) }}（{{ group.count }}）
+        </el-checkbox>
+      </div>
       <el-table
         ref="adoptTable"
         :data="adoptRows"
@@ -893,6 +905,14 @@
         </el-table-column>
         <el-table-column label="步骤数" width="80" align="right">
           <template #default="scope">{{ scope.row.steps?.length ?? 0 }}</template>
+        </el-table-column>
+        <el-table-column label="判定" width="150">
+          <template #default="scope">
+            <ReviewItemBar
+              v-model:decision="scope.row.decision"
+              :options="adoptReviewOptions"
+            />
+          </template>
         </el-table-column>
       </el-table>
       <el-alert
@@ -1039,6 +1059,7 @@ import {
 import MarkdownView from '@/components/MarkdownView.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import PromptOptimizer from '@/components/PromptOptimizer.vue'
+import ReviewItemBar from '@/components/ReviewItemBar.vue'
 import TestDataFilesPanel from './TestDataFilesPanel.vue'
 import TestDataSamplesPanel from './TestDataSamplesPanel.vue'
 import TestDataPoolPanel from './TestDataPoolPanel.vue'
@@ -2469,6 +2490,8 @@ async function copyInterruptedOutput(): Promise<void> {
 interface AdoptRow extends AdoptCaseItem {
   dupHit?: LabDedupHit
   origin?: 'ai' | 'ai_edited' | 'manual'
+  /** 条目判定：认可（默认）采纳，有异议过滤不采纳。 */
+  decision?: 'ok' | 'disputed'
 }
 
 /** done 帧里的 dedup 是未知类型：不是对象就当作本次没做判定。 */
@@ -2482,6 +2505,11 @@ function readDedupConclusion(raw: unknown): LabDedupConclusion | null {
 const adoptVisible = ref(false)
 const adopting = ref(false)
 const adoptRows = ref<AdoptRow[]>([])
+/** 采纳判定只分「认可 / 有异议」两态：有异议的用例采纳时过滤掉，不落正式资产。 */
+const adoptReviewOptions = [
+  { value: 'ok', label: '认可' },
+  { value: 'disputed', label: '有异议' },
+]
 /** 当前勾选集：默认不含疑似重复，用户可自行恢复。 */
 const adoptSelection = ref<AdoptRow[]>([])
 const adoptTable = ref<{
@@ -2604,6 +2632,7 @@ function addManualRow(): void {
     priority: 'P2',
     steps: [],
     origin: 'manual',
+    decision: 'ok',
   }
   adoptRows.value = [...adoptRows.value, row]
   void nextTick().then(() => {
@@ -2672,7 +2701,8 @@ function withDupMarks(rows: AdoptCaseItem[]): AdoptRow[] {
   }
   return rows.map((row) => {
     const hit = byTitle.get(String(row.title ?? '').trim())
-    return hit ? { ...row, dupHit: hit } : { ...row }
+    const base = { ...row, decision: (row as AdoptRow).decision ?? ('ok' as const) }
+    return hit ? { ...base, dupHit: hit } : base
   })
 }
 
@@ -2684,6 +2714,40 @@ const adoptSuspectsRestored = computed(
     adoptSuspectRows.value.length > 0 &&
     adoptSuspectRows.value.every((row) => adoptSelection.value.includes(row)),
 )
+
+/** 按用例类型分组统计，供采纳弹窗「按类型勾选」分维度快捷勾选。 */
+const adoptTypeGroups = computed(() => {
+  const counts = new Map<string, number>()
+  for (const row of adoptRows.value) {
+    const type = String(row.caseType ?? 'functional')
+    counts.set(type, (counts.get(type) ?? 0) + 1)
+  }
+  return [...counts.entries()].map(([type, count]) => ({ type, count }))
+})
+
+function isTypeAllSelected(type: string): boolean {
+  const rows = adoptRows.value.filter((row) => String(row.caseType ?? 'functional') === type)
+  return rows.length > 0 && rows.every((row) => adoptSelection.value.includes(row))
+}
+
+function isTypePartial(type: string): boolean {
+  const rows = adoptRows.value.filter((row) => String(row.caseType ?? 'functional') === type)
+  const selected = rows.filter((row) => adoptSelection.value.includes(row)).length
+  return selected > 0 && selected < rows.length
+}
+
+/** 点类型勾选框：该类型全选或全不选。 */
+function toggleType(type: string): void {
+  const table = adoptTable.value
+  if (!table) {
+    return
+  }
+  const rows = adoptRows.value.filter((row) => String(row.caseType ?? 'functional') === type)
+  const allSelected = rows.every((row) => adoptSelection.value.includes(row))
+  for (const row of rows) {
+    table.toggleRowSelection(row, !allSelected)
+  }
+}
 
 /** 判定口径与比对基数：让用户知道少勾的这几条是按什么判出来的。 */
 const adoptDedupText = computed(() => {
@@ -2793,6 +2857,12 @@ async function confirmAdopt(): Promise<void> {
     ElMessage.warning('请先勾选要采纳的用例')
     return
   }
+  // 判定为「有异议」的用例不落正式资产，只采纳「认可」的
+  const adoptable = adoptSelection.value.filter((row) => row.decision !== 'disputed')
+  if (!adoptable.length) {
+    ElMessage.warning('没有可采纳的用例（已勾选的都被标记为有异议）')
+    return
+  }
   adopting.value = true
   try {
     const result = await caseApi.adopt({
@@ -2800,7 +2870,7 @@ async function confirmAdopt(): Promise<void> {
       moduleId: adoptForm.moduleId,
       requirementId: adoptForm.requirementId,
       versionId: adoptForm.versionId,
-      cases: adoptSelection.value,
+      cases: adoptable,
       // recordId + case 是后端幂等键：双击/重试直接回传首次结果
       recordId: loadedRecordId.value ?? undefined,
     })
@@ -3650,6 +3720,24 @@ watch(
 /* 采纳修订率：AI 原样 / 改过 / 手工 一条常驻统计 */
 .adopt-revision {
   margin-top: 8px;
+  font-size: 12px;
+  color: var(--aitp-text-weak);
+}
+
+/* 采纳弹窗按类型勾选的分组条 */
+.adopt-type-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--aitp-border);
+  border-radius: 8px;
+  background: var(--aitp-subtle);
+}
+
+.adopt-type-filter__label {
   font-size: 12px;
   color: var(--aitp-text-weak);
 }

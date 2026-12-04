@@ -78,11 +78,7 @@
               <div class="rw-item__bar">
                 <span class="rw-item__id">{{ item.id }}</span>
                 <div class="rw-item__actions">
-                  <el-radio-group v-model="item.decision" size="small" :disabled="!editable">
-                    <el-radio-button value="ok">认可</el-radio-button>
-                    <el-radio-button value="disputed">有异议</el-radio-button>
-                    <el-radio-button value="waived">豁免</el-radio-button>
-                  </el-radio-group>
+                  <ReviewItemBar v-model:decision="item.decision" :disabled="!editable" />
                   <el-button
                     v-if="item.decision !== 'pending'"
                     text
@@ -341,6 +337,7 @@ import { labApi } from '@/api'
 import { useBadgeStore } from '@/stores/badges'
 import { CASE_PRIORITY_OPTIONS, CASE_TYPE_OPTIONS } from '@/constants/enums'
 import { useAppStore } from '@/stores/app'
+import ReviewItemBar from '@/components/ReviewItemBar.vue'
 import type {
   PipelineCaseDraft,
   PipelineCriterion,
