@@ -246,6 +246,20 @@ def run_review_checks(api: Api, db_path: pathlib.Path, project_id: int,
     check("澄清-重复同步不堆叠", content_again.count(marker) == 1,
           f"count={content_again.count(marker)}")
 
+    listed = api.data(
+        "GET", f"/api/v1/lab/pipeline/runs?projectId={project_id}"
+               f"&requirementId={requirement_id}&pageSize=100")
+    listed_rows = listed.get("list") or []
+    listed_run: JsonDict = next(
+        (item for item in listed_rows
+         if int(item.get("id") or 0) == int(run_id)), {}
+    )
+    listed_sync: JsonDict = listed_run.get("clarificationSync") or {}
+    check("运行列表批量带澄清回写标记（需求页不再逐条查详情）",
+          bool(listed_sync.get("syncedAt"))
+          and int(listed_sync.get("questions") or 0) == 1,
+          str(listed_sync))
+
     # 草稿：改标题判 ai_edited，手工新增判 manual
     drafts = case_drafts_of(detail_of(api, project_id, run_id))
     check("草稿-mock 用例数符合预期", len(drafts) == 8, str(len(drafts)))

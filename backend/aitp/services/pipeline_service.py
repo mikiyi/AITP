@@ -601,6 +601,13 @@ def list_runs(
         project_id, status=status, requirement_id=requirement_id,
         page_num=page_num, page_size=page_size
     )
+    # 列表也带回写标记：需求页「流水线增补」不必再对每条运行发详情请求
+    sync_map = PipelineArtifactRepository(conn).clarification_sync_map(
+        [int(item["id"]) for item in items if item.get("id") is not None]
+    )
+    for item in items:
+        sync = sync_map.get(int(item["id"])) if item.get("id") is not None else None
+        item["clarificationSync"] = sync or {}
     return {"list": items, "total": total, "pageNum": page_num,
             "pageSize": max(1, min(int(page_size or 20), 100))}
 

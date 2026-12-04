@@ -304,18 +304,22 @@ async function openPipeline(requirement: Requirement): Promise<void> {
   try {
     const projectId = appStore.currentProjectId
     if (!projectId) return
-    const result = await labApi.pipelineRuns(projectId, {
-      requirementId: requirement.id,
-      pageSize: 50,
-    })
-    // 列表接口不带澄清回写标记，只有详情才有；单个需求下的运行通常个位数，取最近 10 条详情再筛
-    const details = await Promise.all(
-      (result.list ?? []).slice(0, 10).map((run) =>
-        labApi.pipelineRun(run.id, projectId).catch(() => null)),
-    )
-    pipelineRows.value = details.filter(
-      (run): run is PipelineRun => Boolean(run?.clarificationSync?.syncedAt),
-    )
+    // 列表已批量带 clarificationSync；按 total 翻完该需求的全部运行，不能只看最近 10 条
+    const all: PipelineRun[] = []
+    const pageSize = 100
+    let pageNum = 1
+    let total = 0
+    do {
+      const result = await labApi.pipelineRuns(projectId, {
+        requirementId: requirement.id,
+        pageNum,
+        pageSize,
+      })
+      all.push(...(result.list ?? []))
+      total = Number(result.total ?? all.length)
+      pageNum += 1
+    } while (all.length < total && pageNum <= 50)
+    pipelineRows.value = all.filter((run) => Boolean(run.clarificationSync?.syncedAt))
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载流水线运行失败')
   } finally {
@@ -330,6 +334,7 @@ async function goPipeline(run: PipelineRun): Promise<void> {
     query: {
       ...(pipelineTarget.value ? { requirementId: String(pipelineTarget.value.id) } : {}),
       runId: String(run.id),
+      mode: 'requirement',
     },
   })
 }

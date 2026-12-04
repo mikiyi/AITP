@@ -1080,6 +1080,20 @@ function initialMode(): 'free' | 'requirement' {
 }
 
 const mode = ref<'free' | 'requirement'>(initialMode())
+
+/** URL 是深链的唯一事实来源：需求页「查看运行」会带 mode=requirement。 */
+function syncModeFromQuery(): void {
+  const requested = String(route.query.mode ?? '')
+  if (requested === 'free' || requested === 'requirement') {
+    mode.value = requested
+    return
+  }
+  // 兼容旧链接：带 requirementId/runId 的链接也应落在需求模式
+  if (route.query.requirementId || route.query.runId) {
+    mode.value = 'requirement'
+  }
+}
+
 const modeTab = computed({
   get: () => mode.value,
   set: (value: string | number) => {
@@ -2464,6 +2478,7 @@ onActivated(() => {
     activatedOnce = true
     return
   }
+  syncModeFromQuery()
   if (mode.value !== 'requirement') {
     reqDataProjectId.value = null
     void labStore.loadModuleOptions(appStore.currentProjectId ?? undefined)

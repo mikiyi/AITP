@@ -333,6 +333,24 @@ class PipelineArtifactRepository(BaseRepository):
         ).fetchall()
         return [self._decode(dict(row)) for row in rows]
 
+    def clarification_sync_map(self, run_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """批量取多次运行的「澄清已回写」元数据，避免列表逐条查详情。"""
+        ids = sorted({int(run_id) for run_id in run_ids if run_id})
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        rows = self.conn.execute(
+            "SELECT run_id, payload_json FROM biz_ai_pipeline_artifact"
+            f" WHERE artifact_type = ? AND run_id IN ({placeholders})",
+            (ARTIFACT_CLARIFICATION_SYNC, *ids),
+        ).fetchall()
+        result: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            payload = loads(row["payload_json"], {})
+            if isinstance(payload, dict):
+                result[int(row["run_id"])] = payload
+        return result
+
     def set_status(self, run_id: int, status: str) -> None:
         """产物状态跟随评审/采纳：ready → approved / rejected / adopted。"""
         self.conn.execute(

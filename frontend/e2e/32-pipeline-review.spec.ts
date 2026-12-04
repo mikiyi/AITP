@@ -45,7 +45,9 @@ async function switchProject(page: Page, name: string, projectId?: number): Prom
       ).catch(() => undefined)
     : null
   await page.locator('.project-switcher__select').click()
-  await page.locator('.el-select-dropdown__item', { hasText: name }).click()
+  await page.locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: name })
+    .last()
+    .click()
   if (reloaded) await reloaded
 }
 
@@ -109,6 +111,10 @@ test.describe.configure({ timeout: 240_000 })
 test('逐条判定→澄清/验收标准回写→改草稿→通过并采纳→带修订重跑→需求页回看', async ({ page }) => {
   const { health, projectId, projectName, requirementId, requirementTitle, dialog } =
     await prepareWorkbench(page)
+  const runsBefore = data(await api(
+    'GET', `/lab/pipeline/runs?projectId=${projectId}&requirementId=${requirementId}`))
+  const runId = Number(runsBefore.list?.[0]?.id ?? 0)
+  expect(runId, '应能查到本次运行').toBeGreaterThan(0)
   await expect(dialog).toContainText('全屏审阅')
 
   // 0) 可读性：表格整行成条、行内 Markdown 已渲染，不再直接显示 ** 符号
@@ -215,6 +221,60 @@ test('逐条判定→澄清/验收标准回写→改草稿→通过并采纳→�
   await expect(pipelineDialog).toContainText('澄清 1 条 · 验收标准 3 条')
   await pipelineDialog.getByRole('button', { name: '查看运行' }).click()
   await expect(page).toHaveURL(/\/lab\/pipeline/)
+  // 深链必须落在「需求→用例」模式并选中该运行，而不是停在缓存的自由编排页
+  await expect(page.locator('.req-run.is-active')).toHaveCount(1)
+  await expect(page.locator('.req-detail__head')).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`requirementId=${requirementId}`))
+  assertHealthy(health)
+})
+
+test('keep-alive 缓存的自由编排页能被需求页深链切回需求模式并选中运行', async ({ page }) => {
+  const projectName = `E2E 深链专项 ${stamp()}`
+  const projectId = await newProject(projectName)
+  const requirementTitle = `深链需求 ${stamp()}`
+  const requirementId = await newRequirement(projectId, requirementTitle)
+  const health = await openPage(page, '/lab/pipeline')
+  await switchProject(page, projectName, projectId)
+  await startRunFromUi(page, requirementTitle)
+  const runs = data(await api(
+    'GET', `/lab/pipeline/runs?projectId=${projectId}&requirementId=${requirementId}`))
+  const runId = Number(runs.list?.[0]?.id ?? 0)
+  expect(runId).toBeGreaterThan(0)
+
+  // 切到自由编排后离开，让流水线页以 free 模式留在 keep-alive 缓存里
+  await page.getByRole('tab', { name: '自由编排' }).click()
+  const groups = page.locator('.aitp-menu > li.el-sub-menu')
+  for (let index = 0; index < await groups.count(); index += 1) {
+    const group = groups.nth(index)
+    const panel = group.locator('> ul.el-menu')
+    if (await panel.isVisible().catch(() => false)) continue
+    await group.locator('> .el-sub-menu__title').click()
+    await panel.waitFor({ state: 'visible', timeout: 3_000 }).catch(() => undefined)
+  }
+  await page.locator('.aitp-menu .el-menu-item', { hasText: /^\s*需求\s*$/ }).first().click()
+  await expect(page).toHaveURL(/\/requirements$/)
+  await switchProject(page, projectName, projectId)
+
+  // 先通过接口回写一条澄清，让需求页「流水线增补」里有可点的运行
+  const detail = data(await api('GET', `/lab/pipeline/runs/${runId}?projectId=${projectId}`))
+  const questions = (detail.openQuestions ?? []).map((item: any, index: number) =>
+    index === 0 ? { ...item, status: 'clarified', answer: '5 分钟' } : item)
+  const criteria = (detail.acceptanceCriteria ?? []).map((item: any, index: number) =>
+    index === 0 ? { ...item, checked: true } : item)
+  data(await api('PUT', `/lab/pipeline/runs/${runId}/clarifications`, { questions, criteria }))
+  data(await api('POST', `/lab/pipeline/runs/${runId}/clarifications/sync`))
+
+  // 真实 SPA 路径：需求行「流水线增补」→「查看运行」
+  const row = page.locator('.el-table__row', { hasText: requirementTitle })
+  await row.getByRole('button', { name: '流水线增补' }).click()
+  const pipelineDialog = page.locator('.el-dialog:visible')
+    .filter({ hasText: '来自流水线的澄清与验收标准' })
+  await expect(pipelineDialog).toContainText('澄清 1 条')
+  await pipelineDialog.getByRole('button', { name: '查看运行' }).click()
+  await expect(page).toHaveURL(/\/lab\/pipeline/)
+  await expect(page.locator('.req-run.is-active')).toHaveCount(1, { timeout: 30_000 })
+  await expect(page.locator('.req-detail__head')).toBeVisible()
+  await expect(page.getByRole('tab', { name: '需求→用例' })).toHaveAttribute('aria-selected', 'true')
   assertHealthy(health)
 })
 
