@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..ai.capability_codes import label_of
 from ..common.pagination import MAX_PAGE_SIZE, Page, RowDict, build_page
 from .base import BaseRepository, loads
+
+
+def _excerpt(text: str, limit: int = 200) -> str:
+    """列表态只给前 N 字摘要：原文太大不回传，详情/回看走 full=True。"""
+    clean = re.sub(r"\s+", " ", text or "").strip()
+    return clean[:limit]
 
 
 def mask_of(raw: Any) -> dict[str, Any]:
@@ -116,7 +123,7 @@ class AIRecordRepository(BaseRepository):
             "capabilityLabel": label_of(capability) if not stored_label or stored_label == capability else stored_label,
             "model": row.get("model"),
             "summary": row.get("summary"),
-            "outputText": str(row.get("output_text") or "") if full else "",
+            "outputText": str(row.get("output_text") or "") if full else _excerpt(str(row.get("output_text") or "")),
             "evidence": row.get("evidence") or loads(row.get("evidence_json"), []) or [],
             "missing": row.get("missing") or loads(row.get("missing_json"), []) or [],
             "risks": row.get("risks") or loads(row.get("risk_json"), []) or [],

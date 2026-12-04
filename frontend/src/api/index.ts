@@ -694,7 +694,11 @@ export const caseApi = {
     /** AI 执行记录号：与 cases 构成后端幂等键，双击/重试不重复建用例 */
     recordId?: number
   }) =>
-    post<{ created: Array<{ id: number; caseNo: string }>; count: number }>(
+    post<{
+      created: Array<{ id: number; caseNo: string; origin?: string }>
+      count: number
+      revision: { total: number; ai: number; aiEdited: number; manual: number; revisionRate: number }
+    }>(
       '/test-cases/adopt',
       body,
     ),

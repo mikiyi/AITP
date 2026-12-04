@@ -267,6 +267,9 @@
           </el-radio-group>
 
           <template v-if="outputTab === 'current'">
+            <el-tag v-if="currentStatus" :type="currentStatus.type" size="small" effect="dark">
+              {{ currentStatus.label }}
+            </el-tag>
             <el-tag v-if="cancelled && !running" type="info" size="small">已取消</el-tag>
             <el-tag v-if="loadedRecordId" type="info" size="small">流水线产出 · 记录 #{{ loadedRecordId }}</el-tag>
             <el-tag v-if="adoptedSummary" type="success" size="small">已采纳：{{ adoptedSummary }}</el-tag>
@@ -293,6 +296,23 @@
             <span class="muted">每次执行的原文都留在这里，可回看、复制、下载</span>
             <el-button link :icon="Refresh" :loading="historyLoading" @click="loadHistory(historyPage)">
               刷新
+            </el-button>
+            <el-button
+              v-if="history.length"
+              link
+              :type="compareMode ? 'primary' : 'default'"
+              :icon="Sort"
+              @click="toggleCompareMode"
+            >
+              {{ compareMode ? `已选 ${compareIds.length}/2 条` : '对比两轮' }}
+            </el-button>
+            <el-button
+              v-if="compareMode && compareIds.length === 2"
+              link
+              type="primary"
+              @click="openCompare"
+            >
+              开始对比
             </el-button>
           </template>
         </div>
@@ -327,6 +347,15 @@
           class="cap-output__issue"
           title="审核状态未知"
           description="本次落库的记录未带复核标记，请按强制人审能力处理：确认产出后再采纳/入库。"
+        />
+        <el-alert
+          v-if="outputTab === 'current' && truncated && finished"
+          type="warning"
+          show-icon
+          :closable="false"
+          class="cap-output__issue"
+          title="内容较长，已省略中段"
+          description="流式缓冲超量/过期，产出中段被截断，当前展示不完整。请在「历史产出」里查看完整记录或重新生成。"
         />
 
         <!-- 产出物操作：都是对本次产出的处理，放在产出区而不是输入表单里 -->
@@ -434,6 +463,15 @@
           >
             添加为{{ automationScriptButtonLabel }}
           </el-button>
+          <el-button
+            v-if="canReject"
+            type="danger"
+            plain
+            :icon="CircleClose"
+            @click="rejectCurrent"
+          >
+            驳回
+          </el-button>
         </div>
 
         <!-- 本次产出 -->
@@ -460,7 +498,18 @@
 
             <!-- 所有能力默认看 markdown，JSON 类能力可在 markdown / JSON 间切换 -->
             <MarkdownView v-if="output && outputViewFormat === 'markdown'" :source="output" />
-            <pre v-else-if="output" class="cap-output__json">{{ prettyJson }}</pre>
+            <template v-else-if="output">
+              <el-alert
+                v-if="jsonParseFailed"
+                type="warning"
+                show-icon
+                :closable="false"
+                class="cap-output__issue"
+                title="结构化解析失败"
+                description="产出不是合法 JSON，已按原文展示；导出仍可按 Markdown 兜底，采纳需先修好格式。"
+              />
+              <pre class="cap-output__json">{{ prettyJson }}</pre>
+            </template>
             <el-empty v-if="!output && !mindNodes.length" :description="emptyDescription" :image-size="80" />
           </template>
 
@@ -551,8 +600,11 @@
                 :key="item.id"
                 type="button"
                 class="cap-history__item"
-                :class="{ 'is-active': historyDetail?.id === item.id }"
-                @click="openHistory(item)"
+                :class="{
+                  'is-active': historyDetail?.id === item.id,
+                  'is-compared': compareIds.includes(Number(item.id)),
+                }"
+                @click="compareMode ? toggleCompare(item) : openHistory(item)"
               >
                 <div class="cap-history__item-top">
                   <span class="cap-history__time">{{ dateTimeText(item.createdAt) }}</span>
@@ -648,6 +700,46 @@
         </div>
       </div>
     </div>
+
+    <el-dialog v-model="compareVisible" title="两轮产出对比" width="760px" top="6vh">
+      <div v-if="compareLoading" class="muted" style="padding: 24px 0; text-align: center">
+        正在拉取两轮产出全文…
+      </div>
+      <template v-else-if="compareDiff">
+        <el-alert
+          type="info"
+          :closable="false"
+          show-icon
+          class="compare-summary"
+          :title="`新增 ${compareDiff.added.length} · 删除 ${compareDiff.removed.length} · 修改 ${compareDiff.modified.length}`"
+        />
+        <template v-if="compareDiff.added.length">
+          <h4 class="compare-group-title">新增</h4>
+          <div v-for="(line, i) in compareDiff.added" :key="`a${i}`" class="compare-row compare-row--added">
+            {{ line }}
+          </div>
+        </template>
+        <template v-if="compareDiff.removed.length">
+          <h4 class="compare-group-title">删除</h4>
+          <div v-for="(line, i) in compareDiff.removed" :key="`r${i}`" class="compare-row compare-row--removed">
+            {{ line }}
+          </div>
+        </template>
+        <template v-if="compareDiff.modified.length">
+          <h4 class="compare-group-title">修改</h4>
+          <div v-for="(item, i) in compareDiff.modified" :key="`m${i}`" class="compare-row compare-row--modified">
+            <span class="compare-before">{{ item.before }}</span>
+            <span class="compare-arrow">→</span>
+            <span class="compare-after">{{ item.after }}</span>
+          </div>
+        </template>
+        <el-empty
+          v-if="!compareDiff.added.length && !compareDiff.removed.length && !compareDiff.modified.length"
+          description="两轮产出完全一致"
+          :image-size="60"
+        />
+      </template>
+    </el-dialog>
 
     <el-drawer v-model="reasoningVisible" title="推理过程" size="40%">
       <pre class="cap-output__json">{{ reasoning }}</pre>
@@ -768,10 +860,10 @@
         @selection-change="onAdoptSelectionChange"
       >
         <el-table-column type="selection" width="42" />
-        <el-table-column label="用例标题" min-width="240" show-overflow-tooltip>
+        <el-table-column label="用例标题" min-width="240">
           <template #default="scope">
-            <span class="adopt-dup-title">
-              <span>{{ scope.row.title }}</span>
+            <div class="adopt-dup-title">
+              <el-input v-model="scope.row.title" size="small" @input="onAdoptTitleEdit(scope.row)" />
               <el-tooltip
                 v-if="scope.row.dupHit"
                 :content="dupHitTip(scope.row.dupHit)"
@@ -779,11 +871,26 @@
               >
                 <el-tag size="small" type="warning" effect="plain">疑似重复</el-tag>
               </el-tooltip>
-            </span>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column prop="caseType" label="类型" width="100" />
-        <el-table-column prop="priority" label="优先级" width="90" />
+        <el-table-column label="来源" width="82">
+          <template #default="scope">
+            <el-tag size="small" :type="adoptOriginMeta(scope.row.origin).type" effect="plain">
+              {{ adoptOriginMeta(scope.row.origin).text }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="类型" width="100">
+          <template #default="scope">{{ caseTypeText(scope.row.caseType) }}</template>
+        </el-table-column>
+        <el-table-column label="优先级" width="90">
+          <template #default="scope">
+            <el-tag size="small" :type="priorityTag(scope.row.priority)" effect="plain">
+              {{ scope.row.priority }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="步骤数" width="80" align="right">
           <template #default="scope">{{ scope.row.steps?.length ?? 0 }}</template>
         </el-table-column>
@@ -796,8 +903,13 @@
         class="adopt-alert"
         :title="`AI 生成的用例需人工复核后再执行；本次已勾选 ${adoptSelection.length} 条，采纳后状态为「未执行」`"
       />
+      <div v-if="adoptRows.length" class="adopt-revision">
+        共 {{ adoptRows.length }} 条：AI 原样 {{ adoptOriginCounts.ai }} · 改过 {{ adoptOriginCounts.aiEdited }} · 手工 {{ adoptOriginCounts.manual }}
+        （修订率 {{ Math.round(adoptRevisionRate * 100) }}%）
+      </div>
       <el-empty v-if="!adoptRows.length" description="产出不是用例 JSON 数组，无法自动采纳" :image-size="80" />
       <template #footer>
+        <el-button :icon="Plus" @click="addManualRow">手工新增一行</el-button>
         <el-button @click="adoptVisible = false">取消</el-button>
         <el-button
           type="primary"
@@ -916,9 +1028,11 @@ import {
   Loading,
   Odometer,
   Picture,
+  Plus,
   Promotion,
   Refresh,
   Select,
+  Sort,
   Upload,
   Warning,
 } from '@element-plus/icons-vue'
@@ -950,7 +1064,7 @@ import { useBadgeStore } from '@/stores/badges'
 import { DEFAULT_KNOWLEDGE_CATEGORY, useKnowledgeCategoryStore } from '@/stores/knowledgeCategory'
 import { useLabStore } from '@/stores/lab'
 import { textareaHint } from '@/utils/inputHints'
-import { dateTimeText } from '@/utils/format'
+import { caseTypeText, dateTimeText } from '@/utils/format'
 import { CAPABILITY_FORMS, optionPromptText, primaryFieldOf, visibleFields, visibleOptions } from './capabilityForms'
 import { parseCaseArray, parseStructured, unwrapRecords } from '@/utils/casePayload'
 import { testpointToMindNodes } from './mindmap'
@@ -1016,11 +1130,37 @@ const egressWarning = ref('')
 const reviewRequired = ref(false)
 /** 回落帧没带回落库记录时的标记：复核状态未知按强制人审处理（宁可多审，不可漏审）。 */
 const reviewUnknown = ref(false)
+/** 后端缓冲过期/超量时 truncated:true：产出被削头削尾，需明确告知用户。 */
+const truncated = ref(false)
+/** 本次产出已驳回（终态）：驳回后不可再采纳，驳回原因写入审计。 */
+const rejected = ref(false)
 /** 本次产出已采纳过的资产类别：按钮直接禁用，后端 claim_adoption 幂等兜底双保险。 */
 const adoptedTargets = ref<string[]>([])
 /** 已采纳类别的摘要文案，产出区头部一次性展示（如「用例 × 5、需求」）。 */
 const adoptedSummaries = ref<string[]>([])
 const adoptedSummary = computed(() => adoptedSummaries.value.join('、'))
+/** 产出状态轨：生成中 → 待你审核 → 已采纳 / 生成完成，一眼看清这条产出卡在哪一步。 */
+const currentStatus = computed<{ label: string; type: 'success' | 'danger' | 'warning' | 'info' | 'primary' } | null>(() => {
+  if (running.value) {
+    return { label: stopping.value ? '正在停止…' : '生成中', type: 'primary' }
+  }
+  if (cancelled.value) {
+    return null
+  }
+  if (!finished.value) {
+    return null
+  }
+  if (rejected.value) {
+    return { label: '已驳回', type: 'danger' }
+  }
+  if (adoptedSummaries.value.length) {
+    return { label: `已采纳（${adoptedSummary.value}）`, type: 'success' }
+  }
+  if (reviewRequired.value) {
+    return { label: '待你审核', type: 'warning' }
+  }
+  return { label: '生成完成', type: 'success' }
+})
 const refs = ref<KnowledgeRef[]>([])
 const maskInfo = ref<MaskInfo | null>(null)
 /** GAP-29：本次产出的去重结论，由 done 帧带回；换产出必须跟着重置，否则旧判定会勾新行。 */
@@ -1373,6 +1513,16 @@ const historyPage = ref(1)
 const historyLoading = ref(false)
 const historyDetail = ref<AiRecord | null>(null)
 
+/* ---- 两轮差异对照 ---- */
+/** 对比模式：开启后点历史项是勾选（最多 2 条），而不是打开详情。 */
+const compareMode = ref(false)
+/** 勾选的历史记录 id，最多 2 条，按勾选顺序（先旧后新）。 */
+const compareIds = ref<number[]>([])
+const compareVisible = ref(false)
+const compareLoading = ref(false)
+/** 对比结果：新增 / 删除 / 修改。 */
+const compareDiff = ref<{ added: string[]; removed: string[]; modified: Array<{ before: string; after: string }> } | null>(null)
+
 /** 本次还没产出时，引导用户去看已有的历史记录。 */
 const emptyDescription = computed(() =>
   cancelled.value
@@ -1461,16 +1611,115 @@ async function openHistory(item: AiRecord): Promise<void> {
   }
 }
 
+/** 切换对比模式：退出时清空勾选与上一次对比结果。 */
+function toggleCompareMode(): void {
+  compareMode.value = !compareMode.value
+  compareIds.value = []
+  compareDiff.value = null
+}
+
+/** 对比模式下点历史项是勾选/取消，最多 2 条，按勾选顺序先旧后新。 */
+function toggleCompare(item: AiRecord): void {
+  const id = Number(item.id)
+  const index = compareIds.value.indexOf(id)
+  if (index >= 0) {
+    compareIds.value = compareIds.value.filter((value) => value !== id)
+    return
+  }
+  if (compareIds.value.length >= 2) {
+    ElMessage.warning('最多对比两条记录，请先取消一条')
+    return
+  }
+  compareIds.value = [...compareIds.value, id]
+}
+
+/** 用例条目摘要：title + 优先级 + 步骤数 + 预期结果片段，用于同标题条目的内容比对。 */
+function caseDigest(item: Record<string, unknown>): string {
+  const title = String(item.title ?? '').trim()
+  const priority = String(item.priority ?? '')
+  const steps = Array.isArray(item.steps) ? item.steps.length : 0
+  const expected = String(item.expectedResult ?? item.verifyTarget ?? '').slice(0, 40)
+  return `${title}｜P=${priority}｜${steps} 步｜${expected}`
+}
+
+/** 结构化用例数组的两两 diff：按 title 认亲，新增 / 删除 / 修改。 */
+function diffCases(
+  before: Record<string, unknown>[],
+  after: Record<string, unknown>[],
+): { added: string[]; removed: string[]; modified: Array<{ before: string; after: string }> } {
+  const beforeMap = new Map(before.map((item) => [String(item.title ?? '').trim(), item]))
+  const afterMap = new Map(after.map((item) => [String(item.title ?? '').trim(), item]))
+  const added: string[] = []
+  const removed: string[] = []
+  const modified: Array<{ before: string; after: string }> = []
+  for (const title of afterMap.keys()) {
+    if (!beforeMap.has(title)) {
+      added.push(title)
+    }
+  }
+  for (const [title, item] of beforeMap) {
+    const counterpart = afterMap.get(title)
+    if (!counterpart) {
+      removed.push(title)
+    } else if (caseDigest(item) !== caseDigest(counterpart)) {
+      modified.push({ before: caseDigest(item), after: caseDigest(counterpart) })
+    }
+  }
+  return { added, removed, modified }
+}
+
+/** 非结构化产出的文本行 diff：只区分新增 / 删除行。 */
+function diffLines(
+  before: string,
+  after: string,
+): { added: string[]; removed: string[]; modified: Array<{ before: string; after: string }> } {
+  const beforeLines = new Set(before.split('\n').map((line) => line.trim()).filter(Boolean))
+  const afterLines = new Set(after.split('\n').map((line) => line.trim()).filter(Boolean))
+  return {
+    added: [...afterLines].filter((line) => !beforeLines.has(line)),
+    removed: [...beforeLines].filter((line) => !afterLines.has(line)),
+    modified: [],
+  }
+}
+
+/** 拉两条记录全文，能解析成用例数组就按标题 diff，否则按文本行 diff。 */
+async function openCompare(): Promise<void> {
+  if (compareIds.value.length !== 2) {
+    return
+  }
+  compareVisible.value = true
+  compareLoading.value = true
+  compareDiff.value = null
+  try {
+    const [before, after] = await Promise.all([
+      recordApi.get(compareIds.value[0]),
+      recordApi.get(compareIds.value[1]),
+    ])
+    const beforeCases = parseCaseArray(before.outputText ?? '')
+    const afterCases = parseCaseArray(after.outputText ?? '')
+    compareDiff.value = beforeCases.length || afterCases.length
+      ? diffCases(beforeCases, afterCases)
+      : diffLines(before.outputText ?? '', after.outputText ?? '')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '对比失败')
+  } finally {
+    compareLoading.value = false
+  }
+}
+
 function copyHistory(): void {
   const text = historyDetail.value?.outputText ?? ''
   if (!text) {
     ElMessage.warning('这条记录没有保存产出原文')
     return
   }
-  void navigator.clipboard.writeText(text).then(
-    () => ElMessage.success('已复制到剪贴板'),
-    () => ElMessage.error('复制失败，请手动选择文本'),
-  )
+  void copyTextToClipboard(text).then((ok) => {
+    if (ok) {
+      ElMessage.success('已复制到剪贴板')
+    } else {
+      ElMessage.error('复制失败，请手动选择文本复制')
+    }
+  })
 }
 
 function downloadHistory(): void {
@@ -1479,8 +1728,7 @@ function downloadHistory(): void {
     ElMessage.warning('这条记录没有保存产出原文')
     return
   }
-  const stamp = (historyDetail.value?.createdAt ?? '').replace(/[:.]/g, '-').slice(0, 19)
-  downloadText(text, `${capability.value}-${stamp || 'history'}.md`)
+  downloadText(text, `${capability.value}-${localStampOf(historyDetail.value?.createdAt) || 'history'}.md`)
 }
 
 /** 历史产出导出 Excel。 */
@@ -1564,8 +1812,16 @@ watch(outputTab, (tab) => {
   }
 })
 
-/** 产出展示格式：所有能力默认看 markdown，可切 JSON 看结构化原文。 */
+/** 产出展示格式：JSON 能力默认看结构化 JSON，Markdown 能力默认看渲染视图。 */
 const outputViewFormat = ref<'markdown' | 'json'>('markdown')
+
+/** 当前能力是否为 JSON 产出能力：据 spec.outputFormat 判型。 */
+const isJsonCapability = computed(() => spec.value?.outputFormat === 'json')
+
+/** 换能力 / 载入流水线记录时按能力重置视图格式，避免 JSON 能力停在 markdown 页签（反之亦然）。 */
+function resetOutputViewFormat(): void {
+  outputViewFormat.value = isJsonCapability.value ? 'json' : 'markdown'
+}
 
 /**
  * 可选变量以提示词模板的 optional 声明为准（后端会填「（未提供）」占位），
@@ -1580,6 +1836,19 @@ const prettyJson = computed(() => {
     return JSON.stringify(JSON.parse(output.value), null, 2)
   } catch {
     return output.value
+  }
+})
+
+/** JSON 视图下产出解析失败：不再静默回落，顶部给「结构化解析失败」徽标让用户能区分。 */
+const jsonParseFailed = computed(() => {
+  if (!output.value || outputViewFormat.value !== 'json') {
+    return false
+  }
+  try {
+    JSON.parse(output.value)
+    return false
+  } catch {
+    return true
   }
 })
 
@@ -1880,6 +2149,8 @@ async function run(): Promise<void> {
   refs.value = []
   reviewRequired.value = false
   reviewUnknown.value = false
+  truncated.value = false
+  rejected.value = false
   adoptedTargets.value = []
   adoptedSummaries.value = []
   maskInfo.value = null
@@ -1937,6 +2208,7 @@ async function run(): Promise<void> {
           finished.value = true
           reviewRequired.value = frame.reviewRequired === true
           reviewUnknown.value = frame.reviewUnknown === true
+          truncated.value = frame.truncated === true
           // done 帧带回落库记录号：采纳走 recordId 幂等键就靠它
           if (frame.recordId != null) {
             loadedRecordId.value = Number(frame.recordId)
@@ -2003,15 +2275,54 @@ function buildVariables(): Record<string, string> {
   return payload
 }
 
+/**
+ * 复制到剪贴板：优先 navigator.clipboard；非安全上下文（http://局域网 IP）下
+ * navigator.clipboard 为 undefined，用 textarea + execCommand('copy') 兜底。
+ * 返回是否成功，由调用方给 toast，失败不静默。
+ */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // 落到下面的 execCommand 兜底
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+/** 本地时间 `YYYYMMDD-HHMM`：下载文件名不再用 UTC 日期（否则比页面晚 8 小时）。 */
+function localStampOf(iso?: string): string {
+  const date = iso ? new Date(iso) : new Date()
+  const pad = (num: number) => String(num).padStart(2, '0')
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`
+}
+
 function copyOutput(): void {
   if (!output.value) {
     ElMessage.warning('暂无产出')
     return
   }
-  void navigator.clipboard.writeText(output.value).then(
-    () => ElMessage.success('已复制到剪贴板'),
-    () => ElMessage.error('复制失败，请手动选择文本'),
-  )
+  void copyTextToClipboard(output.value).then((ok) => {
+    if (ok) {
+      ElMessage.success('已复制到剪贴板')
+    } else {
+      ElMessage.error('复制失败，请手动选择文本复制')
+    }
+  })
 }
 
 function download(): void {
@@ -2019,16 +2330,19 @@ function download(): void {
     ElMessage.warning('暂无产出')
     return
   }
-  downloadText(output.value, `${capability.value}-${new Date().toISOString().slice(0, 10)}.md`)
+  const label = spec.value?.label ?? capability.value
+  downloadText(output.value, `${label}-${localStampOf()}.md`)
 }
 
 function downloadText(text: string, filename: string): void {
-  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
+  // .md/.csv 前置 BOM，Excel 打开 UTF-8 中文不乱码
+  const content = /\.(md|markdown|csv|txt)$/i.test(filename) ? `\ufeff${text}` : text
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
   // 文件名兜底：保证下载的文件始终带 .md 扩展名
-  link.download = filename || `产出-${new Date().toISOString().slice(0, 10)}.md`
+  link.download = filename || `产出-${localStampOf()}.md`
   link.click()
   URL.revokeObjectURL(url)
 }
@@ -2090,6 +2404,44 @@ function isAdopted(target: string): boolean {
   return adoptedTargets.value.includes(target)
 }
 
+/** 是否可驳回：有落库记录号、尚未采纳也未驳回。驳回是终态，与采纳互斥。 */
+const canReject = computed(
+  () => Boolean(loadedRecordId.value) && finished.value && !rejected.value && !adoptedSummaries.value.length,
+)
+
+/** 驳回并留意见：原因必填，写入审计；驳回后该产出进入终态，不可再采纳。 */
+async function rejectCurrent(): Promise<void> {
+  if (!loadedRecordId.value) {
+    return
+  }
+  let note = ''
+  try {
+    const { value } = await ElMessageBox.prompt(
+      '请填写驳回原因（写清要改什么），驳回后该产出进入终态，不可再采纳。',
+      '驳回产出',
+      {
+        confirmButtonText: '驳回',
+        cancelButtonText: '取消',
+        inputType: 'textarea',
+        inputPlaceholder: '例如：结论缺少数据支撑、用例覆盖不全',
+        inputValidator: (text: string) => (text.trim() ? true : '请填写驳回原因'),
+      },
+    )
+    note = value
+  } catch {
+    return
+  }
+  try {
+    await recordApi.review(loadedRecordId.value, 'rejected', note)
+    rejected.value = true
+    // 驳回后待复核徽标回落，立即重算
+    await badgeStore.load()
+    ElMessage.success('已驳回，该产出进入终态')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '驳回失败')
+  }
+}
+
 /** 中断产出的复制：先确认用户知道内容可能被截断，再落剪贴板。 */
 async function copyInterruptedOutput(): Promise<void> {
   try {
@@ -2102,16 +2454,21 @@ async function copyInterruptedOutput(): Promise<void> {
     return
   }
   try {
-    await navigator.clipboard.writeText(output.value)
-    ElMessage.success('已复制原文')
+    const ok = await copyTextToClipboard(output.value)
+    if (ok) {
+      ElMessage.success('已复制原文')
+    } else {
+      ElMessage.error('复制失败，请手动选择文本复制')
+    }
   } catch {
     ElMessage.error('复制失败，请手动选择文本复制')
   }
 }
 
-/** 采纳弹窗里的一行：用例载荷 + 本次判重命中（没命中就没有 dupHit）。 */
+/** 采纳弹窗里的一行：用例载荷 + 本次判重命中 + 采纳来源（AI 原样 / 改过 / 手工）。 */
 interface AdoptRow extends AdoptCaseItem {
   dupHit?: LabDedupHit
+  origin?: 'ai' | 'ai_edited' | 'manual'
 }
 
 /** done 帧里的 dedup 是未知类型：不是对象就当作本次没做判定。 */
@@ -2187,6 +2544,73 @@ function onAdoptProjectChange(): void {
   void loadAdoptScope()
 }
 
+/** 只把标量转文本：嵌套对象不 String() 成 `[object Object]`。 */
+function stepScalar(value: unknown): string {
+  if (typeof value === 'string') {
+    return value
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  return ''
+}
+
+/** 优先级徽标色：P0 红、P1 黄、P2 灰，其余默认。 */
+function priorityTag(priority: string): 'danger' | 'warning' | 'info' | 'primary' {
+  if (priority === 'P0') return 'danger'
+  if (priority === 'P1') return 'warning'
+  if (priority === 'P2') return 'info'
+  return 'primary'
+}
+
+/** 采纳来源徽标：AI 原样 / 已修订 / 手工补充。 */
+function adoptOriginMeta(origin?: string): { text: string; type: 'info' | 'warning' | 'success' } {
+  if (origin === 'manual') return { text: '手工补', type: 'success' }
+  if (origin === 'ai_edited') return { text: '已修订', type: 'warning' }
+  return { text: 'AI 原样', type: 'info' }
+}
+
+/** 采纳行的来源计数：AI 原样 / 改过 / 手工。 */
+const adoptOriginCounts = computed(() => {
+  const counts = { ai: 0, aiEdited: 0, manual: 0 }
+  for (const row of adoptRows.value) {
+    const origin = row.origin ?? 'ai'
+    if (origin === 'manual') counts.manual += 1
+    else if (origin === 'ai_edited') counts.aiEdited += 1
+    else counts.ai += 1
+  }
+  return counts
+})
+
+/** 修订率 = 改过 + 手工 占全部的比例，作为「AI 用例生成深度」的采纳侧证据。 */
+const adoptRevisionRate = computed(() => {
+  const total = adoptRows.value.length
+  if (!total) return 0
+  return (adoptOriginCounts.value.aiEdited + adoptOriginCounts.value.manual) / total
+})
+
+/** 行内改标题即标记 ai_edited：只有 AI 原样才升级成「已修订」，手工补的不回退。 */
+function onAdoptTitleEdit(row: AdoptRow): void {
+  if (row.origin !== 'manual') {
+    row.origin = 'ai_edited'
+  }
+}
+
+/** 手工新增一行：来源 manual，默认勾选，改完标题直接可采纳。 */
+function addManualRow(): void {
+  const row: AdoptRow = {
+    title: '',
+    caseType: 'functional',
+    priority: 'P2',
+    steps: [],
+    origin: 'manual',
+  }
+  adoptRows.value = [...adoptRows.value, row]
+  void nextTick().then(() => {
+    adoptTable.value?.toggleRowSelection(row, true)
+  })
+}
+
 /** 把不同能力的 JSON 产出归一成用例草稿结构。 */
 function toAdoptItems(raw: unknown): AdoptCaseItem[] {
   if (!Array.isArray(raw)) {
@@ -2211,8 +2635,9 @@ function toAdoptItems(raw: unknown): AdoptCaseItem[] {
             }
             const item = (step ?? {}) as Record<string, unknown>
             return {
-              action: String(item.action ?? item.step ?? ''),
-              expected: String(item.expected ?? ''),
+              // 模型给 desc/text/operation 时按同一语义归一，不再静默丢成 0 步骤
+              action: stepScalar(item.action ?? item.step ?? item.desc ?? item.text ?? item.operation),
+              expected: stepScalar(item.expected ?? item.expectedResult ?? item.verifyTarget),
             }
           })
           .filter((step) => step.action.trim() || step.expected.trim())
@@ -2379,7 +2804,8 @@ async function confirmAdopt(): Promise<void> {
       // recordId + case 是后端幂等键：双击/重试直接回传首次结果
       recordId: loadedRecordId.value ?? undefined,
     })
-    ElMessage.success(`已采纳 ${result.count} 条用例`)
+    const rate = Math.round((result.revision?.revisionRate ?? 0) * 100)
+    ElMessage.success(`已采纳 ${result.count} 条用例（修订率 ${rate}%）`)
     markAdopted('case', `用例 × ${result.count}`)
     adoptVisible.value = false
     await badgeStore.load()
@@ -2628,6 +3054,7 @@ watch(capability, () => {
   }
   running.value = false
   resetValues()
+  resetOutputViewFormat()
   output.value = ''
   loadedRecordId.value = null
   excelArtifact.value = null
@@ -2636,6 +3063,8 @@ watch(capability, () => {
   cancelled.value = false
   reviewRequired.value = false
   reviewUnknown.value = false
+  truncated.value = false
+  rejected.value = false
   adoptedTargets.value = []
   adoptedSummaries.value = []
   dedupInfo.value = null
@@ -2650,17 +3079,23 @@ watch(capability, () => {
   historyTotal.value = 0
   historyPage.value = 1
   historyDetail.value = null
+  compareMode.value = false
+  compareIds.value = []
+  compareDiff.value = null
   void loadHistory(1)
 })
 
 async function loadPipelineRecord(): Promise<void> {
   const id = Number(route.query.recordId ?? 0)
   output.value = ''
+  resetOutputViewFormat()
   model.value = ''
   latencyMs.value = 0
   finished.value = false
   cancelled.value = false
   reviewUnknown.value = false
+  truncated.value = false
+  rejected.value = false
   adoptedTargets.value = []
   adoptedSummaries.value = []
   loadedRecordId.value = null
@@ -2697,6 +3132,7 @@ onMounted(async () => {
     void router.replace('/lab')
     return
   }
+  resetOutputViewFormat()
   await labStore.loadModuleOptions(appStore.currentProjectId ?? undefined)
   syncModulePath()
   await loadVersionOptions()
@@ -2926,6 +3362,9 @@ watch(
 
 .cap-output {
   min-height: 420px;
+  /* 长产出限制产出区自身滚动，操作条吸顶，不用滚回页面顶部才能复制/下载 */
+  max-height: calc(100vh - 150px);
+  overflow-y: auto;
 }
 
 .cap-output__head {
@@ -3027,6 +3466,11 @@ watch(
 .cap-history__item.is-active {
   border-color: var(--el-color-primary);
   background: var(--aitp-primary-soft);
+}
+
+.cap-history__item.is-compared {
+  border-color: var(--el-color-success);
+  background: var(--el-color-success-light-9, #f0f9eb);
 }
 
 .cap-history__item-top {
@@ -3156,13 +3600,18 @@ watch(
   color: var(--aitp-text-weak);
 }
 
-/* 产出物操作条：复制 / 下载 / 导出 / 采纳 / 入库都挂在产出区 */
+/* 产出物操作条：复制 / 下载 / 导出 / 采纳 / 入库都挂在产出区；吸顶不随长产出滚走 */
 .cap-output__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 6px 0;
+  background: var(--aitp-panel);
 }
 
 .cap-output__actions :deep(.el-button + .el-button) {
@@ -3196,6 +3645,65 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* 采纳修订率：AI 原样 / 改过 / 手工 一条常驻统计 */
+.adopt-revision {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--aitp-text-weak);
+}
+
+/* ---- 两轮差异对照 ---- */
+.compare-summary {
+  margin-bottom: 12px;
+}
+
+.compare-group-title {
+  margin: 14px 0 6px;
+  font-size: 13px;
+  color: var(--aitp-text);
+}
+
+.compare-row {
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.compare-row--added {
+  background: var(--el-color-success-light-9, #f0f9eb);
+  color: var(--el-color-success);
+}
+
+.compare-row--removed {
+  background: var(--el-color-danger-light-9, #fef0f0);
+  color: var(--el-color-danger);
+  text-decoration: line-through;
+}
+
+.compare-row--modified {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  background: var(--el-color-warning-light-9, #fdf6ec);
+}
+
+.compare-row--modified .compare-before {
+  color: var(--el-color-danger);
+  text-decoration: line-through;
+}
+
+.compare-row--modified .compare-arrow {
+  color: var(--aitp-text-weak);
+  flex-shrink: 0;
+}
+
+.compare-row--modified .compare-after {
+  color: var(--el-color-success);
 }
 
 /* 生成去重结论块：需求导入/测试点等非采纳弹窗路径也能看到判重过程 */

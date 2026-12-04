@@ -559,6 +559,8 @@ export interface AdoptCaseItem {
   tags?: string
   moduleId?: Id | null
   requirementId?: Id | null
+  /** 采纳来源：AI 原样 / 行内改过 / 手工新增，落库后计入修订率。 */
+  origin?: 'ai' | 'ai_edited' | 'manual'
 }
 
 export interface Bug {

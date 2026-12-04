@@ -220,6 +220,10 @@ async function pollFrames(
     for (const frame of frames) {
       if (frame.type === 'done' || frame.type === 'error') {
         terminal = true
+        // 后端缓冲过期/超量时会 truncated:true：把标记带上，前端好提示「内容较长，已省略中段」
+        if (payload.truncated) {
+          frame.truncated = true
+        }
       }
       dispatch(frame, handlers)
       after = Math.max(after, Number(frame.seq ?? after))

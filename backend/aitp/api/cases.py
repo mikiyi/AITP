@@ -975,6 +975,13 @@ def adopt_cases() -> Response:
             steps = item.get("steps")
             if not isinstance(steps, list):
                 steps = []
+            # 采纳来源：AI 原样 / 行内改过 / 手工新增，落进 extra_json 供修订率统计与追溯
+            origin = str(item.get("origin") or "ai")
+            if origin not in ("ai", "ai_edited", "manual"):
+                origin = "ai"
+            raw_extra: Any = item.get("extra")
+            extra: dict[str, Any] = raw_extra if isinstance(raw_extra, dict) else {}
+            extra["origin"] = origin
             case_no = repo.next_case_no(project_id, case_type)
             item_requirement, item_module, _ = _check_case_refs(
                 conn, project_id, item.get("requirementId"), item.get("moduleId")
@@ -994,17 +1001,29 @@ def adopt_cases() -> Response:
                 "expected_result": str(item.get("expectedResult") or ""),
                 "actual_result": "",
                 "tags": str(item.get("tags") or ""),
-                "extra_json": dumps(item.get("extra") or {}),
+                "extra_json": dumps(extra),
                 "source": "ai_generated",
                 "creator": str(item.get("creator") or "ai"),
             })
-            created.append({"id": new_id, "caseNo": case_no})
+            created.append({"id": new_id, "caseNo": case_no, "origin": origin})
 
-        payload = {"created": created, "count": len(created)}
+        # 修订率：AI 原样 / 行内改过 / 手工新增，作为「AI 用例生成深度」的采纳侧证据
+        total = len(created)
+        ai_count = sum(1 for item in created if item["origin"] == "ai")
+        edited_count = sum(1 for item in created if item["origin"] == "ai_edited")
+        manual_count = sum(1 for item in created if item["origin"] == "manual")
+        revision = {
+            "total": total,
+            "ai": ai_count,
+            "aiEdited": edited_count,
+            "manual": manual_count,
+            "revisionRate": round((edited_count + manual_count) / total, 4) if total else 0.0,
+        }
+        payload = {"created": created, "count": total, "revision": revision}
         first_no = created[0]["caseNo"] if created else ""
-        note = f"采纳为用例 {first_no}" + (f" 等 {len(created)} 条" if len(created) > 1 else "")
+        note = f"采纳为用例 {first_no}" + (f" 等 {total} 条" if total > 1 else "")
         ai_record_service.finish_adoption(conn, record_id, "case", payload, note=note)
-        nav_badge_service.increase_for(conn, "cases", len(created))
+        nav_badge_service.increase_for(conn, "cases", total)
         commit(conn)
     except Exception:
         conn.rollback()
