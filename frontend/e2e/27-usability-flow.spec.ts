@@ -321,3 +321,21 @@ test('验证沙箱上次结果标签可回看完整比对数据', async ({ page 
   expect(saved.lastResult.checkedAt).toBeTruthy()
   assertHealthy(health)
 })
+
+test('失效深链：已删除的跑批、会话与执行记录落到友好空态，不反复报错', async ({ page }) => {
+  const health = await openPage(page, '/evals/runs/999999')
+  // 跑批已不存在：只提示一次并自动回列表，URL 不再指向死编号
+  await expect(
+    page.locator('.el-message', { hasText: '跑批 #999999 已不存在或已被删除' }),
+  ).toBeVisible({ timeout: 15_000 })
+  await expect(page).toHaveURL(/\/evals(\?|$)/)
+
+  await page.goto('/lab/sessions/999999', { waitUntil: 'commit' })
+  await expect(page.locator('.page')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText('会话不存在，可能已被删除')).toBeVisible()
+
+  await page.goto('/lab/records/999999', { waitUntil: 'commit' })
+  await expect(page.locator('.page')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText('执行记录不存在，可能已被删除')).toBeVisible()
+  assertHealthy(health)
+})

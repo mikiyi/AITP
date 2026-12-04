@@ -1194,6 +1194,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Download, Plus, Refresh, Setting, Upload } from '@element-plus/icons-vue'
 import { evalApi } from '@/api/eval'
+import { ApiError, ErrorCode } from '@/api/request'
 import type {
   EvalCaseDetail,
   EvalCompareResult,
@@ -2246,6 +2247,24 @@ function judgeBasisText(basis: string): string {
   return '点估计（该指标无置信区间）'
 }
 
+/**
+ * 跑批已不存在（库回滚/清理后仍打开的旧列表或书签深链）：关抽屉、清深链、刷新列表，
+ * 只提示一次并给出追踪号，避免用户反复点击同一行反复报错。
+ */
+async function handleMissingRun(runId: number, traceId: string): Promise<void> {
+  runDetailVisible.value = false
+  runDetail.value = null
+  humanDrafts.value = {}
+  humanSaveStates.value = {}
+  ElMessage.warning(
+    `跑批 #${runId} 已不存在或已被删除，列表已刷新${traceId ? `（追踪号 ${traceId}）` : ''}`,
+  )
+  if (routeEval.path.startsWith('/evals/runs/')) {
+    await routerEval.replace({ path: '/evals', query: evalContextQuery() })
+  }
+  await loadRuns()
+}
+
 async function loadRunDetail(runId: number): Promise<EvalRunDetail | null> {
   runDetailLoading.value = true
   try {
@@ -2263,6 +2282,10 @@ async function loadRunDetail(runId: number): Promise<EvalRunDetail | null> {
     }
     return detail
   } catch (err) {
+    if (err instanceof ApiError && err.code === ErrorCode.RESOURCE_NOT_FOUND) {
+      await handleMissingRun(runId, err.traceId)
+      return null
+    }
     ElMessage.error(err instanceof Error ? err.message : '加载跑批详情失败')
     return null
   } finally {
