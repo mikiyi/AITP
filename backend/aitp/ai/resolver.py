@@ -38,6 +38,7 @@ from ..common.constants import (
     ProviderSpec,
 )
 from ..common.security import decrypt
+from ..common.net import is_loopback_url
 from .cost import normalize_currency, normalize_price_micros
 from .errors import AICredentialMissing
 from .types import ResolvedAIConfig
@@ -323,7 +324,10 @@ def _build_config(
             timeout = float(profile["timeout"])
 
     priority = int((profile or {}).get("priority") or 0)
-    is_local = bool((profile or {}).get("is_local")) or spec.is_local
+    declared_local = bool((profile or {}).get("is_local")) or spec.is_local
+    # 「声明本地」不等于数据不出本机：最终地址必须是回环，否则按云端处理
+    # （凭据要求、外发提示与计费都使用这一实际口径）。
+    is_local = declared_local and is_loopback_url(base_url)
     disable_thinking = _disable_thinking(profile)
 
     env_hint = ""

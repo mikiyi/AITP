@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping
 
 from ..common.constants import PROVIDERS
+from ..common.net import is_loopback_url
 
 MICROS_PER_YUAN = 1_000_000
 TOKENS_PER_UNIT = 1000
@@ -111,17 +112,24 @@ def normalize_price_micros(value: Any, name: str) -> int:
 
 
 def is_local_profile(row: Mapping[str, Any] | None) -> bool:
-    """档案是否跑在本机模型上；口径与 resolver 一致（档案列 or 供应商内置本地标记）。
+    """档案是否实际跑在本机模型上；口径与外发脱敏一致。
 
-    本地模型不产生任何云服务费，单价与 Token 套餐对它都不适用，
-    所以计费读写与成本表都先问这一句。
+    供应商内置本地标记（如 ollama 老档案没写列）或档案列 ``is_local`` 只是
+    「声明为本地」，还必须满足 base_url 是回环地址；否则远程/局域网地址仍会
+    离开本机，不能按免费本地模型处理。缺少 base_url 的纯判定调用保留旧行为
+    （单元测试/历史调用只传标记），实际请求 resolver 会传入最终 URL。
     """
     if not row:
         return False
-    if bool(row.get("is_local")):
-        return True
+    declared = bool(row.get("is_local"))
     spec = PROVIDERS.get(str(row.get("provider") or ""))
-    return bool(spec and spec.is_local)
+    declared = declared or bool(spec and spec.is_local)
+    if not declared:
+        return False
+    base_url = row.get("base_url")
+    if base_url is None or not str(base_url).strip():
+        return True
+    return is_loopback_url(str(base_url))
 
 
 def price_of_profile(row: Mapping[str, Any] | None) -> TokenPrice:
@@ -189,7 +197,7 @@ def deduct_token_plan(conn: sqlite3.Connection, profile_id: int | None, total_to
 def price_table(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """全部档案的单价 + 实际用量，供设置页与成本视图共用一套口径。"""
     rows = conn.execute(
-        "SELECT id, name, provider, model, is_local, price_input_micros, price_output_micros,"
+        "SELECT id, name, provider, model, is_local, base_url, price_input_micros, price_output_micros,"
         " price_currency, billing_mode, token_quota, token_used"
         " FROM sys_ai_profile WHERE is_deleted = 0 ORDER BY id",
     ).fetchall()

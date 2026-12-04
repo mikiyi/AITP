@@ -33,31 +33,42 @@ export function useProjectExtraQuery() {
 export function useProjectVersionOptions() {
   const appStore = useAppStore()
   const versionOptions = ref<OptionItem[]>([])
-  let inflight: Promise<void> | null = null
+  let inflight: { pid: number | null; promise: Promise<void> } | null = null
+  let loadSeq = 0
 
-  async function fetchVersionOptions(): Promise<void> {
-    const pid = appStore.currentProjectId
-    if (!pid) {
-      versionOptions.value = []
-      return
-    }
+  async function fetchVersionOptions(pid: number, seq: number): Promise<void> {
     try {
       const result = await projectVersionApi.list(pid)
+      // 切项目或更新的一次加载已发起：旧响应不能覆盖当前项目的选项
+      if (seq !== loadSeq || pid !== appStore.currentProjectId) return
       versionOptions.value = result.list.map((v) => ({
         label: v.versionCode,
         value: v.id as number,
       }))
     } catch {
-      versionOptions.value = []
+      if (seq === loadSeq && pid === appStore.currentProjectId) {
+        versionOptions.value = []
+      }
     }
   }
 
-  // 切项目、返回页面、下拉里的刷新按钮会在同一轮里各打一枪，合并成一次请求
+  // 同一项目的并发触发合并；项目变了必须另发请求，不能复用旧项目的 inflight。
   function loadVersionOptions(): Promise<void> {
-    inflight ??= fetchVersionOptions().finally(() => {
+    const pid = appStore.currentProjectId ?? null
+    if (inflight && inflight.pid === pid) {
+      return inflight.promise
+    }
+    const seq = ++loadSeq
+    if (!pid) {
+      versionOptions.value = []
       inflight = null
+      return Promise.resolve()
+    }
+    const promise = fetchVersionOptions(pid, seq).finally(() => {
+      if (inflight?.promise === promise) inflight = null
     })
-    return inflight
+    inflight = { pid, promise }
+    return promise
   }
 
   useActivateOnce(() => void loadVersionOptions())
@@ -69,26 +80,37 @@ export function useProjectVersionOptions() {
 export function useProjectModuleOptions() {
   const appStore = useAppStore()
   const moduleOptions = ref<ModuleOption[]>([])
-  let inflight: Promise<void> | null = null
+  let inflight: { pid: number | null; promise: Promise<void> } | null = null
+  let loadSeq = 0
 
-  async function fetchModuleOptions(): Promise<void> {
-    const pid = appStore.currentProjectId
-    if (!pid) {
-      moduleOptions.value = []
-      return
-    }
+  async function fetchModuleOptions(pid: number, seq: number): Promise<void> {
     try {
-      moduleOptions.value = await moduleApi.options(pid, true)
+      const result = await moduleApi.options(pid, true)
+      if (seq !== loadSeq || pid !== appStore.currentProjectId) return
+      moduleOptions.value = result
     } catch {
-      moduleOptions.value = []
+      if (seq === loadSeq && pid === appStore.currentProjectId) {
+        moduleOptions.value = []
+      }
     }
   }
 
   function loadModuleOptions(): Promise<void> {
-    inflight ??= fetchModuleOptions().finally(() => {
+    const pid = appStore.currentProjectId ?? null
+    if (inflight && inflight.pid === pid) {
+      return inflight.promise
+    }
+    const seq = ++loadSeq
+    if (!pid) {
+      moduleOptions.value = []
       inflight = null
+      return Promise.resolve()
+    }
+    const promise = fetchModuleOptions(pid, seq).finally(() => {
+      if (inflight?.promise === promise) inflight = null
     })
-    return inflight
+    inflight = { pid, promise }
+    return promise
   }
 
   useActivateOnce(() => void loadModuleOptions())

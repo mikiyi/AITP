@@ -39,6 +39,7 @@ from aitp.ai.masking import (  # noqa: E402
     MaskInfo,
     cloud_mask_enabled,
     mask_messages,
+    prepare_messages,
     preview_mask,
 )
 from aitp.ai.types import (  # noqa: E402
@@ -51,6 +52,7 @@ from aitp.ai.types import (  # noqa: E402
 from aitp.app import create_app  # noqa: E402
 from aitp.common import pii  # noqa: E402
 from aitp.common.constants import EGRESS_THIRD_PARTY  # noqa: E402
+from aitp.common.net import is_loopback_url  # noqa: E402
 from aitp.common.pii import (  # noqa: E402
     TYPE_LABELS,
     detect_sensitive_counts,
@@ -337,6 +339,39 @@ def check_embeddings() -> None:
         setattr(httpx, "Client", original)
 
 
+def check_loopback_boundary() -> None:
+    """回环判断必须按真实 host，不能用 127. 前缀把公网域名当成本机。"""
+    for url in (
+        "http://127.0.0.1:11434/v1",
+        "http://127.1.2.3:11434",
+        "http://localhost:11434",
+        "http://[::1]:11434",
+    ):
+        check(f"回环地址识别 {url}", is_loopback_url(url) is True)
+    for url in (
+        "http://127.evil.com",
+        "http://127.0.0.1.evil.com",
+        "https://localhost.example.com",
+        "http://192.168.1.9:11434",
+        "http://10.0.0.8:11434",
+        "https://api.example.com/v1",
+        "http://2130706433",  # 整数形式的 127.0.0.1 不做展开，按外发处理
+        "",
+    ):
+        check(f"非回环地址按外发处理 {url or '<空>'}", is_loopback_url(url) is False)
+
+    disguised = ResolvedAIConfig(
+        provider="custom", protocol="openai_compat", base_url="http://127.evil.com/v1", model="m",
+        is_local=True, api_key="",
+    )
+    messages = [Message(role="user", content=f"联系手机 {PHONE}")]
+    prepared, info = prepare_messages(disguised, messages)
+    check("127 前缀域名不能借本地标记跳过脱敏",
+          info.applied is True and PHONE not in prepared[0].content,
+          prepared[0].content[:160])
+    check("伪装本地档案的 egress 仍为第三方", disguised.egress == EGRESS_THIRD_PARTY)
+
+
 def check_local_guard(api: Api) -> None:
     """档案接口：远程/局域网地址不能借「本地」标记绕过脱敏。"""
     _, bad = api.call("POST", "/api/v1/settings/ai/profiles", {
@@ -351,6 +386,12 @@ def check_local_guard(api: Api) -> None:
     })
     check("局域网地址创建本地档案被拒", bad_lan.get("code") == ErrorCode.PARAM_ERROR,
           str(bad_lan.get("code")))
+    _, bad_domain = api.call("POST", "/api/v1/settings/ai/profiles", {
+        "name": "127 前缀域名伪装本地", "provider": "custom", "protocol": "openai_compat",
+        "baseUrl": "http://127.evil.com/v1", "model": "domain-mask-check", "isLocal": True,
+    })
+    check("127 前缀域名创建本地档案被拒", bad_domain.get("code") == ErrorCode.PARAM_ERROR,
+          str(bad_domain.get("code")))
     loopback = api.data("POST", "/api/v1/settings/ai/profiles", {
         "name": "回环本地", "provider": "custom", "protocol": "openai_compat",
         "baseUrl": "http://127.0.0.1:11434/v1", "model": "loopback-mask-check", "isLocal": True,
@@ -643,6 +684,7 @@ def main() -> int:
         check_pii()
         check_client(workdir)
         check_embeddings()
+        check_loopback_boundary()
 
         app = build_app(workdir)
         api = Api(app)

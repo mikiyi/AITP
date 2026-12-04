@@ -6,13 +6,18 @@
 
 from __future__ import annotations
 
+import ipaddress
 from urllib.parse import urlsplit
-
-_LOOPBACK_HOSTS = frozenset({"localhost", "::1"})
 
 
 def is_loopback_url(url: str | None) -> bool:
-    """只认回环地址；空地址、局域网、公网一律返回 False（默认按外发处理）。"""
+    """只认回环地址；空地址、局域网、公网、域名一律返回 False（默认按外发处理）。
+
+    不能用 ``startswith("127.")``：``127.evil.com`` / ``127.0.0.1.evil.com``
+    都是会解析到公网的域名，曾因此被误判成本机并跳过脱敏。
+    ``localhost`` 按约定视为本机；其他域名即使解析结果可能是 127.0.0.1
+    也不做 DNS 查询，统一按外发处理，避免 DNS  rebinding 与环境差异。
+    """
     text = str(url or "").strip()
     if not text:
         return False
@@ -24,6 +29,10 @@ def is_loopback_url(url: str | None) -> bool:
         return False
     if not host:
         return False
-    if host in _LOOPBACK_HOSTS:
+    if host == "localhost":
         return True
-    return host.startswith("127.")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback

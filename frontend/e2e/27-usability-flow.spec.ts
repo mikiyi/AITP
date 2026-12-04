@@ -125,7 +125,21 @@ test('轮次先保存本地结果再完成，完成后锁定且摘要可筛选',
   await button(page, '完成轮次').click()
   const confirmation = page.locator('.el-message-box')
   await expect(confirmation).toContainText('完成轮次')
+  // 完成动作内部会先批量保存再 complete：必须等两个写请求都结束，
+  // 不能用按钮 disabled 判断事务已落库（disabled 在 load() 期间就可能生效）。
+  const batchSaved = page.waitForResponse(
+    (res) => res.request().method() === 'POST'
+      && res.url().includes(`/api/v1/test-runs/${runId}/cases/batch`),
+    { timeout: 30_000 },
+  )
+  const completed = page.waitForResponse(
+    (res) => res.request().method() === 'POST'
+      && res.url().includes(`/api/v1/test-runs/${runId}/complete`),
+    { timeout: 30_000 },
+  )
   await button(confirmation, '确定').click()
+  expect((await batchSaved).status(), '完成前的批量保存应成功').toBe(200)
+  expect((await completed).status(), '完成轮次请求应成功').toBe(200)
   await expect(page.getByRole('button', { name: '完成轮次' })).toBeDisabled({ timeout: 30_000 })
 
   const runCases = data(await api('GET', `/test-runs/${runId}/cases?projectId=${projectId}`))
@@ -138,6 +152,66 @@ test('轮次先保存本地结果再完成，完成后锁定且摘要可筛选',
   await expect(row).toHaveCount(1)
   await page.locator('.summary-item--filter', { hasText: '失败' }).click()
   await expect(row).toHaveCount(0)
+  assertHealthy(health)
+})
+
+test('切项目时旧项目的慢响应不能覆盖版本下拉', async ({ page }) => {
+  const stampValue = stamp()
+  const oldName = `E2E 选项竞态旧 ${stampValue}`
+  const newName = `E2E 选项竞态新 ${stampValue}`
+  const oldId = await newProject(oldName)
+  const newId = await newProject(newName)
+  const oldCode = `OLD-${stampValue}`
+  const newCode = `NEW-${stampValue}`
+  data(await api('POST', '/project-versions', {
+    projectId: oldId, versionCode: oldCode, name: '旧项目版本',
+  }))
+  data(await api('POST', '/project-versions', {
+    projectId: newId, versionCode: newCode, name: '新项目版本',
+  }))
+
+  const health = await openPage(page, '/lab/pipeline')
+
+  // 旧项目的版本请求人为挂起，等切到新项目、新版本落地后再放行。
+  let releaseOld: () => void = () => undefined
+  const oldGate = new Promise<void>((resolve) => { releaseOld = resolve })
+  let oldHits = 0
+  await page.route('**/api/v1/project-versions?*', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.searchParams.get('projectId') === String(oldId)) {
+      oldHits += 1
+      await oldGate
+    }
+    await route.continue()
+  })
+
+  await switchProject(page, oldName)
+  await expect.poll(() => oldHits, '旧项目版本请求应已发出并被挂起').toBeGreaterThan(0)
+  await expect(page.locator('.project-switcher__select')).toContainText(oldName)
+
+  const newVersions = page.waitForResponse(
+    (res) => res.request().method() === 'GET'
+      && res.url().includes('/api/v1/project-versions')
+      && new URL(res.url()).searchParams.get('projectId') === String(newId),
+    { timeout: 30_000 },
+  )
+  await switchProject(page, newName)
+  await expect(page.locator('.project-switcher__select')).toContainText(newName)
+  await newVersions
+  const versionSelect = page.locator('.req-left .el-form-item', { hasText: '目标版本' })
+    .locator('.el-select').first()
+  await versionSelect.click()
+  let dropdown = page.locator('.el-select-dropdown:visible').last()
+  await expect(dropdown.getByText(newCode, { exact: true })).toBeVisible({ timeout: 15_000 })
+  releaseOld()
+  await page.waitForTimeout(1_000)
+
+  // 旧响应回来后不能把旧版本塞回当前项目的下拉
+  await page.keyboard.press('Escape')
+  await versionSelect.click()
+  dropdown = page.locator('.el-select-dropdown:visible').last()
+  await expect(dropdown.getByText(newCode, { exact: true })).toBeVisible()
+  await expect(dropdown.getByText(oldCode, { exact: true })).toHaveCount(0)
   assertHealthy(health)
 })
 
