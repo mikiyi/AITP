@@ -44,9 +44,20 @@ async function newRequirement(projectId: number, title: string): Promise<number>
   return req.id
 }
 
-async function switchProject(page: Page, name: string): Promise<void> {
+async function switchProject(page: Page, name: string, projectId?: number): Promise<void> {
+  // 给了 projectId 就等该项目的需求列表刷新落地：切换项目会清空下拉再异步重拉，
+  // 不等它完成就选需求，会被随后的清空覆盖（用例里出现过抢跑）。
+  const reloaded = projectId
+    ? page.waitForResponse(
+        (res) => res.request().method() === 'GET'
+          && res.url().includes('/api/v1/requirements')
+          && new URL(res.url()).searchParams.get('projectId') === String(projectId),
+        { timeout: 30_000 },
+      ).catch(() => undefined)
+    : null
   await page.locator('.project-switcher__select').click()
   await page.locator('.el-select-dropdown__item', { hasText: name }).click()
+  if (reloaded) await reloaded
 }
 
 async function openPage(page: Page, route: string): Promise<ReturnType<typeof attachHealth>> {
@@ -155,6 +166,7 @@ test('快乐路径：发起→待审核（产物/门禁/草稿不入库）→评
   await reviewBox.getByRole('button', { name: '通过' }).click()
   await expect(page.getByRole('button', { name: '采纳为正式资产' })).toBeVisible({ timeout: 30_000 })
   await expect(page.locator('.req-detail__head')).toContainText('评审通过')
+  await expect(page.locator('.req-run').first()).toContainText('评审通过')
 
   // 采纳二次确认后才物化
   await page.getByRole('button', { name: '采纳为正式资产' }).click()
@@ -227,6 +239,8 @@ test('驳回不物化 + 项目隔离 + 状态过滤', async ({ page }) => {
   await expect(page.locator('.req-detail__head').locator('.el-tag', { hasText: '评审驳回' })).toBeVisible({
     timeout: 30_000,
   })
+  // 运行历史的状态同步翻转，不再停留在「待审核」
+  await expect(page.locator('.req-run').first()).toContainText('评审驳回')
   await expect(page.getByRole('button', { name: '采纳为正式资产' })).toHaveCount(0)
   await expect(page.locator('.el-alert', { hasText: '评审驳回' })).toBeVisible()
 
@@ -239,7 +253,7 @@ test('驳回不物化 + 项目隔离 + 状态过滤', async ({ page }) => {
   await expect(page.locator('.req-run')).toHaveCount(0)
   await expect(page.locator('.req-run-empty')).toContainText('当前项目还没有流水线运行')
 
-  // 切回后用状态过滤：已采纳筛不到（该运行仍是待审核），清空过滤重新出现
+  // 切回后用状态过滤：已采纳筛不到（该运行已被驳回），按「评审驳回」能重新筛到
   await switchProject(page, projectName)
   await expect(page.locator('.req-run')).toHaveCount(1)
   const filterSelect = page.locator('.panel', { hasText: '运行历史' }).locator('.el-select').first()
@@ -247,7 +261,7 @@ test('驳回不物化 + 项目隔离 + 状态过滤', async ({ page }) => {
   await page.locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: '已采纳' }).click()
   await expect(page.locator('.req-run')).toHaveCount(0)
   await filterSelect.click()
-  await page.locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: '待审核' }).click()
+  await page.locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: '评审驳回' }).click()
   await expect(page.locator('.req-run')).toHaveCount(1)
   assertHealthy(health)
 })
