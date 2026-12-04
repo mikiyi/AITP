@@ -69,6 +69,17 @@ def module_role_capabilities(conn: Any) -> dict[str, list[str]]:
     return result
 
 
+def role_capability_defaults() -> list[str]:
+    """角色没有显式配置时的默认能力：全部可绑定能力。
+
+    历史配置 `{}` 表示「从未配置」，不能等同于「全部关闭」；
+    用户显式保存过的角色（哪怕保存成空数组）才按保存值覆盖默认。
+    """
+    from ..ai.capability_codes import BINDABLE_CAPABILITIES
+
+    return list(BINDABLE_CAPABILITIES)
+
+
 def effective_capability(conn: Any, node: dict[str, Any], capability: str) -> tuple[bool, str]:
     """节点能力是否生效及来源：节点单独配置优先，否则看角色级全局配置。"""
     record = ModuleCapabilityRepository(conn).get_binding(int(node["id"]), capability)
@@ -79,7 +90,10 @@ def effective_capability(conn: Any, node: dict[str, Any], capability: str) -> tu
     if role not in roles:
         # 角色名改过称呼时，老节点按深度映射到当前角色，避免回退失效
         role = roles[min(ModuleRepository(conn).depth_of(int(node["id"])), len(roles) - 1)]
-    return capability in module_role_capabilities(conn).get(role, []), "role"
+    configured = module_role_capabilities(conn)
+    if role in configured:
+        return capability in configured[role], "role"
+    return capability in role_capability_defaults(), "role"
 
 
 class ModuleRepository(BaseRepository):

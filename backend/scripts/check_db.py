@@ -336,6 +336,21 @@ def check_v2_module_tree(conn: sqlite3.Connection) -> None:
             check("超过配置层级被拒绝", False, "未抛异常")
         except AppError as exc:
             check("超过配置层级被拒绝", exc.code == 140105, f"code={exc.code}")
+        configs.set_value(ROLE_CAPABILITIES_KEY, "{}")
+        conn.commit()
+        enabled_default, default_source = effective_capability(
+            conn, {"id": chain, "node_type": "scenario"}, "bug_analysis")
+        check("角色未配置时默认开启可绑定能力",
+              enabled_default and default_source == "role",
+              f"enabled={enabled_default} source={default_source}")
+        configs.set_value(
+            ROLE_CAPABILITIES_KEY,
+            _json.dumps({"scenario": []}, ensure_ascii=False),
+        )
+        conn.commit()
+        enabled_off, _ = effective_capability(
+            conn, {"id": chain, "node_type": "scenario"}, "bug_analysis")
+        check("显式保存空数组可关闭角色能力", not enabled_off, f"enabled={enabled_off}")
         configs.set_value(
             ROLE_CAPABILITIES_KEY,
             _json.dumps({"scenario": ["bug_analysis"]}, ensure_ascii=False),

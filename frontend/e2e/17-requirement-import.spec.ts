@@ -239,7 +239,11 @@ test('层级角色名增减驱动层级类型与测试节点AI能力全局配置
     await expect(page.locator('.el-message', { hasText: '已保存' })).toBeVisible({ timeout: 20_000 })
 
     const saved = data(await api('GET', '/modules/role-capabilities'))
-    expect(saved.bindings['场景']).toContain('case_generation')
+    // 角色未显式配置时默认全开：页面开关初始为开，这里显式关掉「用例生成」并保存，
+    // 保存后应从启用列表消失，其余能力仍在列表里
+    const savedBindings: string[] = saved.bindings['场景'] ?? []
+    expect(savedBindings).not.toContain('case_generation')
+    expect(savedBindings.length).toBeGreaterThan(0)
 
     await page.getByRole('button', { name: '前往测试节点层级' }).click()
     await expect(page).toHaveURL(/\/assets\/nodes/)

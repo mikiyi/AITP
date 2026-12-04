@@ -270,11 +270,15 @@ def check_xmind(api: Api) -> None:
 
 
 def check_module_binding(api: Api, module_id: int) -> None:
+    # 角色未配置时能力默认开启；这里显式在节点上停用，验证节点配置优先
+    api.data("PUT", f"/api/v1/modules/{module_id}/capabilities", {
+        "capabilities": [{"capability": "log_analysis", "enabled": False, "promptCode": None, "config": {}}],
+    })
     resp, body = api.call("POST", "/api/v1/lab/log_analysis/run", {
         "variables": {"logContent": "boom", "errorType": "E", "context": "c"},
         "moduleId": module_id,
     })
-    check("功能点未启用能力时返回 140105",
+    check("节点显式停用能力时返回 140105",
           body.get("code") == ErrorCode.ILLEGAL_OPERATION, str(body))
 
     api.data("PUT", f"/api/v1/modules/{module_id}/capabilities", {

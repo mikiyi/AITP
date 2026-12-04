@@ -20,6 +20,7 @@ from ..repositories.module_repo import (
     module_role_capabilities,
     module_role_label,
     module_role_names,
+    role_capability_defaults,
 )
 from ..repositories.project_repo import ProjectRepository
 from ..repositories.sys_config_repo import SysConfigRepository
@@ -114,13 +115,16 @@ def module_options() -> Response:
 def get_role_capabilities() -> Response:
     """层级角色级全局能力：节点未单独配置时按角色配置生效。"""
     conn = db()
+    roles = module_role_names(conn)
     bindings = module_role_capabilities(conn)
+    defaults = role_capability_defaults()
     return ok({
         "roles": [
             {"role": role, "label": module_role_label(role)}
-            for role in module_role_names(conn)
+            for role in roles
         ],
-        "bindings": {role: bindings.get(role, []) for role in module_role_names(conn)},
+        # 没显式配置过的角色返回默认全开；显式保存过（含空数组）按保存值返回
+        "bindings": {role: bindings.get(role, defaults) for role in roles},
     })
 
 

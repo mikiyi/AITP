@@ -308,12 +308,14 @@ def check_module_tree(api: Api, project_id: int) -> tuple[int, int, int]:
         "capabilities": [
             {"capability": "bug_analysis", "enabled": True, "promptCode": "bug-analysis"},
             {"capability": "log_analysis", "enabled": False, "config": {"errorType": "timeout"}},
+            # 角色未配置默认全开后，停用必须显式落绑定，140105 才会生效
+            {"capability": "requirement_confirm", "enabled": False},
         ],
     })
-    check("挂载 AI 能力返回更新数量", caps["updated"] == 2, str(caps))
+    check("挂载 AI 能力返回更新数量", caps["updated"] == 3, str(caps))
     bound = api.data("GET", f"/api/v1/modules/{feature_id}/capabilities")
     names = {item["capability"] for item in bound["capabilities"]}
-    check("读取能力绑定返回两条", len(bound["capabilities"]) == 2, str(bound))
+    check("读取能力绑定返回三条", len(bound["capabilities"]) == 3, str(bound))
     check("能力绑定包含 bug_analysis", "bug_analysis" in names, str(names))
     api.expect("未知能力返回 100100", "PUT", f"/api/v1/modules/{feature_id}/capabilities",
                ErrorCode.PARAM_ERROR, {"capabilities": [{"capability": "not_a_capability"}]})
@@ -969,8 +971,8 @@ def _check_lab_inner(api: Api, project_id: int, feature_id: int) -> None:
     api.expect("未知能力返回 100100", "POST", "/api/v1/lab/not_a_capability/run",
                ErrorCode.PARAM_ERROR, {"variables": {}})
 
-    # 功能点未启用该能力 → 140105
-    api.expect("功能点未绑定该能力返回 140105", "POST", "/api/v1/lab/requirement_confirm/run",
+    # 功能点显式停用该能力 → 140105（未配置角色默认全开，未绑定不再返回 140105）
+    api.expect("功能点显式停用需求确认返回 140105", "POST", "/api/v1/lab/requirement_confirm/run",
                ErrorCode.ILLEGAL_OPERATION,
                {"moduleId": feature_id, "variables": {"requirement": "登录", "projectName": "示例电商"}})
     api.expect("功能点停用该能力返回 140105", "POST", "/api/v1/lab/log_analysis/run",
