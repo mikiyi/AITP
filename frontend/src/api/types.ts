@@ -1799,6 +1799,72 @@ export interface PipelineCaseDraft {
   steps: Array<{ action: string; expected: string }>
   expectedResult: string
   tags: string
+  /** 服务端按 AI 原始快照打的来源标签：原样 / 改过 / 纯人工补。 */
+  origin?: 'ai' | 'ai_edited' | 'manual'
+  /** 编辑过标题后用于认亲的原始标题，回传时原样带上即可。 */
+  _baselineTitle?: string
+}
+
+/** 评审 Markdown 切出来的一条，供逐条判定。 */
+export interface PipelineReviewItem {
+  id: string
+  dimension: string
+  text: string
+  kind: 'item' | 'question' | 'criterion'
+  decision: 'pending' | 'ok' | 'disputed' | 'waived'
+  note?: string
+  decidedAt?: string
+  /** 带修订重跑时从哪一轮沿用过来；没有该字段表示本轮新拆出的条目 */
+  inheritedFrom?: number
+  /** 判定是否仍是上一轮带过来的（本轮人工改判后为 false） */
+  decidedInherited?: boolean
+}
+
+/** 待确认问题：状态与答复回写需求正文。 */
+export interface PipelineOpenQuestion {
+  id: string
+  dimension?: string
+  question: string
+  status: 'pending' | 'clarified' | 'ignored' | 'followup'
+  answer?: string
+  synced?: boolean
+  source?: 'ai' | 'manual'
+}
+
+/** 建议验收标准：可勾选、编辑、人工新增。 */
+export interface PipelineCriterion {
+  id: string
+  text: string
+  source?: 'ai' | 'manual'
+  checked: boolean
+  alreadyCovered?: boolean
+  synced?: boolean
+}
+
+/** 人工介入程度汇总。 */
+export interface PipelineDraftRevision {
+  ai: number
+  aiEdited: number
+  manual: number
+  total: number
+  manualTouched: number
+  revisionRate: number
+}
+
+/** 两轮运行的差异结果。 */
+export interface PipelineRunDiff {
+  fromRunId: Id
+  toRunId: Id
+  cases: {
+    added: PipelineCaseDraft[]
+    removed: PipelineCaseDraft[]
+    changed: Array<{ title?: string; fields: string[] }>
+    unchanged: number
+    beforeTotal: number
+    afterTotal: number
+  }
+  testpoints: { beforeTotal: number; afterTotal: number; added: string[]; removed: string[] }
+  revision: PipelineDraftRevision
 }
 
 /**
@@ -1820,10 +1886,15 @@ export interface PipelineRun {
   versionName?: string
   sessionId: Id | null
   parentTaskId: Id | null
+  /** 带修订重跑时指向上一轮运行。 */
+  parentRunId?: Id | null
+  /** 谱系轮次：首轮为 1。 */
+  revisionRound?: number
+  revisions?: Array<{ id: Id; status: string; round: number; createdAt?: string }>
   templateCode: string
   title: string
   requirementTitle: string
-  status: 'running' | 'awaiting_review' | 'adopted' | 'failed' | 'cancelled'
+  status: 'running' | 'awaiting_review' | 'approved' | 'rejected' | 'adopted' | 'failed' | 'cancelled'
   reviewStatus: 'pending' | 'approved' | 'rejected'
   input: Record<string, unknown>
   steps: Array<{ order: number; capability: string; stepName: string }>
@@ -1834,8 +1905,24 @@ export interface PipelineRun {
     modulesCreated?: number
     casesCreated?: number
     cases?: Array<{ id: number; caseNo: string; moduleId: number | null }>
+    testpoints?: { total: number; adopted: number }
+    caseOrigins?: PipelineDraftRevision
     adoptedAt?: string
   }
+  /** 审阅工作台：逐条评审条目、待确认问题、验收标准与汇总。 */
+  reviewItems?: PipelineReviewItem[]
+  openQuestions?: PipelineOpenQuestion[]
+  acceptanceCriteria?: PipelineCriterion[]
+  decisionSummary?: Record<string, number>
+  clarificationSync?: {
+    requirementId?: number
+    requirementTitle?: string
+    syncedAt?: string
+    questions?: number
+    criteria?: number
+    contentChars?: number
+  }
+  draftRevision?: PipelineDraftRevision
   errorMessage: string
   createdAt?: string
   updatedAt?: string

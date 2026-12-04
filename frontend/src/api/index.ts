@@ -100,7 +100,9 @@ import type {
   NotificationChannel,
   NotificationChannelList,
   NotificationLogPage,
+  PipelineCaseDraft,
   PipelineRun,
+  PipelineRunDiff,
   PipelineRunList,
   PipelineResult,
   PreflightResult,
@@ -954,6 +956,8 @@ export const labApi = {
     title?: string
     moduleId?: number
     versionId?: number
+    /** AI 执行记录号：与 target 构成后端幂等键，重复采纳直接回传首次结果 */
+    recordId?: number
   }) => post<{ target: string; id: number; title: string }>('/lab/output/adopt', body),
   /** 把能力产出导出成 Excel（用例类能力）；失败时抛业务错误。 */
   exportOutput: (body: {
@@ -1018,8 +1022,10 @@ export const labApi = {
     dedupMode?: 'mark' | 'increment' | null
   }) => postLong<PipelineRun>('/lab/pipeline/runs', body),
   /** 按项目列流水线运行。 */
-  pipelineRuns: (projectId: number, query: { status?: string; pageNum?: number; pageSize?: number } = {}) =>
-    get<PipelineRunList>('/lab/pipeline/runs', { projectId, ...query } as never),
+  pipelineRuns: (
+    projectId: number,
+    query: { status?: string; requirementId?: number; pageNum?: number; pageSize?: number } = {},
+  ) => get<PipelineRunList>('/lab/pipeline/runs', { projectId, ...query } as never),
   /** 运行详情：步骤、门禁、评审、采纳结论与全部产物。 */
   pipelineRun: (id: number, projectId: number) =>
     get<PipelineRun>(`/lab/pipeline/runs/${id}`, { projectId } as never),
@@ -1027,10 +1033,47 @@ export const labApi = {
   reviewPipelineRun: (id: number, body: { decision: 'approved' | 'rejected'; comment?: string }) =>
     post<PipelineRun>(`/lab/pipeline/runs/${id}/review`, body),
   /** 评审通过后采纳：测试点物化进模块树、草稿转正式用例；给 caseIndexes 只采纳勾选草稿。 */
-  adoptPipelineRun: (id: number, body: { caseIndexes?: number[] } = {}) =>
-    post<PipelineRun>(`/lab/pipeline/runs/${id}/adopt`, body),
+  adoptPipelineRun: (
+    id: number,
+    body: { caseIndexes?: number[]; testpointKeys?: string[] } = {},
+  ) => post<PipelineRun>(`/lab/pipeline/runs/${id}/adopt`, body),
   /** 取消运行中的流水线。 */
   cancelPipelineRun: (id: number) => post<PipelineRun>(`/lab/pipeline/runs/${id}/cancel`, {}),
+  /** 逐条判定评审意见：认可 / 有异议 / 豁免（豁免必填理由）。 */
+  savePipelineReviewItems: (
+    id: number,
+    items: Array<{ id: string; decision: string; note?: string }>,
+  ) => post<PipelineRun>(`/lab/pipeline/runs/${id}/review-items`, { items }),
+  /** 保存待确认问题与验收标准的处理（全量回传，支持人工补充条目）。 */
+  savePipelineClarifications: (
+    id: number,
+    body: {
+      questions?: Array<Record<string, unknown>>
+      criteria?: Array<Record<string, unknown>>
+    },
+  ) => put<PipelineRun>(`/lab/pipeline/runs/${id}/clarifications`, body),
+  /** 把已澄清的问题与已勾选的验收标准回写需求正文。 */
+  syncPipelineClarifications: (id: number) =>
+    post<PipelineRun>(`/lab/pipeline/runs/${id}/clarifications/sync`, {}),
+  /** 用例草稿行内编辑与人工补一条（全量回传，服务端按原始快照打来源标签）。 */
+  savePipelineDrafts: (id: number, cases: PipelineCaseDraft[]) =>
+    put<PipelineRun>(`/lab/pipeline/runs/${id}/drafts`, { cases }),
+  /** 覆盖门禁阻断后放行：写理由、留审计，运行回到待审核。 */
+  waivePipelineGate: (id: number, reason: string) =>
+    post<PipelineRun>(`/lab/pipeline/runs/${id}/gate/waive`, { reason }),
+  /** 带修订重跑：默认沿用上一轮评审结论与人工判定，只重跑测试点与用例生成。 */
+  rerunPipelineRun: (
+    id: number,
+    body: {
+      reuseRevisions?: boolean
+      gateMode?: 'warn' | 'block'
+      dedupMode?: 'mark' | 'increment' | null
+      profileId?: number | null
+    } = {},
+  ) => postLong<PipelineRun>(`/lab/pipeline/runs/${id}/rerun`, body),
+  /** 两轮运行差异：草稿增改删 + 测试点增删 + 人工介入程度。 */
+  pipelineDiff: (id: number, compareTo: number) =>
+    get<PipelineRunDiff>(`/lab/pipeline/runs/${id}/diff`, { compareTo } as never),
   prompt: (code: string) => get<PromptTemplate>(`/lab/prompts/${encodeURIComponent(code)}`),
   /** 保存自定义正文：存进库并覆盖磁盘默认模板。 */
   savePrompt: (code: string, text: string) =>

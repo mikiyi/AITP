@@ -1507,6 +1507,16 @@ def cancel_composite() -> Response:
 
 # ---------------- 需求测试流水线（V2.9.0 主线 2） ----------------
 
+def _dict_list(data: dict[str, Any], field: str) -> list[dict[str, Any]]:
+    """审阅工作台的批量入参统一是对象数组；缺字段按空数组处理，类型不对直接报错。"""
+    raw = data.get(field)
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+        raise AppError(ErrorCode.PARAM_ERROR, f"{field} 必须是对象数组")
+    return [dict(item) for item in raw]
+
+
 @bp.post("/pipeline/runs")
 def start_requirement_pipeline() -> Response:
     """需求→用例流水线：评审 → 测试点 → 用例 → 覆盖门禁，跑完进人工审核。"""
@@ -1555,9 +1565,12 @@ def list_requirement_pipeline_runs() -> Response:
     if project_id is None:
         raise AppError(ErrorCode.PARAM_ERROR, "缺少 projectId，无法列出流水线运行")
     status = str(request.args.get("status") or "").strip()
+    raw_requirement = str(request.args.get("requirementId") or "").strip()
+    requirement_id = int(raw_requirement) if raw_requirement.isdigit() else None
     page_num, page_size = page_args()
     payload = pipeline_service.list_runs(
-        conn, project_id, status=status, page_num=page_num, page_size=page_size
+        conn, project_id, status=status, requirement_id=requirement_id,
+        page_num=page_num, page_size=page_size
     )
     payload["list"] = attach_version_codes(conn, payload["list"])
     return ok(payload)
@@ -1608,13 +1621,25 @@ def adopt_requirement_pipeline_run(pk: str) -> Response:
         ):
             raise AppError(ErrorCode.PARAM_ERROR, "caseIndexes 必须是整数数组")
         selected_indexes = [int(item) for item in raw_indexes]
-    run = pipeline_service.adopt_run(conn, run_id, selected_indexes=selected_indexes)
+    testpoint_keys: list[str] | None = None
+    if "testpointKeys" in data:
+        raw_keys = data.get("testpointKeys")
+        if not isinstance(raw_keys, list) or not all(
+            isinstance(item, str) for item in raw_keys
+        ):
+            raise AppError(ErrorCode.PARAM_ERROR, "testpointKeys 必须是字符串数组")
+        testpoint_keys = [item.strip() for item in raw_keys if item.strip()]
+    run = pipeline_service.adopt_run(
+        conn, run_id, selected_indexes=selected_indexes, testpoint_keys=testpoint_keys
+    )
     commit(conn)
     adopted = run.get("adopted") or {}
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_TEST_CASE, run_id,
           "采纳需求流水线产物",
           {"runId": run_id, "casesCreated": adopted.get("casesCreated"),
-           "modulesCreated": adopted.get("modulesCreated")})
+           "modulesCreated": adopted.get("modulesCreated"),
+           "testpoints": adopted.get("testpoints"),
+           "caseOrigins": (adopted.get("caseOrigins") or {}).get("manual")})
     return ok(run)
 
 
@@ -1628,6 +1653,119 @@ def cancel_requirement_pipeline_run(pk: str) -> Response:
     audit(conn, audit_service.AUDIT_ACTION_CANCEL, audit_service.RESOURCE_AI_TASK, run_id,
           "取消需求流水线", {"runId": run_id})
     return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/review-items")
+def save_pipeline_review_items(pk: str) -> Response:
+    """逐条判定评审意见（认可 / 有异议 / 豁免），豁免必须写理由。"""
+    conn = db()
+    run_id = path_int(pk)
+    items = _dict_list(body(), "items")
+    run = pipeline_service.save_review_items(conn, run_id, items)
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_REVIEW, audit_service.RESOURCE_AI_TASK, run_id,
+          "流水线逐条评审", {"runId": run_id, "count": len(items)})
+    return ok(run)
+
+
+@bp.put("/pipeline/runs/<pk>/clarifications")
+def save_pipeline_clarifications(pk: str) -> Response:
+    """保存待确认问题的处理与验收标准的勾选/编辑，两个人工补充入口共用。"""
+    conn = db()
+    run_id = path_int(pk)
+    data = body()
+    questions = _dict_list(data, "questions") if "questions" in data else None
+    criteria = _dict_list(data, "criteria") if "criteria" in data else None
+    run = pipeline_service.save_clarifications(
+        conn, run_id, questions=questions, criteria=criteria
+    )
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_AI_TASK, run_id,
+          "保存流水线澄清", {
+              "runId": run_id,
+              "questions": len(questions or []),
+              "criteria": len(criteria or []),
+          })
+    return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/clarifications/sync")
+def sync_pipeline_clarifications(pk: str) -> Response:
+    """把已澄清的问题与已勾选的验收标准回写需求正文，增补项与需求双向留痕。"""
+    conn = db()
+    run_id = path_int(pk)
+    run = pipeline_service.sync_clarifications(conn, run_id)
+    commit(conn)
+    sync = run.get("clarificationSync") or {}
+    audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_REQUIREMENT,
+          int(sync.get("requirementId") or 0), "流水线澄清回写需求",
+          {"runId": run_id, "requirementId": sync.get("requirementId"),
+           "questions": sync.get("questions"), "criteria": sync.get("criteria")})
+    return ok(run)
+
+
+@bp.put("/pipeline/runs/<pk>/drafts")
+def save_pipeline_drafts(pk: str) -> Response:
+    """用例草稿行内编辑与人工补一条；服务端按原始快照打 ai / ai_edited / manual 标签。"""
+    conn = db()
+    run_id = path_int(pk)
+    cases = _dict_list(body(), "cases")
+    run = pipeline_service.save_drafts(conn, run_id, cases)
+    commit(conn)
+    revision = run.get("draftRevision") or {}
+    audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_AI_TASK, run_id,
+          "修订流水线用例草稿", {
+              "runId": run_id, "total": revision.get("total"),
+              "aiEdited": revision.get("aiEdited"), "manual": revision.get("manual"),
+          })
+    return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/gate/waive")
+def waive_pipeline_gate(pk: str) -> Response:
+    """覆盖门禁阻断后的放行入口：写理由、留审计，运行回到待审核。"""
+    conn = db()
+    run_id = path_int(pk)
+    reason = require_str(body().get("reason"), "reason", 500)
+    run = pipeline_service.waive_gate(conn, run_id, reason)
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_REVIEW, audit_service.RESOURCE_AI_TASK, run_id,
+          "豁免流水线覆盖门禁", {"runId": run_id, "reason": reason[:200]})
+    return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/rerun")
+def rerun_pipeline_run(pk: str) -> Response:
+    """带修订重跑：默认沿用上一轮评审结论与人工判定，只重跑测试点与用例生成。"""
+    conn = db()
+    run_id = path_int(pk)
+    data = body()
+    gate_mode = str(data.get("gateMode") or "").strip()
+    if gate_mode and gate_mode not in (pipeline_service.GATE_WARN, pipeline_service.GATE_BLOCK):
+        raise AppError(ErrorCode.PARAM_ERROR, "gateMode 只能是 warn 或 block")
+    run = pipeline_service.rerun_run(
+        conn, run_id,
+        gate_mode=gate_mode,
+        profile_id=_optional_int(data.get("profileId"), "profileId"),
+        reuse_revisions=bool(data.get("reuseRevisions", True)),
+        dedup_mode=str(data.get("dedupMode") or "").strip() or None,
+    )
+    run = attach_version_codes(conn, [run])[0]
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
+          int(run["id"]), f"需求流水线重跑 #{run_id}",
+          {"runId": run["id"], "parentRunId": run_id,
+           "reuseRevisions": bool(data.get("reuseRevisions", True))})
+    return ok(run)
+
+
+@bp.get("/pipeline/runs/<pk>/diff")
+def diff_pipeline_run(pk: str) -> Response:
+    """两轮运行差异：用例草稿增改删 + 测试点叶子增删 + 本轮人工介入程度。"""
+    conn = db()
+    run_id = path_int(pk)
+    compare_to = require_int(request.args.get("compareTo"), "compareTo")
+    return ok(pipeline_service.diff_runs(conn, run_id, compare_to))
 
 
 # ---------------- 会话与任务 ----------------

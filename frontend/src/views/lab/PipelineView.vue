@@ -67,18 +67,21 @@
               :class="{ 'is-active': loadedEntry?.id === entry.id }"
             >
               <div class="saved-entry__main">
-                <span class="saved-entry__name">{{ entry.name }}</span>
+                <div class="saved-entry__title">
+                  <el-tag size="small" :type="entryStatusMeta(entry.status).type" effect="plain">
+                    {{ entryStatusMeta(entry.status).text }}
+                  </el-tag>
+                  <span class="saved-entry__name">{{ entry.name }}</span>
+                </div>
                 <span class="muted saved-entry__meta">
-                  {{ entry.workflow?.length ?? 0 }} 步 · v{{ entry.version }} ·
-                  {{ entryStatusText(entry.status) }}
+                  {{ entry.workflow?.length ?? 0 }} 步 · v{{ entry.version }}
                 </span>
               </div>
               <div class="saved-entry__actions">
-                <el-button link type="primary" :disabled="entry.status === 'published'" @click="loadEntry(entry)">载入</el-button>
-                <el-button link :disabled="entry.status === 'published'" @click="publishEntry(entry)">
-                  发布
-                </el-button>
+                <el-button link type="primary" :disabled="entry.status !== 'draft'" @click="loadEntry(entry)">载入</el-button>
+                <el-button v-if="entry.status === 'draft'" link @click="publishEntry(entry)">发布</el-button>
                 <el-button link type="primary" @click="copyEntry(entry)">复制</el-button>
+                <el-button v-if="entry.status !== 'archived'" link @click="archiveEntry(entry)">归档</el-button>
                 <el-button link type="danger" :disabled="entry.status === 'published'" @click="removeEntry(entry)">删除</el-button>
               </div>
             </div>
@@ -87,7 +90,8 @@
             </span>
           </div>
           <p class="muted saved-panel__hint">
-            草稿可载入继续改参数再执行；发布即终态，锁定编辑与删除，如需调整请新建编排。
+            草稿可载入继续改参数再执行；发布即终态，锁定编辑与删除，如需调整请新建编排；
+            不再使用的草稿或已发布编排可归档，归档后锁定编辑，可在状态筛选「已归档」中找回。
           </p>
         </div>
 
@@ -181,18 +185,75 @@
 
             <div class="step-card__body">
               <el-form label-width="110px" label-position="right" size="small">
-                <el-form-item v-for="name in requiredOf(step)" :key="`r-${name}`" :label="variableLabel(step.capability, name)">
+                <el-form-item
+                  v-for="item in stepFields(step)"
+                  :key="item.field.name"
+                  :label="item.field.label"
+                  :required="item.required"
+                >
+                  <el-select
+                    v-if="item.field.type === 'select'"
+                    v-model="step.variables[item.field.name]"
+                    class="step-field"
+                    filterable
+                    allow-create
+                    default-first-option
+                    clearable
+                    :placeholder="fieldPlaceholder(item)"
+                  >
+                    <el-option
+                      v-for="option in visibleOptions(item.field, stepContext(step))"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                  <el-select
+                    v-else-if="item.field.type === 'multiselect'"
+                    :model-value="splitList(step.variables[item.field.name])"
+                    class="step-field"
+                    multiple
+                    filterable
+                    allow-create
+                    default-first-option
+                    collapse-tags
+                    collapse-tags-tooltip
+                    :placeholder="fieldPlaceholder(item)"
+                    @update:model-value="setMultiValue(step, item.field.name, $event)"
+                  >
+                    <el-option
+                      v-for="option in visibleOptions(item.field, stepContext(step))"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                  <el-autocomplete
+                    v-else-if="item.field.type === 'project'"
+                    v-model="step.variables[item.field.name]"
+                    class="step-field"
+                    :fetch-suggestions="projectSuggestions"
+                    :trigger-on-focus="true"
+                    clearable
+                    :placeholder="fieldPlaceholder(item)"
+                  />
                   <el-input
-                    v-model="step.variables[name]"
+                    v-else-if="item.field.type === 'number'"
+                    v-model="step.variables[item.field.name]"
+                    type="number"
+                    :placeholder="fieldPlaceholder(item)"
+                  />
+                  <el-input
+                    v-else-if="item.field.type === 'textarea'"
+                    v-model="step.variables[item.field.name]"
                     type="textarea"
                     :rows="stepsFullscreen ? 6 : 3"
-                    :placeholder="textareaHint(`请输入${variableLabel(step.capability, name)}（必填）`)"
+                    :placeholder="textareaHint(fieldPlaceholder(item))"
                   />
-                </el-form-item>
-                <el-form-item v-for="name in optionalOf(step)" :key="`o-${name}`" :label="variableLabel(step.capability, name)">
                   <el-input
-                    v-model="step.variables[name]"
-                    :placeholder="`可选：${variableLabel(step.capability, name)}`"
+                    v-else
+                    v-model="step.variables[item.field.name]"
+                    :placeholder="fieldPlaceholder(item)"
                   />
                 </el-form-item>
                 <el-form-item label="功能点">
@@ -331,6 +392,20 @@
                       {{ requirementStatusText(item.status) }}
                     </el-tag>
                   </el-option>
+                  <template #header>
+                    <div class="req-select__header">
+                      <span class="muted">当前项目共 {{ requirementOptions.length }} 条需求</span>
+                      <el-button
+                        link
+                        type="primary"
+                        :icon="Refresh"
+                        :loading="requirementsLoading"
+                        @click="refreshRequirementScope"
+                      >
+                        刷新
+                      </el-button>
+                    </div>
+                  </template>
                 </el-select>
               </el-form-item>
               <el-form-item label="目标版本">
@@ -472,9 +547,20 @@
                   <el-tag size="small" :type="runStatusMeta(selectedRun.status).type">
                     {{ runStatusMeta(selectedRun.status).text }}
                   </el-tag>
-                  <el-tag size="small" :type="reviewStatusMeta(selectedRun.reviewStatus).type" effect="plain">
+                  <el-tag
+                    v-if="selectedRun.status === 'awaiting_review' && selectedRun.reviewStatus === 'pending'"
+                    size="small"
+                    :type="reviewStatusMeta(selectedRun.reviewStatus).type"
+                    effect="plain"
+                  >
                     {{ reviewStatusMeta(selectedRun.reviewStatus).text }}
                   </el-tag>
+                  <el-tag v-if="(selectedRun.revisionRound ?? 1) > 1" size="small" type="info" effect="plain">
+                    第 {{ selectedRun.revisionRound }} 轮
+                  </el-tag>
+                  <el-button v-if="selectedRun.parentRunId" text size="small" @click="jumpToParentRun">
+                    上一轮 #{{ selectedRun.parentRunId }}
+                  </el-button>
                 </h3>
                 <p class="muted req-detail__sub">
                   需求：{{ selectedRun.requirementTitle || '-' }}
@@ -484,6 +570,23 @@
               </div>
               <div class="req-detail__actions">
                 <el-button
+                  v-if="canOpenReview"
+                  type="primary"
+                  :icon="View"
+                  @click="reviewVisible = true"
+                >
+                  全屏审阅
+                </el-button>
+                <el-button
+                  v-if="gateBlockedSelected"
+                  type="warning"
+                  :icon="MagicStick"
+                  :loading="actionLoading"
+                  @click="waiveGateQuick"
+                >
+                  门禁豁免
+                </el-button>
+                <el-button
                   v-if="selectedRun.status === 'running'"
                   type="warning"
                   :icon="CircleClose"
@@ -492,9 +595,9 @@
                 >
                   取消运行
                 </el-button>
-                <template v-if="selectedRun.status === 'awaiting_review'">
+                <template v-if="selectedRun.status === 'awaiting_review' || selectedRun.status === 'approved'">
                   <el-button
-                    v-if="selectedRun.reviewStatus === 'pending'"
+                    v-if="selectedRun.status === 'awaiting_review' && selectedRun.reviewStatus === 'pending'"
                     type="success"
                     :icon="Check"
                     :loading="actionLoading"
@@ -503,7 +606,7 @@
                     评审通过
                   </el-button>
                   <el-button
-                    v-if="selectedRun.reviewStatus === 'pending'"
+                    v-if="selectedRun.status === 'awaiting_review' && selectedRun.reviewStatus === 'pending'"
                     type="danger"
                     plain
                     :icon="CircleClose"
@@ -513,7 +616,8 @@
                     评审驳回
                   </el-button>
                   <el-button
-                    v-if="selectedRun.reviewStatus === 'approved'"
+                    v-if="selectedRun.status === 'approved'
+                      || (selectedRun.status === 'awaiting_review' && selectedRun.reviewStatus === 'approved')"
                     type="primary"
                     :icon="Promotion"
                     :loading="actionLoading"
@@ -881,11 +985,19 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <PipelineReviewWorkbench
+      v-model="reviewVisible"
+      :run-id="selectedRunId"
+      :run="selectedRun"
+      @updated="onWorkbenchUpdated"
+      @rerun="onWorkbenchRerun"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -899,6 +1011,7 @@ import {
   MagicStick,
   Plus,
   Promotion,
+  Refresh,
   RefreshLeft,
   Setting,
   Top,
@@ -906,11 +1019,19 @@ import {
 } from '@element-plus/icons-vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
+import PipelineReviewWorkbench from './PipelineReviewWorkbench.vue'
 import { attachmentApi, labApi, requirementApi, workbenchApi } from '@/api'
 import { useProjectVersionOptions } from '@/composables/useProjectOptions'
 import { caseTypeText, dateTimeText, percentText } from '@/utils/format'
 import { textareaHint } from '@/utils/inputHints'
-import { buildPreflightVariables, CAPABILITY_FORMS, variableLabel } from './capabilityForms'
+import {
+  buildPreflightVariables,
+  CAPABILITY_FORMS,
+  optionPromptText,
+  variableLabel,
+  visibleOptions,
+} from './capabilityForms'
+import type { CapabilityField } from './capabilityForms'
 import { useAiGuardStore } from '@/stores/aiGuard'
 import type {
   BusinessAttachment,
@@ -999,6 +1120,8 @@ const requirementStatusOptions = [
 const runStatusOptions = [
   { value: 'running', label: '执行中' },
   { value: 'awaiting_review', label: '待审核' },
+  { value: 'approved', label: '评审通过' },
+  { value: 'rejected', label: '评审驳回' },
   { value: 'adopted', label: '已采纳' },
   { value: 'failed', label: '失败' },
   { value: 'cancelled', label: '已取消' },
@@ -1039,6 +1162,10 @@ function runStatusMeta(
       return { text: '执行中', type: 'warning' }
     case 'awaiting_review':
       return { text: '待审核', type: 'warning' }
+    case 'approved':
+      return { text: '评审通过', type: 'success' }
+    case 'rejected':
+      return { text: '评审驳回', type: 'danger' }
     case 'adopted':
       return { text: '已采纳', type: 'success' }
     case 'failed':
@@ -1060,20 +1187,66 @@ function capabilityLabel(code: string): string {
   return labStore.capabilities.find((item) => item.code === code)?.label ?? code
 }
 
-async function loadRequirements(): Promise<void> {
+async function loadRequirementAttachments(id: number | null): Promise<void> {
+  requirementAttachments.value = []
+  if (!id) return
+  try {
+    const result = await attachmentApi.list('requirement', id)
+    requirementAttachments.value = result.list
+  } catch {
+    requirementAttachments.value = []
+  }
+}
+
+let requirementLoadSeq = 0
+
+/**
+ * keepSelection＝返回本页时的增量刷新：不能把用户已选的需求连带清掉。
+ *
+ * 不预先清空选中项：页面初始化与项目切换可能同时触发多次加载，先清空会让
+ * 「刚选中就被后到的加载清掉」。新列表回来后由 resync 按 id 判断是否还存在，
+ * 切项目时旧需求自然落不到新列表里再清空。
+ */
+async function loadRequirements(keepSelection = false): Promise<void> {
   const pid = appStore.currentProjectId
-  requirementOptions.value = []
-  selectedRequirementId.value = null
-  if (!pid) return
+  const previous = keepSelection
+    ? requirementOptions.value.find((item) => item.id === selectedRequirementId.value)
+    : undefined
+  if (!pid) {
+    requirementOptions.value = []
+    selectedRequirementId.value = null
+    return
+  }
+  const seq = ++requirementLoadSeq
   requirementsLoading.value = true
   try {
     const page = await requirementApi.list({ projectId: pid, pageSize: 100 })
+    // 过期响应（项目已切走 / 已有更新的加载）直接丢弃，避免覆盖新列表
+    if (seq !== requirementLoadSeq || pid !== appStore.currentProjectId) return
     requirementOptions.value = page.list ?? []
+    await resyncSelectedRequirement(previous)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载需求失败')
   } finally {
-    requirementsLoading.value = false
+    if (seq === requirementLoadSeq) requirementsLoading.value = false
   }
+}
+
+async function resyncSelectedRequirement(
+  previous: Requirement | undefined,
+): Promise<void> {
+  const id = selectedRequirementId.value
+  if (id == null) return
+  const latest = requirementOptions.value.find((item) => item.id === id)
+  if (!latest) {
+    selectedRequirementId.value = null
+    return
+  }
+  // 用户没手动改过目标版本时才跟随需求，否则会把他在本页的选择覆盖掉
+  if (previous && (previous.versionId ?? null) === selectedVersionId.value) {
+    selectedVersionId.value = latest.versionId ?? null
+  }
+  await loadRequirementAttachments(id)
 }
 
 async function loadRuns(): Promise<void> {
@@ -1103,6 +1276,17 @@ async function ensureRequirementData(): Promise<void> {
   reqDataProjectId.value = appStore.currentProjectId
 }
 
+/** 增量重拉：只补数据、不清用户已填的表单。 */
+async function refreshRequirementScope(): Promise<void> {
+  await Promise.all([
+    loadRequirements(true),
+    loadVersionOptions(),
+    loadRuns(),
+    labStore.loadModuleOptions(appStore.currentProjectId ?? undefined),
+  ])
+  reqDataProjectId.value = appStore.currentProjectId
+}
+
 const attachmentCounts = computed(() => ({
   files: requirementAttachments.value.filter((item) => item.kind === 'file').length,
   images: requirementAttachments.value.filter((item) => item.kind === 'image').length,
@@ -1129,17 +1313,10 @@ const attachmentEvidence = computed<AttachmentSummary | null>(() => {
 watch(selectedRequirementId, async (id) => {
   const matched = requirementOptions.value.find((item) => item.id === id)
   selectedVersionId.value = matched?.versionId ?? null
-  requirementAttachments.value = []
-  if (!id) return
-  try {
-    const result = await attachmentApi.list('requirement', id)
-    requirementAttachments.value = result.list
-  } catch {
-    requirementAttachments.value = []
-  }
+  await loadRequirementAttachments(id)
 })
 
-async function selectRun(run: PipelineRun): Promise<void> {
+async function selectRun(run: { id: number }): Promise<void> {
   const pid = appStore.currentProjectId
   if (!pid) return
   selectedRunId.value = run.id
@@ -1151,6 +1328,72 @@ async function selectRun(run: PipelineRun): Promise<void> {
   } finally {
     detailLoading.value = false
   }
+}
+
+// ---------------- 审阅工作台入口 ----------------
+
+const reviewVisible = ref(false)
+
+const canOpenReview = computed(() => {
+  const status = selectedRun.value?.status
+  return status === 'awaiting_review' || status === 'approved'
+    || status === 'rejected' || status === 'adopted' || status === 'failed'
+})
+
+const gateBlockedSelected = computed(() => {
+  const run = selectedRun.value
+  if (!run || run.status !== 'failed') return false
+  const gate = run.gate as { passed?: boolean } | undefined
+  return gate?.passed === false
+})
+
+async function jumpToParentRun(): Promise<void> {
+  const parentId = selectedRun.value?.parentRunId
+  if (parentId) await selectRun({ id: parentId })
+}
+
+async function waiveGateQuick(): Promise<void> {
+  const run = selectedRun.value
+  if (!run) return
+  try {
+    const { value } = await ElMessageBox.prompt('填写豁免理由（会写入审计）', '覆盖门禁豁免', {
+      confirmButtonText: '豁免并转入审核',
+      cancelButtonText: '取消',
+      inputPlaceholder: '例如：低优测试点本期不覆盖，已人工确认',
+      inputValidator: (text: string) => (text.trim() ? true : '请填写豁免理由'),
+    })
+    actionLoading.value = true
+    selectedRun.value = await labApi.waivePipelineGate(run.id, value)
+    await loadRuns()
+    ElMessage.success('已豁免并转入人工审核')
+  } catch (err) {
+    if (err !== 'cancel') ElMessage.error(err instanceof Error ? err.message : '豁免失败')
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function onWorkbenchUpdated(run: PipelineRun): Promise<void> {
+  if (selectedRun.value?.id === run.id) selectedRun.value = run
+  await loadRuns()
+}
+
+async function onWorkbenchRerun(run: PipelineRun): Promise<void> {
+  await loadRuns()
+  await selectRun(run)
+  reviewVisible.value = true
+}
+
+/** 需求页「查看运行」跳过来时按 query 选中运行；用完摘掉 runId，避免再次激活时覆盖用户当前选择。 */
+async function applyRunQuery(): Promise<void> {
+  const requirementId = Number(route.query.requirementId ?? 0)
+  const runId = Number(route.query.runId ?? 0)
+  if (requirementId) selectedRequirementId.value = requirementId
+  if (!runId) return
+  await selectRun({ id: runId })
+  const query = { ...route.query }
+  delete query.runId
+  await router.replace({ path: route.path, query })
 }
 
 async function startRequirementPipeline(): Promise<void> {
@@ -1362,10 +1605,11 @@ const dedupCards = computed<Array<{ key: string; title: string; conclusion: LabD
   ]
 })
 
-/** 只有待审核且评审通过的运行才能勾选采纳；其余状态表格只读。 */
+/** 评审通过（含迁移前 pending 主状态的旧数据）才能勾选采纳；其余状态表格只读。 */
 const canAdoptDrafts = computed(
   () =>
-    selectedRun.value?.status === 'awaiting_review' &&
+    (selectedRun.value?.status === 'approved'
+      || selectedRun.value?.status === 'awaiting_review') &&
     selectedRun.value?.reviewStatus === 'approved',
 )
 
@@ -1483,6 +1727,9 @@ watch(
 watch(
   () => appStore.currentProjectId,
   () => {
+    // 项目切换先同步清掉旧项目的需求选择；同项目的重复加载由 loadRequirements 做序号保护
+    requirementOptions.value = []
+    selectedRequirementId.value = null
     if (mode.value !== 'requirement') {
       reqDataProjectId.value = null
       return
@@ -1529,6 +1776,114 @@ function requiredOf(step: StepForm): string[] {
 
 function optionalOf(step: StepForm): string[] {
   return varMap[step.capability]?.optional ?? []
+}
+
+interface StepField {
+  field: CapabilityField
+  required: boolean
+}
+
+/** 多选变量在表单里存成逗号分隔字符串，渲染与提交时再拆回数组。 */
+function splitList(value: unknown): string[] {
+  return String(value ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function setMultiValue(step: StepForm, name: string, value: unknown): void {
+  step.variables[name] = (Array.isArray(value) ? value : splitList(value)).join(',')
+}
+
+/** 提交给模型前把下拉值转成可读文本；多选仍用顿号连接，避免模型把序号当步骤。 */
+function buildRunVariables(step: StepForm): Record<string, string> {
+  const defs = new Map(
+    (CAPABILITY_FORMS[step.capability] ?? []).map((field) => [field.name, field]),
+  )
+  const variables: Record<string, string> = {}
+  Object.entries(step.variables).forEach(([name, value]) => {
+    if (!String(value ?? '').trim()) return
+    const field = defs.get(name)
+    if (!field) {
+      variables[name] = String(value)
+      return
+    }
+    if (field.type === 'multiselect') {
+      variables[name] = splitList(value)
+        .map((item) => optionPromptText(field, item))
+        .join('、')
+      return
+    }
+    variables[name] = field.type === 'select'
+      ? optionPromptText(field, String(value))
+      : String(value)
+  })
+  return variables
+}
+
+/** 联动判断用的上下文：多选字段还原成数组，框架候选项才能按平台收窄。 */
+function stepContext(step: StepForm): Record<string, string | string[]> {
+  const context: Record<string, string | string[]> = { ...step.variables }
+  ;(CAPABILITY_FORMS[step.capability] ?? []).forEach((field) => {
+    if (field.type === 'multiselect') {
+      context[field.name] = splitList(step.variables[field.name])
+    }
+  })
+  return context
+}
+
+/**
+ * 步骤要展示的字段：优先用能力表单里的类型定义（下拉 / 多选 / 项目 / 数字），
+ * 提示词模板里额外声明的变量没有表单定义时退回文本框，避免丢变量。
+ */
+function stepFields(step: StepForm): StepField[] {
+  const required = new Set(requiredOf(step))
+  const optional = new Set(optionalOf(step))
+  const defs = CAPABILITY_FORMS[step.capability] ?? []
+  const defMap = new Map(defs.map((field) => [field.name, field]))
+  const picked: Array<{ name: string; required: boolean }> = []
+  defs.forEach((field) => {
+    if (required.has(field.name) || optional.has(field.name)) {
+      picked.push({ name: field.name, required: required.has(field.name) })
+    }
+  })
+  ;[...required, ...optional].forEach((name) => {
+    if (!defMap.has(name)) {
+      picked.push({ name, required: required.has(name) })
+    }
+  })
+  return picked
+    .map(({ name, required: isRequired }): StepField => ({
+      field: defMap.get(name) ?? {
+        name,
+        label: variableLabel(step.capability, name),
+        type: isRequired ? 'textarea' : 'text',
+      },
+      required: isRequired,
+    }))
+    .filter(({ field }) => {
+      if (!field.dependsOn) return true
+      return field.dependsOn.values.includes(String(step.variables[field.dependsOn.field] ?? ''))
+    })
+}
+
+function fieldPlaceholder(item: StepField): string {
+  if (item.field.placeholder) {
+    return item.field.placeholder
+  }
+  const custom = ['select', 'multiselect', 'project'].includes(item.field.type)
+  const action = custom ? '选择或输入' : '请输入'
+  return item.required ? `${action}${item.field.label}（必填）` : `可选：${item.field.label}`
+}
+
+/** 项目名称：下拉列出已有项目，同时允许直接输入新名称。 */
+function projectSuggestions(query: string, cb: (items: Array<{ value: string }>) => void): void {
+  const keyword = query.trim().toLowerCase()
+  cb(
+    appStore.projects
+      .filter((item) => !keyword || item.name.toLowerCase().includes(keyword))
+      .map((item) => ({ value: item.name })),
+  )
 }
 
 function labelOf(capability: string): string {
@@ -1597,12 +1952,16 @@ function move(index: number, delta: number): void {
   list.splice(target, 0, item)
 }
 
-/** 能力变了就换一套变量；保留同名变量里已填的内容。 */
+function defaultOf(capability: string, name: string): string {
+  return (CAPABILITY_FORMS[capability] ?? []).find((field) => field.name === name)?.defaultValue ?? ''
+}
+
+/** 能力变了就换一套变量；保留同名变量里已填的内容，新字段带出表单默认值。 */
 function syncVariables(step: StepForm): void {
   const names = [...requiredOf(step), ...optionalOf(step)]
   const next: Record<string, string> = {}
   names.forEach((name) => {
-    next[name] = step.variables[name] ?? ''
+    next[name] = step.variables[name] || defaultOf(step.capability, name)
   })
   step.variables = next
 }
@@ -1621,10 +1980,13 @@ function resetSteps(): void {
   loadedEntry.value = null
 }
 
-function entryStatusText(status: string): string {
-  if (status === 'published') return '已发布'
-  if (status === 'archived') return '已归档'
-  return '草稿'
+function entryStatusMeta(status: string): {
+  text: string
+  type: 'info' | 'success' | 'warning'
+} {
+  if (status === 'published') return { text: '已发布', type: 'success' }
+  if (status === 'archived') return { text: '已归档', type: 'warning' }
+  return { text: '草稿', type: 'info' }
 }
 
 async function loadEntries(): Promise<void> {
@@ -1707,14 +2069,18 @@ async function saveEntry(): Promise<void> {
 function ensureVariables(step: StepForm): void {
   ;[...requiredOf(step), ...optionalOf(step)].forEach((name) => {
     if (!(name in step.variables)) {
-      step.variables[name] = ''
+      step.variables[name] = defaultOf(step.capability, name)
     }
   })
 }
 
 async function loadEntry(entry: WorkbenchEntry): Promise<void> {
-  if (entry.status === 'published') {
-    ElMessage.warning('已发布的编排为终态，不能载入编辑；如需调整请新建编排')
+  if (entry.status !== 'draft') {
+    ElMessage.warning(
+      entry.status === 'archived'
+        ? '已归档的编排为终态，不能载入编辑；可复制后新建编排'
+        : '已发布的编排为终态，不能载入编辑；如需调整请新建编排',
+    )
     return
   }
   result.value = null
@@ -1764,6 +2130,28 @@ async function publishEntry(entry: WorkbenchEntry): Promise<void> {
     }
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '发布失败')
+  }
+}
+
+async function archiveEntry(entry: WorkbenchEntry): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `归档编排「${entry.name}」？归档后锁定编辑并移出在用列表，可在状态筛选「已归档」中找回。`,
+      '归档编排',
+      { type: 'warning', confirmButtonText: '归档', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await workbenchApi.archiveEntry(entry.id)
+    if (loadedEntry.value?.id === entry.id) {
+      loadedEntry.value = null
+    }
+    ElMessage.success('已归档')
+    await loadEntries()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '归档失败')
   }
 }
 
@@ -1970,9 +2358,7 @@ async function run(): Promise<void> {
       capability: step.capability,
       name: step.name || labelOf(step.capability),
       moduleId: step.moduleId,
-      variables: Object.fromEntries(
-        Object.entries(step.variables).filter(([, value]) => String(value ?? '').trim()),
-      ),
+      variables: buildRunVariables(step),
     }))
     result.value = await labApi.compositeRun({
       steps: payload,
@@ -2057,11 +2443,30 @@ onMounted(async () => {
     })
   })
   await loadEntries()
-  if (mode.value === 'requirement') await ensureRequirementData()
+  if (mode.value === 'requirement') {
+    await ensureRequirementData()
+    await applyRunQuery()
+  }
   preflightText.value = String(route.query.text ?? '')
   if (route.query.auto === '1' && preflightText.value.trim()) {
     await confirmPreflight()
   }
+})
+
+let activatedOnce = false
+onActivated(() => {
+  // 页面被 keep-alive 按路径缓存，从需求/功能点页返回不会重新挂载：不重拉就看不到刚新增的资产
+  if (!activatedOnce) {
+    activatedOnce = true
+    return
+  }
+  if (mode.value !== 'requirement') {
+    reqDataProjectId.value = null
+    void labStore.loadModuleOptions(appStore.currentProjectId ?? undefined)
+    return
+  }
+  void refreshRequirementScope()
+  void applyRunQuery()
 })
 </script>
 
@@ -2122,6 +2527,13 @@ onMounted(async () => {
 .saved-entry__main {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+}
+
+.saved-entry__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -2226,6 +2638,10 @@ onMounted(async () => {
   padding: 10px 12px 2px;
 }
 
+.step-field {
+  width: 100%;
+}
+
 .add-step {
   width: 100%;
 }
@@ -2325,6 +2741,14 @@ onMounted(async () => {
 
 .req-runs__refresh {
   margin-left: auto;
+}
+
+.req-select__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
 }
 
 .req-run-list {

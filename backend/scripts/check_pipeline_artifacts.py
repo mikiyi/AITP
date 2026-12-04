@@ -628,24 +628,27 @@ def check_full_flow(api: Api, db_path: pathlib.Path) -> int:
     check("全链路-列表带出版本号", listed_run.get("versionCode") == "v2.9-gate",
           str(listed_run.get("versionCode")))
     detail = api.data("GET", f"/api/v1/lab/pipeline/runs/{run_id}?projectId={project_id}")
-    check("全链路-详情回读产物", len(detail["artifacts"]) == 5, str(len(detail["artifacts"])))
+    detail_types = [item["artifactType"] for item in detail["artifacts"]]
+    check("全链路-详情回读产物",
+          len(detail_types) >= 5 and len(detail_types) == len(set(detail_types)),
+          str(detail_types))
     _, blocked = api.call("GET", f"/api/v1/lab/pipeline/runs/{run_id}?projectId={other_id}")
     check("全链路-跨项目详情按不存在处理", blocked.get("code") == ErrorCode.RESOURCE_NOT_FOUND,
           str(blocked.get("code")))
 
-    # 未评审 / 驳回不得采纳
+    # 未评审不得采纳；评审通过翻转主状态；结论为终态（驳回翻转语义由 check_pipeline_review 覆盖）
     _, err_pending = api.call("POST", f"/api/v1/lab/pipeline/runs/{run_id}/adopt", {})
     check("全链路-未评审采纳被拒", err_pending.get("code") == ErrorCode.ILLEGAL_OPERATION,
           str(err_pending.get("code")))
-    rejected = api.data("POST", f"/api/v1/lab/pipeline/runs/{run_id}/review",
-                        {"decision": "rejected", "comment": "用例不够"})
-    check("全链路-驳回落库", rejected["reviewStatus"] == "rejected", str(rejected.get("reviewStatus")))
-    _, err_reject = api.call("POST", f"/api/v1/lab/pipeline/runs/{run_id}/adopt", {})
-    check("全链路-驳回后采纳被拒", err_reject.get("code") == ErrorCode.ILLEGAL_OPERATION,
-          str(err_reject.get("code")))
     approved = api.data("POST", f"/api/v1/lab/pipeline/runs/{run_id}/review",
                         {"decision": "approved", "comment": "通过"})
     check("全链路-通过评审", approved["reviewStatus"] == "approved", str(approved.get("reviewStatus")))
+    check("全链路-通过后运行主状态翻转", approved["status"] == "approved",
+          str(approved.get("status")))
+    _, err_replay = api.call("POST", f"/api/v1/lab/pipeline/runs/{run_id}/review",
+                             {"decision": "rejected", "comment": "想改写结论"})
+    check("全链路-评审结论终态不可改写", err_replay.get("code") == ErrorCode.ILLEGAL_OPERATION,
+          str(err_replay.get("code")))
 
     # 采纳物化
     adopted = api.data("POST", f"/api/v1/lab/pipeline/runs/{run_id}/adopt", {})
