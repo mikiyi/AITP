@@ -18,6 +18,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from ..ai import cost as ai_cost
 from ..ai.capability_codes import (
+    BINDABLE_CAPABILITIES,
     CAPABILITIES,
     CAP_PROMPT_OPTIMIZE,
     OUTPUT_JSON,
@@ -1179,6 +1180,7 @@ def capability_cards(codes: Iterable[str] | None = None) -> list[dict[str, Any]]
     for code in codes:
         card = capability_card(CAPABILITIES[code])
         card["useCount"] = use_counts.get(code, 0)
+        card["bindable"] = code in BINDABLE_CAPABILITIES
         result.append(card)
     return result
 

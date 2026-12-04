@@ -335,7 +335,7 @@ async function loadCapabilities(nodeId: number): Promise<void> {
       boundMap.set(item.capability, { enabled: item.enabled, promptCode: item.promptCode })
     })
     capabilities.value = (all as CapabilitySpec[])
-      .filter((item) => item.code !== 'prompt_optimize')
+      .filter((item) => item.bindable !== false)
       .map((item) => {
         const hit = boundMap.get(item.code)
         return {

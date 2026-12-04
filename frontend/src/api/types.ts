@@ -958,6 +958,8 @@ export interface CapabilitySpec {
   features: Array<{ key: string; label: string }>
   /** 该能力被使用的次数，用于能力卡片右上角标注使用频次。 */
   useCount?: number
+  /** 是否可挂到测试节点；提示词优化等工具型能力为 false */
+  bindable?: boolean
   /** 提示词库里的标题 */
   promptTitle: string
   /** 提示词库里的说明 */

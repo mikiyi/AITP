@@ -63,7 +63,7 @@ async function load(): Promise<void> {
   try {
     const [payload, specs] = await Promise.all([moduleApi.roleCapabilities(), labApi.capabilities()])
     roles.value = payload.roles ?? []
-    capabilities.value = (specs as CapabilitySpec[]).filter((item) => item.code !== 'prompt_optimize')
+    capabilities.value = (specs as CapabilitySpec[]).filter((item) => item.bindable !== false)
     const next: Record<string, Record<string, boolean>> = {}
     roles.value.forEach((role) => {
       const enabled = new Set(payload.bindings?.[role.role] ?? [])
