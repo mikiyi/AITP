@@ -639,6 +639,17 @@ def adopt_capability_output() -> Response:
     version_id = check_ref_project(
         conn, "biz_project_version", version_id, project_id, "项目版本", "versionId",
     )
+    if target not in ("requirement", "bug", "regression", "sql"):
+        raise AppError(
+            ErrorCode.PARAM_ERROR,
+            "target 只能是 requirement / bug / regression / sql",
+        )
+
+    record_id = _optional_int(data.get("recordId"), "recordId")
+    adopt_target = "sql_analysis" if target == "sql" else target
+    existing = ai_record_service.claim_adoption(conn, record_id, adopt_target)
+    if existing is not None:
+        return ok(existing)
 
     if target == "requirement":
         req_repo = RequirementRepository(conn)
@@ -713,17 +724,22 @@ def adopt_capability_output() -> Response:
         ))
         section = "regressions"
         resource = audit_service.RESOURCE_REGRESSION
-    else:
-        raise AppError(
-            ErrorCode.PARAM_ERROR,
-            "target 只能是 requirement / bug / regression / sql",
-        )
-
+    labels = {
+        "requirement": "需求", "bug": "缺陷", "regression": "回归清单", "sql": "SQL 分析",
+    }
+    payload = {"target": target, "id": new_id, "title": title}
+    ai_record_service.finish_adoption(
+        conn,
+        record_id,
+        adopt_target,
+        payload,
+        note=f"采纳为{labels[target]} #{new_id}",
+    )
     nav_badge_service.increase_for(conn, section)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CREATE, resource, new_id, title,
           {"capability": capability, "target": target})
-    return ok({"target": target, "id": new_id, "title": title})
+    return ok(payload)
 
 
 @bp.post("/output/export")
@@ -1217,13 +1233,24 @@ def _expired_stream_payload(task_id: int, after: int) -> dict[str, Any]:
     if finished:
         result = loads(row.get("result_json"), {}) or {}
         if status == "success":
+            # 回落帧必须把落库的审核状态原样带回：探索/修复建议等强制人审能力
+            # 刷新一次就被判成「无需复核」是红线问题；记录缺失时宁可要求复核。
+            record = conn.execute(
+                "SELECT id, review_required, dedup_json, mask_json FROM biz_ai_record"
+                " WHERE task_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1",
+                (task_id,),
+            ).fetchone()
             frames.append({
                 "seq": after + 1,
                 "type": FRAME_DONE,
                 "output": str(result.get("output") or ""),
                 "usage": result.get("usage") or {},
                 "model": str(result.get("model") or ""),
-                "reviewRequired": False,
+                "reviewRequired": bool(record["review_required"]) if record else True,
+                "reviewUnknown": record is None,
+                "recordId": int(record["id"]) if record else None,
+                "dedup": loads(record["dedup_json"], {}) if record else {},
+                "mask": loads(record["mask_json"], {}) if record else {},
             })
         else:
             frames.append({

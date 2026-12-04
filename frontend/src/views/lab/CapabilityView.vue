@@ -269,6 +269,7 @@
           <template v-if="outputTab === 'current'">
             <el-tag v-if="cancelled && !running" type="info" size="small">已取消</el-tag>
             <el-tag v-if="loadedRecordId" type="info" size="small">流水线产出 · 记录 #{{ loadedRecordId }}</el-tag>
+            <el-tag v-if="adoptedSummary" type="success" size="small">已采纳：{{ adoptedSummary }}</el-tag>
             <el-tag v-if="maskNotice" type="success" effect="plain" size="small">
               {{ maskNotice }}
             </el-tag>
@@ -296,10 +297,42 @@
           </template>
         </div>
 
+        <el-alert
+          v-if="outputTab === 'current' && outputIssue === 'interrupted'"
+          type="warning"
+          show-icon
+          :closable="false"
+          class="cap-output__issue"
+          title="产出不完整：本次执行已中断或取消"
+          description="采纳、导出等基于完整产出的操作已禁用。请重新生成；确需留档可先复制原文并自行核对截断位置。"
+        >
+          <el-button link type="warning" @click="copyInterruptedOutput">复制原文（需确认）</el-button>
+        </el-alert>
+        <el-alert
+          v-else-if="outputTab === 'current' && outputIssue === 'invalid_json'"
+          type="error"
+          show-icon
+          :closable="false"
+          class="cap-output__issue"
+          title="产出无法按 JSON 用例采纳"
+          description="导出可能仍可用；请切换「查看原文」定位格式问题，或重新生成后再采纳。"
+        >
+          <el-button link type="primary" @click="outputViewFormat = 'markdown'">查看原文</el-button>
+        </el-alert>
+        <el-alert
+          v-if="outputTab === 'current' && reviewUnknown && finished"
+          type="warning"
+          show-icon
+          :closable="false"
+          class="cap-output__issue"
+          title="审核状态未知"
+          description="本次落库的记录未带复核标记，请按强制人审能力处理：确认产出后再采纳/入库。"
+        />
+
         <!-- 产出物操作：都是对本次产出的处理，放在产出区而不是输入表单里 -->
         <div v-if="outputTab === 'current'" class="cap-output__actions">
-          <el-button :icon="CopyDocument" :disabled="!output" @click="copyOutput">复制</el-button>
-          <el-button :icon="Download" :disabled="!output" @click="download">下载</el-button>
+          <el-button :icon="CopyDocument" :disabled="!output || interrupted" @click="copyOutput">复制</el-button>
+          <el-button :icon="Download" :disabled="!output || interrupted" @click="download">下载</el-button>
           <el-button
             v-if="excelCapable"
             :icon="Grid"
@@ -327,28 +360,28 @@
           >
             导出 Xmind
           </el-button>
-          <el-button :icon="Collection" :disabled="!finished || !output" @click="saveToKnowledge">
+          <el-button :icon="Collection" :disabled="!finished || !output || isAdopted('knowledge')" @click="saveToKnowledge">
             加入知识库
           </el-button>
-          <el-button :icon="DocumentAdd" :disabled="!finished || !output" @click="openAdoptAsset('requirement')">
+          <el-button :icon="DocumentAdd" :disabled="!finished || !output || isAdopted('requirement')" @click="openAdoptAsset('requirement')">
             添加需求
           </el-button>
           <el-button
             :icon="Warning"
             type="warning"
             plain
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || isAdopted('bug')"
             @click="openAdoptAsset('bug')"
           >
             添加缺陷
           </el-button>
-          <el-button :icon="Refresh" :disabled="!finished || !output" @click="openAdoptAsset('regression')">
+          <el-button :icon="Refresh" :disabled="!finished || !output || isAdopted('regression')" @click="openAdoptAsset('regression')">
             添加回归清单
           </el-button>
           <el-button
             v-if="capability === 'sql_analysis'"
             :icon="DataLine"
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || isAdopted('sql_analysis')"
             @click="openAdoptAsset('sql')"
           >
             添加 SQL 分析
@@ -357,7 +390,7 @@
             v-if="spec?.adoptable"
             type="success"
             :icon="Select"
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || isAdopted('case')"
             @click="openAdopt"
           >
             采纳为用例
@@ -366,7 +399,7 @@
             v-if="capability === 'report_generation'"
             type="success"
             :icon="Select"
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || isAdopted('report')"
             @click="openAdoptReport"
           >
             采纳为报告
@@ -376,7 +409,7 @@
             :icon="FolderAdd"
             type="success"
             :loading="importingSqlScript"
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || isAdopted('sql_script')"
             @click="importToSqlScript"
           >
             添加为数据库脚本
@@ -386,7 +419,7 @@
             type="success"
             :icon="Odometer"
             :loading="importingScript"
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || isAdopted('automation_script')"
             @click="importToAutomation('performance')"
           >
             加入性能测试
@@ -396,7 +429,7 @@
             type="success"
             :icon="FolderAdd"
             :loading="importingScript"
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || isAdopted('automation_script')"
             @click="importToAutomation(automationCategory)"
           >
             添加为{{ automationScriptButtonLabel }}
@@ -867,7 +900,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
 import {
   Back,
@@ -919,6 +952,7 @@ import { useLabStore } from '@/stores/lab'
 import { textareaHint } from '@/utils/inputHints'
 import { dateTimeText } from '@/utils/format'
 import { CAPABILITY_FORMS, optionPromptText, primaryFieldOf, visibleFields, visibleOptions } from './capabilityForms'
+import { parseCaseArray, parseStructured, unwrapRecords } from '@/utils/casePayload'
 import { testpointToMindNodes } from './mindmap'
 
 const route = useRoute()
@@ -976,6 +1010,13 @@ const model = ref('')
 const latencyMs = ref(0)
 const egressWarning = ref('')
 const reviewRequired = ref(false)
+/** 回落帧没带回落库记录时的标记：复核状态未知按强制人审处理（宁可多审，不可漏审）。 */
+const reviewUnknown = ref(false)
+/** 本次产出已采纳过的资产类别：按钮直接禁用，后端 claim_adoption 幂等兜底双保险。 */
+const adoptedTargets = ref<string[]>([])
+/** 已采纳类别的摘要文案，产出区头部一次性展示（如「用例 × 5、需求」）。 */
+const adoptedSummaries = ref<string[]>([])
+const adoptedSummary = computed(() => adoptedSummaries.value.join('、'))
 const refs = ref<KnowledgeRef[]>([])
 const maskInfo = ref<MaskInfo | null>(null)
 /** GAP-29：本次产出的去重结论，由 done 帧带回；换产出必须跟着重置，否则旧判定会勾新行。 */
@@ -1012,6 +1053,31 @@ const WORD_CAPABILITIES = [...EXCEL_CAPABILITIES, 'report_generation']
 const templateKind = computed(() => TEMPLATE_KIND[capability.value] ?? '')
 const excelCapable = computed(() => EXCEL_CAPABILITIES.includes(capability.value))
 const wordCapable = computed(() => WORD_CAPABILITIES.includes(capability.value))
+
+/**
+ * 产出是否不完整：用户主动停止（cancelled）且流没有正常收尾（finished）。
+ * 有产出才算「截断」——停在首个增量前的空产出不需要告警。
+ */
+const interrupted = computed(
+  () => cancelled.value && !finished.value && Boolean(output.value.trim()),
+)
+
+/** 产出区顶部的问题告警：截断优先于 JSON 判型失败；空串表示没有需要打扰用户的问题。 */
+const outputIssue = computed<'' | 'interrupted' | 'invalid_json'>(() => {
+  if (interrupted.value) {
+    return 'interrupted'
+  }
+  // 只对「可采纳为用例」的能力做 JSON 判型：报告/分析类产出本来就是 Markdown
+  if (
+    finished.value &&
+    excelCapable.value &&
+    output.value.trim() &&
+    !parseCaseArray(output.value).length
+  ) {
+    return 'invalid_json'
+  }
+  return ''
+})
 
 const useTemplate = ref(false)
 const templateId = ref<number | null>(null)
@@ -1278,8 +1344,10 @@ async function confirmAdoptAsset(): Promise<void> {
       title: adoptAssetForm.title.trim(),
       moduleId: moduleId.value ?? undefined,
       versionId: adoptAssetForm.versionId ?? undefined,
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success(`已添加到${ASSET_LABEL[adoptAssetTarget.value]}：${result.title}`)
+    markAdopted(adoptAssetTarget.value, ASSET_LABEL[adoptAssetTarget.value])
     adoptAssetVisible.value = false
     await badgeStore.load()
   } catch (err) {
@@ -1778,6 +1846,9 @@ async function run(): Promise<void> {
   latencyMs.value = 0
   refs.value = []
   reviewRequired.value = false
+  reviewUnknown.value = false
+  adoptedTargets.value = []
+  adoptedSummaries.value = []
   maskInfo.value = null
   dedupInfo.value = null
   const startedAt = Date.now()
@@ -1826,6 +1897,11 @@ async function run(): Promise<void> {
           }
           finished.value = true
           reviewRequired.value = frame.reviewRequired === true
+          reviewUnknown.value = frame.reviewUnknown === true
+          // done 帧带回落库记录号：采纳走 recordId 幂等键就靠它
+          if (frame.recordId != null) {
+            loadedRecordId.value = Number(frame.recordId)
+          }
           dedupInfo.value = readDedupConclusion(frame.dedup)
           latencyMs.value = Date.now() - startedAt
           // 用例类能力同步生成 Excel 产出，产出面板里直接可下载
@@ -1946,11 +2022,48 @@ async function confirmSaveKnowledge(): Promise<void> {
       producer: capability.value,
     })
     ElMessage.success('已进入待审核池，审核通过后才计入数字资产')
+    markAdopted('knowledge', '知识库待审草稿')
     knowledgeVisible.value = false
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存失败')
   } finally {
     savingKnowledge.value = false
+  }
+}
+
+/**
+ * 标记某类资产已采纳：产出区对应按钮禁用 + 头部摘要文案。
+ * 后端 claim_adoption 已按 recordId+target 幂等，这里只做即时的 UI 反馈。
+ */
+function markAdopted(target: string, summary: string): void {
+  if (!adoptedTargets.value.includes(target)) {
+    adoptedTargets.value = [...adoptedTargets.value, target]
+  }
+  if (summary && !adoptedSummaries.value.includes(summary)) {
+    adoptedSummaries.value = [...adoptedSummaries.value, summary]
+  }
+}
+
+function isAdopted(target: string): boolean {
+  return adoptedTargets.value.includes(target)
+}
+
+/** 中断产出的复制：先确认用户知道内容可能被截断，再落剪贴板。 */
+async function copyInterruptedOutput(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '产出可能被截断，复制内容仅供留档核对，请勿直接采纳。',
+      '复制不完整产出',
+      { type: 'warning', confirmButtonText: '仍要复制', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(output.value)
+    ElMessage.success('已复制原文')
+  } catch {
+    ElMessage.error('复制失败，请手动选择文本复制')
   }
 }
 
@@ -2181,11 +2294,10 @@ function dupHitTip(hit: LabDedupHit): string {
 }
 
 async function openAdopt(): Promise<void> {
-  try {
-    const parsed = JSON.parse(output.value) as unknown
-    adoptRows.value = withDupMarks(toAdoptItems(parsed))
-  } catch {
-    adoptRows.value = []
+  // 与后端导出同一口径：裸数组 / {cases|list|data} 包装 / ```json 围栏都认
+  const parsed = parseStructured(output.value)
+  adoptRows.value = parsed.ok ? withDupMarks(toAdoptItems(unwrapRecords(parsed.value))) : []
+  if (!parsed.ok) {
     ElMessage.warning('产出不是合法 JSON，无法自动采纳')
   }
   adoptSelection.value = []
@@ -2220,8 +2332,11 @@ async function confirmAdopt(): Promise<void> {
       requirementId: adoptForm.requirementId,
       versionId: adoptForm.versionId,
       cases: adoptSelection.value,
+      // recordId + case 是后端幂等键：双击/重试直接回传首次结果
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success(`已采纳 ${result.count} 条用例`)
+    markAdopted('case', `用例 × ${result.count}`)
     adoptVisible.value = false
     await badgeStore.load()
   } catch (err) {
@@ -2306,6 +2421,7 @@ async function confirmAdoptReport(): Promise<void> {
       content: output.value,
     })
     ElMessage.success('已采纳为报告草稿')
+    markAdopted('report', '报告草稿')
     reportAdoptVisible.value = false
     await badgeStore.load()
     void router.push(`/reports/${report.id}`)
@@ -2448,14 +2564,37 @@ onActivated(() => {
 
 onDeactivated(() => {
   pageActive.value = false
+  // 切页不中止旧流会让模型产出继续落到看不见的组件里：离开页面时直接取消
+  if (running.value) {
+    cancelled.value = true
+    streamAbort?.abort()
+    if (activeTaskId) {
+      void labApi.cancelTask(activeTaskId).catch(() => {})
+    }
+  }
 })
 watch(capability, () => {
+  // 换能力先断旧流：旧产出的增量帧不允许追加到新能力的产出区
+  if (running.value) {
+    cancelled.value = true
+    streamAbort?.abort()
+    if (activeTaskId) {
+      void labApi.cancelTask(activeTaskId).catch(() => {})
+    }
+  }
+  running.value = false
   resetValues()
   output.value = ''
   loadedRecordId.value = null
   excelArtifact.value = null
   reasoning.value = ''
   finished.value = false
+  cancelled.value = false
+  reviewRequired.value = false
+  reviewUnknown.value = false
+  adoptedTargets.value = []
+  adoptedSummaries.value = []
+  dedupInfo.value = null
   xmindTree.value = []
   // 换能力就换一套模板：类别不同，已选模板不能再沿用
   useTemplate.value = false
@@ -2476,6 +2615,10 @@ async function loadPipelineRecord(): Promise<void> {
   model.value = ''
   latencyMs.value = 0
   finished.value = false
+  cancelled.value = false
+  reviewUnknown.value = false
+  adoptedTargets.value = []
+  adoptedSummaries.value = []
   loadedRecordId.value = null
   if (!id) return
   try {

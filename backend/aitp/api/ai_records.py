@@ -79,7 +79,8 @@ def review_record(pk: str) -> Response:
     data = body()
     status = require_str(data.get("status"), "status", 20)
     note = str(data.get("note") or "").strip()[:1000]
-    result = ai_record_service.apply_review(conn, target, status, note)
+    reviewer = str(data.get("reviewer") or "").strip()[:64]
+    result = ai_record_service.apply_review(conn, target, status, note, reviewer=reviewer)
     commit(conn)
     audit(
         conn,

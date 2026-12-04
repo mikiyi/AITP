@@ -19,7 +19,7 @@ from ..repositories.project_repo import ProjectRepository
 from ..repositories.requirement_repo import RequirementRepository
 from ..repositories.test_case_repo import TestCaseRepository
 from ..repositories.test_env_repo import TestEnvRepository
-from ..services import assertion_schema, audit_service, case_test_data, execution_protocol, export_jobs, interface_runner
+from ..services import ai_record_service, assertion_schema, audit_service, case_test_data, execution_protocol, export_jobs, interface_runner
 from ..services import nav_badge_service
 from ..services import (
     ai_input_service,
@@ -948,53 +948,70 @@ def adopt_cases() -> Response:
     if not isinstance(items, list) or not items:
         raise AppError(ErrorCode.PARAM_ERROR, "cases 不能为空")
 
-    repo = TestCaseRepository(conn)
-    created: list[dict[str, Any]] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title") or "").strip()
-        if not title:
-            continue
-        case_type = str(item.get("caseType") or "functional")
-        if case_type not in CASE_TYPE:
-            case_type = "functional"
-        priority = str(item.get("priority") or "P2")
-        if priority not in CASE_PRIORITY:
-            priority = "P2"
-        steps = item.get("steps")
-        if not isinstance(steps, list):
-            steps = []
-        case_no = repo.next_case_no(project_id, case_type)
-        item_requirement, item_module, _ = _check_case_refs(
-            conn, project_id, item.get("requirementId"), item.get("moduleId")
-        )
-        new_id = repo.insert({
-            "project_id": project_id,
-            "requirement_id": item_requirement or default_requirement,
-            "module_id": item_module or default_module,
-            "version_id": version_id,
-            "case_no": case_no,
-            "title": title,
-            "case_type": case_type,
-            "priority": priority,
-            "status": "not_executed",
-            "preconditions": str(item.get("preconditions") or ""),
-            "steps_json": dumps(steps),
-            "expected_result": str(item.get("expectedResult") or ""),
-            "actual_result": "",
-            "tags": str(item.get("tags") or ""),
-            "extra_json": dumps(item.get("extra") or {}),
-            "source": "ai_generated",
-            "creator": str(item.get("creator") or "ai"),
-        })
-        created.append({"id": new_id, "caseNo": case_no})
+    valid_items = [
+        item for item in items
+        if isinstance(item, dict) and str(item.get("title") or "").strip()
+    ]
+    if not valid_items:
+        raise AppError(ErrorCode.PARAM_ERROR, "cases 里没有带标题的有效条目")
 
-    nav_badge_service.increase_for(conn, "cases", len(created))
-    commit(conn)
+    record_id = optional_int(data.get("recordId"), "recordId")
+    # recordId + case 是幂等键：双击/重试直接回传首次采纳结果，不再重复建用例
+    existing = ai_record_service.claim_adoption(conn, record_id, "case")
+    if existing is not None:
+        return ok(existing)
+
+    try:
+        repo = TestCaseRepository(conn)
+        created: list[dict[str, Any]] = []
+        for item in valid_items:
+            title = str(item.get("title") or "").strip()
+            case_type = str(item.get("caseType") or "functional")
+            if case_type not in CASE_TYPE:
+                case_type = "functional"
+            priority = str(item.get("priority") or "P2")
+            if priority not in CASE_PRIORITY:
+                priority = "P2"
+            steps = item.get("steps")
+            if not isinstance(steps, list):
+                steps = []
+            case_no = repo.next_case_no(project_id, case_type)
+            item_requirement, item_module, _ = _check_case_refs(
+                conn, project_id, item.get("requirementId"), item.get("moduleId")
+            )
+            new_id = repo.insert({
+                "project_id": project_id,
+                "requirement_id": item_requirement or default_requirement,
+                "module_id": item_module or default_module,
+                "version_id": version_id,
+                "case_no": case_no,
+                "title": title,
+                "case_type": case_type,
+                "priority": priority,
+                "status": "not_executed",
+                "preconditions": str(item.get("preconditions") or ""),
+                "steps_json": dumps(steps),
+                "expected_result": str(item.get("expectedResult") or ""),
+                "actual_result": "",
+                "tags": str(item.get("tags") or ""),
+                "extra_json": dumps(item.get("extra") or {}),
+                "source": "ai_generated",
+                "creator": str(item.get("creator") or "ai"),
+            })
+            created.append({"id": new_id, "caseNo": case_no})
+
+        payload = {"created": created, "count": len(created)}
+        first_no = created[0]["caseNo"] if created else ""
+        note = f"采纳为用例 {first_no}" + (f" 等 {len(created)} 条" if len(created) > 1 else "")
+        ai_record_service.finish_adoption(conn, record_id, "case", payload, note=note)
+        nav_badge_service.increase_for(conn, "cases", len(created))
+        commit(conn)
+    except Exception:
+        conn.rollback()
+        raise
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_TEST_CASE, None,
           f"采纳 AI 用例 {len(created)} 条", {"count": len(created), "projectId": project_id})
-    return ok({"created": created, "count": len(created)})
+    return ok(payload)
 
 
 @bp.post("/<pk>/execute")
