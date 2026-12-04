@@ -19,6 +19,7 @@ from ..repositories.project_repo import ProjectRepository
 from ..repositories.report_repo import ReportRepository
 from ..repositories.test_run_repo import RESULT_LABELS, RUN_FAILED
 from ..services import nav_badge_service
+from ..services import ai_record_service
 from ..services import (audit_service, execution_protocol, report_exporter,
                         report_fragment_service, report_source_service, report_trends)
 from .helpers import (attach_version_codes, audit, body, check_ref_project, commit, db,
@@ -1157,6 +1158,10 @@ def adopt_report() -> Response:
     report_type = check_choice(data.get("reportType"), REPORT_TYPE, "reportType", "summary") or "summary"
     content = optional_str(data.get("content"), "content", 500000) or ""
     sections = report_exporter.parse_sections(content)
+    record_id = optional_int(data.get("recordId"), "recordId")
+    existing = ai_record_service.claim_adoption(conn, record_id, "report")
+    if existing is not None:
+        return ok(existing)
 
     repo = ReportRepository(conn)
     new_id = repo.insert({
@@ -1183,11 +1188,14 @@ def adopt_report() -> Response:
             }
             for index, section in enumerate(sections)
         ])
+    result = _to_public(repo.get_detail(new_id) or {})
+    result["items"] = repo.list_items(new_id)
+    result["knowledgeRefs"] = _knowledge_refs(conn, new_id)
+    ai_record_service.finish_adoption(
+        conn, record_id, "report", result, note=f"采纳为报告 #{new_id}",
+    )
     nav_badge_service.increase_for(conn, "reports")
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_REPORT, new_id, title,
           {"source": "ai_adopt", "sections": len(sections)})
-    result = _to_public(repo.get_detail(new_id) or {})
-    result["items"] = repo.list_items(new_id)
-    result["knowledgeRefs"] = _knowledge_refs(conn, new_id)
     return ok(result)

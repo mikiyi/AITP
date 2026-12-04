@@ -102,7 +102,13 @@ class KnowledgeDraftRepository(BaseRepository):
 
     def review(self, draft_id: int, action: str, reviewer: str = "",
                review_comment: str = "") -> dict[str, Any]:
-        """审核待审池条目。approve → 转正式库；reject → 标记驳回。"""
+        """审核待审池条目。approve → 转正式库；reject → 标记驳回。
+
+        先拿写锁再读状态：并发审核同一条时，后到者会看到已审核状态而不是
+        两边都通过检查、各 promotion 一次（重复建正式文章）。
+        """
+        if not self.conn.in_transaction:
+            self.conn.execute("BEGIN IMMEDIATE")
         draft = self.get(draft_id)
         if not draft:
             raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "待审条目不存在")

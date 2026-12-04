@@ -23,6 +23,7 @@ from ..repositories.automation_repo import CATEGORY_API, CATEGORY_APP, CATEGORY_
 from ..repositories.script_asset_repo import AutomationScriptVersionRepository, UiElementRepository
 from ..services import nav_badge_service
 from ..services import (
+    ai_record_service,
     audit_service,
     automation_jobs,
     automation_service,
@@ -867,6 +868,10 @@ def create_from_output() -> Response:
     content = _extract_code(output, _CODE_LANGUAGES.get(category, ("python", "py")))
     if not content:
         raise AppError(ErrorCode.PARAM_ERROR, "产出里没有可入库的代码内容")
+    record_id = _optional_int(data.get("recordId"))
+    existing = ai_record_service.claim_adoption(conn, record_id, "automation_script")
+    if existing is not None:
+        return ok(existing)
 
     payload = _write_payload(data)
     project_id = require_project(conn, require_int(data.get("projectId"), "projectId"))
@@ -892,9 +897,13 @@ def create_from_output() -> Response:
     script_no = repo.next_script_no(category, ai=ai)
     payload["script_no"] = script_no
     script_id = repo.insert(payload)
+    result = script_summary(repo.get(script_id) or {})
+    ai_record_service.finish_adoption(
+        conn, record_id, "automation_script", result,
+        note=f"采纳为自动化脚本 {script_no}",
+    )
     nav_badge_service.increase_for(conn, f"automation_{category}")
     commit(conn)
-    row = repo.get(script_id) or {}
     audit(conn, audit_service.AUDIT_ACTION_IMPORT, audit_service.RESOURCE_AUTOMATION_SCRIPT,
           script_id, name, {"scriptNo": script_no, "category": category, "source": "ai"})
-    return ok(script_summary(row))
+    return ok(result)

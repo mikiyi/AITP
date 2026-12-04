@@ -18,7 +18,7 @@ from typing import Any
 
 from flask import Blueprint, request
 
-from ..common.validators import require_str
+from ..common.validators import optional_int, require_str
 from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..repositories.base import dumps, loads
@@ -27,7 +27,7 @@ from ..repositories.sql_script_repo import (
     sql_script_summary,
 )
 from ..repositories.test_env_repo import TestEnvRepository
-from ..services import audit_service, db_checkpoint_service, nav_badge_service
+from ..services import ai_record_service, audit_service, db_checkpoint_service, nav_badge_service
 from .helpers import (
     audit,
     body,
@@ -168,6 +168,10 @@ def create_script() -> Any:
     conn = db()
     data = body()
     name = require_str(data.get("name"), "name", 200)
+    record_id = optional_int(data.get("recordId"), "recordId")
+    existing = ai_record_service.claim_adoption(conn, record_id, "sql_script")
+    if existing is not None:
+        return ok(existing)
     payload: dict[str, Any] = {}
     for field in WRITE_FIELDS:
         if field in data and field not in ("projectId", "envId"):
@@ -200,13 +204,16 @@ def create_script() -> Any:
         if TestEnvRepository(conn).get_by_id(int(payload["env_id"])) is None:
             raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "绑定的执行环境不存在")
     script_id = repo.insert(payload)
+    result = _public(repo.get(script_id) or {})
+    ai_record_service.finish_adoption(
+        conn, record_id, "sql_script", result, note=f"采纳为数据库脚本 {script_no}",
+    )
     if ai:
         nav_badge_service.increase_for(conn, "sql_scripts")
     commit(conn)
-    row = repo.get(script_id) or {}
     audit(conn, audit_service.AUDIT_ACTION_CREATE, _AUDIT_RESOURCE, script_id, name,
           {"scriptNo": script_no, "ai": ai})
-    return ok(_public(row))
+    return ok(result)
 
 
 @bp.put("/sql-scripts/<pk>")

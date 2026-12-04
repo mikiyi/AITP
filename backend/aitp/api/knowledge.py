@@ -31,6 +31,7 @@ from ..repositories.knowledge_repo import KnowledgeRepository
 from ..repositories.knowledge_version_repo import KnowledgeVersionRepository
 from ..services import (
     ai_input_service,
+    ai_record_service,
     audit_service,
     knowledge_assistant_service,
     knowledge_category_service,
@@ -746,6 +747,10 @@ def create_draft() -> Response:
     module_id = data.get("moduleId")
     # 待审产出的项目维度：显式 projectId 优先，其次由功能点反推，供项目视图的待审核数字使用
     project_id = optional_int(data.get("projectId"), "projectId") or project_of_module(conn, module_id)
+    record_id = optional_int(data.get("recordId"), "recordId")
+    existing = ai_record_service.claim_adoption(conn, record_id, "knowledge")
+    if existing is not None:
+        return ok(existing)
     repo = KnowledgeDraftRepository(conn)
     new_id = repo.create_draft(
         title,
@@ -761,10 +766,14 @@ def create_draft() -> Response:
         ref_label=optional_str(data.get("refLabel"), "refLabel", 300),
         producer=optional_str(data.get("producer"), "producer", 64),
     )
+    result = _draft_public(KnowledgeDraftRepository(conn).get(new_id) or {})
+    ai_record_service.finish_adoption(
+        conn, record_id, "knowledge", result, note=f"采纳为知识草稿 #{new_id}",
+    )
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_KNOWLEDGE_DRAFT, new_id, title,
           {"sourceType": source_type})
-    return ok(_draft_public(KnowledgeDraftRepository(conn).get(new_id) or {}))
+    return ok(result)
 
 
 @bp.put("/drafts/<pk>")
