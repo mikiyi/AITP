@@ -371,6 +371,18 @@ def publish_entry(pk: str) -> Response:
     return ok(entry_summary(detail))
 
 
+@bp.post("/entries/<pk>/archive")
+def archive_entry(pk: str) -> Response:
+    """归档编排：草稿与已发布都可归档，归档后锁定编辑，可在状态筛选「已归档」中找回。"""
+    conn = db()
+    target = path_int(pk)
+    detail = workbench_service.archive_entry(conn, target)
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_TRANSITION, audit_service.RESOURCE_WORKBENCH_ENTRY,
+          target, str(detail.get("name") or ""), {"status": "archived"})
+    return ok(entry_summary(detail))
+
+
 @bp.delete("/entries/<pk>")
 def delete_entry(pk: str) -> Response:
     """删除编排入口：已发布为终态不可删，草稿/归档可删，删除后不能直接跑。"""
