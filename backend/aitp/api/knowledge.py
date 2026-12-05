@@ -42,9 +42,9 @@ from ..services import (
     tabular_export,
 )
 from ..repositories.sys_config_repo import SysConfigRepository
-from .helpers import (audit, body, bool_arg, commit, db, download_response, keyword_of, page_args,
-                      page_payload, path_int, project_of_module, query_filters, require_project,
-                      tabular_format_of)
+from .helpers import (audit, body, bool_arg, commit, db, download_response, guard_project_scope,
+                      keyword_of, page_args, page_payload, path_int, project_of_module,
+                      project_scope, query_filters, require_project, tabular_format_of)
 
 bp = Blueprint("knowledge", __name__)
 logger = logging.getLogger(__name__)
@@ -748,7 +748,9 @@ def create_draft() -> Response:
     # 待审产出的项目维度：显式 projectId 优先，其次由功能点反推，供项目视图的待审核数字使用
     project_id = optional_int(data.get("projectId"), "projectId") or project_of_module(conn, module_id)
     record_id = optional_int(data.get("recordId"), "recordId")
-    existing = ai_record_service.claim_adoption(conn, record_id, "knowledge")
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, "knowledge", project_id=project_id,
+    )
     if existing is not None:
         return ok(existing)
     repo = KnowledgeDraftRepository(conn)
@@ -787,6 +789,7 @@ def update_draft(pk: str) -> Response:
     if row.get("review_status") != DRAFT_STATUS_PENDING:
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "该条目已审核，无法再编辑")
     data = body()
+    guard_project_scope(row, project_scope(data), "知识草稿")
     payload = {
         "title": require_str(data.get("title"), "title", 500) if "title" in data else row["title"],
         "content": require_str(data.get("content"), "content", 500000) if "content" in data else row["content"],
@@ -811,6 +814,10 @@ def review_draft(pk: str) -> Response:
     repo = KnowledgeDraftRepository(conn)
     target = path_int(pk)
     data = body()
+    draft = repo.get(target)
+    if not draft:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "待审条目不存在")
+    guard_project_scope(draft, project_scope(data), "知识草稿")
     action = check_choice(data.get("action"), ("approve", "reject"), "action")
     if not action:
         raise AppError(ErrorCode.PARAM_ERROR, "参数 action 不能为空")
@@ -940,6 +947,7 @@ def update_article(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "知识文章")
     title = require_str(data.get("title"), "title", 500)
     content = require_str(data.get("content"), "content", 500000)
     # 只改正文时保留原分类与标签，避免新版本把元信息清空
@@ -975,6 +983,7 @@ def delete_article(pk: str) -> Response:
     row = repo.get(target)
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    guard_project_scope(row, project_scope(), "知识文章")
     repo.delete_article(target)
     commit(conn)
     try:
@@ -992,7 +1001,11 @@ def revoke_article(pk: str) -> Response:
     conn = db()
     repo = KnowledgeRepository(conn)
     target = path_int(pk)
+    row = repo.get(target)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "知识文章")
     operator = optional_str(data.get("operator"), "operator", 64)
     result = repo.revoke(target, operator=operator)
     commit(conn)
@@ -1009,6 +1022,10 @@ def restore_article(pk: str) -> Response:
     conn = db()
     repo = KnowledgeRepository(conn)
     target = path_int(pk)
+    row = repo.get(target)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    guard_project_scope(row, project_scope(), "知识文章")
     result = repo.restore(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_KNOWLEDGE_ARTICLE, target, "",
@@ -1022,6 +1039,10 @@ def promote_article(pk: str) -> Response:
     conn = db()
     data = body()
     target = path_int(pk)
+    row = KnowledgeRepository(conn).get(target)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    guard_project_scope(row, project_scope(data), "知识文章")
     operator = optional_str(data.get("operator"), "operator", 64)
     result = knowledge_reuse_service.promote_to_global(conn, target, operator)
     commit(conn)
@@ -1088,7 +1109,11 @@ def organize_article(pk: str) -> Response:
     """发起问答助手来源条目的自动整理；整理只产出待审版本，不改正式正文。"""
     conn = db()
     target = path_int(pk)
+    row = KnowledgeRepository(conn).get(target)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "知识文章")
     egress = knowledge_assistant_service.egress_plan("hybrid")
     if egress["externalPossible"] and not bool_arg(data.get("desensitized")):
         raise AppError(ErrorCode.PARAM_ERROR, "调用外部大模型前需要先确认数据已脱敏")
@@ -1133,7 +1158,11 @@ def diff_versions(pk: str) -> Response:
 def review_version(pk: str, version: str) -> Response:
     conn = db()
     target = path_int(pk)
+    row = KnowledgeRepository(conn).get(target)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "知识文章")
     action = check_choice(data.get("action"), ("approve", "reject"), "action")
     if not action:
         raise AppError(ErrorCode.PARAM_ERROR, "参数 action 不能为空")

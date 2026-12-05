@@ -203,7 +203,9 @@ test('逐条判定→澄清/验收标准回写→改草稿→通过并采纳→�
   // 新轮次沿用上一轮的条目与判定：汇总要能区分出来源，而不是把上轮判定当成本轮结论
   const rerunList = data(await api('GET', `/lab/pipeline/runs?projectId=${projectId}&requirementId=${requirementId}`))
   const latest = [...(rerunList.list ?? [])].sort((left: any, right: any) => right.id - left.id)[0]
-  const latestDetail = data(await api('GET', `/lab/pipeline/runs/${latest.id}`))
+  const latestDetail = data(await api(
+    'GET', `/lab/pipeline/runs/${latest.id}?projectId=${projectId}`,
+  ))
   expect(latestDetail.parentRunId, '新运行应挂在上一轮下面').toBeTruthy()
   expect(latestDetail.decisionSummary.total).toBe(latestDetail.decisionSummary.fromParent)
   expect(latestDetail.decisionSummary.carriedFromParent).toBe(1)
@@ -233,7 +235,7 @@ test('keep-alive 缓存的自由编排页能被需求页深链切回需求模式
   const projectId = await newProject(projectName)
   const requirementTitle = `深链需求 ${stamp()}`
   const requirementId = await newRequirement(projectId, requirementTitle)
-  const health = await openPage(page, '/lab/pipeline')
+  const health = await openPage(page, '/lab/pipeline?mode=requirement')
   await switchProject(page, projectName, projectId)
   await startRunFromUi(page, requirementTitle)
   const runs = data(await api(
@@ -241,8 +243,9 @@ test('keep-alive 缓存的自由编排页能被需求页深链切回需求模式
   const runId = Number(runs.list?.[0]?.id ?? 0)
   expect(runId).toBeGreaterThan(0)
 
-  // 切到自由编排后离开，让流水线页以 free 模式留在 keep-alive 缓存里
+  // 保留旧深链 mode=requirement，再手动切自由编排；URL 必须同步为 free。
   await page.getByRole('tab', { name: '自由编排' }).click()
+  await expect(page).toHaveURL(/mode=free/)
   const groups = page.locator('.aitp-menu > li.el-sub-menu')
   for (let index = 0; index < await groups.count(); index += 1) {
     const group = groups.nth(index)
@@ -255,18 +258,34 @@ test('keep-alive 缓存的自由编排页能被需求页深链切回需求模式
   await expect(page).toHaveURL(/\/requirements$/)
   await switchProject(page, projectName, projectId)
 
+  // 从需求页返回缓存的流水线：旧 query 不得再把用户手动选择的 free 拉回 requirement。
+  await page.goBack()
+  await expect(page).toHaveURL(/\/lab\/pipeline.*mode=free/)
+  await expect(page.getByRole('tab', { name: '自由编排' })).toHaveAttribute('aria-selected', 'true')
+  await page.goForward()
+  await expect(page).toHaveURL(/\/requirements$/)
+
   // 先通过接口回写一条澄清，让需求页「流水线增补」里有可点的运行
   const detail = data(await api('GET', `/lab/pipeline/runs/${runId}?projectId=${projectId}`))
   const questions = (detail.openQuestions ?? []).map((item: any, index: number) =>
     index === 0 ? { ...item, status: 'clarified', answer: '5 分钟' } : item)
   const criteria = (detail.acceptanceCriteria ?? []).map((item: any, index: number) =>
     index === 0 ? { ...item, checked: true } : item)
-  data(await api('PUT', `/lab/pipeline/runs/${runId}/clarifications`, { questions, criteria }))
-  data(await api('POST', `/lab/pipeline/runs/${runId}/clarifications/sync`))
+  data(await api('PUT', `/lab/pipeline/runs/${runId}/clarifications`, {
+    projectId, questions, criteria,
+  }))
+  data(await api('POST', `/lab/pipeline/runs/${runId}/clarifications/sync`, { projectId }))
 
   // 真实 SPA 路径：需求行「流水线增补」→「查看运行」
   const row = page.locator('.el-table__row', { hasText: requirementTitle })
+  const filteredResponse = page.waitForResponse(
+    (res) => res.request().method() === 'GET'
+      && res.url().includes('/lab/pipeline/runs?')
+      && new URL(res.url()).searchParams.get('clarificationSynced') === 'true',
+    { timeout: 30_000 },
+  )
   await row.getByRole('button', { name: '流水线增补' }).click()
+  expect((await filteredResponse).ok()).toBe(true)
   const pipelineDialog = page.locator('.el-dialog:visible')
     .filter({ hasText: '来自流水线的澄清与验收标准' })
   await expect(pipelineDialog).toContainText('澄清 1 条')
@@ -291,14 +310,14 @@ test('非快乐路径：豁免不填理由被拦，补理由后生效', async ({
   await dialog.getByRole('button', { name: '保存逐条判定' }).click()
   const toast = page.locator('.el-message', { hasText: '豁免必须写明理由' })
   await expect(toast).toBeVisible({ timeout: 10_000 })
-  const unsaved = data(await api('GET', `/lab/pipeline/runs/${runId}`))
+  const unsaved = data(await api('GET', `/lab/pipeline/runs/${runId}?projectId=${projectId}`))
   expect(unsaved.decisionSummary.waived, '缺理由的豁免不能落库').toBe(0)
 
   await item.getByPlaceholder('豁免理由（必填）').fill('第三方依赖未就绪，本期先人工兜底')
   await dialog.getByRole('button', { name: '保存逐条判定' }).click()
   await expect(dialog.locator('.rw-chip--waived')).toContainText('豁免 1')
   await expect(dialog.getByText('未保存', { exact: true })).toHaveCount(0)
-  const saved = data(await api('GET', `/lab/pipeline/runs/${runId}`))
+  const saved = data(await api('GET', `/lab/pipeline/runs/${runId}?projectId=${projectId}`))
   expect(saved.decisionSummary.waived).toBe(1)
   assertHealthy(health)
 })
@@ -323,7 +342,7 @@ test('非快乐路径：驳回后不可采纳', async ({ page }) => {
   const runs = data(await api('GET', `/lab/pipeline/runs?projectId=${projectId}`))
   const runId = Number(runs.list?.[0]?.id ?? 0)
   expect(runId, '应能查到本次运行').toBeGreaterThan(0)
-  const blocked = await api('POST', `/lab/pipeline/runs/${runId}/adopt`, {})
+  const blocked = await api('POST', `/lab/pipeline/runs/${runId}/adopt`, { projectId })
   expect(blocked.code, '驳回后后端也应拒绝采纳').not.toBe(0)
   assertHealthy(health)
 })

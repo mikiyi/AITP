@@ -222,11 +222,13 @@ def main() -> int:
         check("草稿来源标记为 scenario", draft is not None)
         confirmed: dict[str, Any] = {}
         if draft:
-            status, payload = api(client, "post", f"/api/v1/bugs/drafts/{draft['id']}/confirm", {})
+            status, payload = api(client, "post", f"/api/v1/bugs/drafts/{draft['id']}/confirm",
+                                  {"projectId": project_id})
             confirmed = payload.get("data") or {}
             check("确认待审草稿生成缺陷", code_of(payload) == 200000
                   and int(confirmed.get("bugId") or 0) > 0, str(payload)[:300])
-            status, payload = api(client, "post", f"/api/v1/bugs/drafts/{draft['id']}/confirm", {})
+            status, payload = api(client, "post", f"/api/v1/bugs/drafts/{draft['id']}/confirm",
+                                  {"projectId": project_id})
             check("重复确认被拒绝", code_of(payload) != 200000)
 
         # ---------------- P1：MCP ----------------
@@ -308,7 +310,7 @@ def main() -> int:
         check("MCP 草稿出现在待审区", mcp_draft is not None)
         if mcp_draft:
             status, payload = api(client, "post", f"/api/v1/bugs/drafts/{mcp_draft['id']}/ignore",
-                                  {"note": "门禁忽略"})
+                                  {"projectId": project_id, "note": "门禁忽略"})
             check("待审草稿可忽略", code_of(payload) == 200000)
 
         # MCP 来源的草稿确认后必须带 MCP_BUG 前缀，不能退化成手工 BUG
@@ -323,7 +325,8 @@ def main() -> int:
         except (TypeError, ValueError):
             second_draft_id = 0
         status, payload = api(client, "post",
-                              f"/api/v1/bugs/drafts/{second_draft_id}/confirm", {})
+                              f"/api/v1/bugs/drafts/{second_draft_id}/confirm",
+                              {"projectId": project_id})
         bug_no = str((payload.get("data") or {}).get("bugNo") or "")
         check("MCP 草稿确认后编号带 MCP_BUG 前缀", bug_no.startswith("MCP_BUG"),
               f"bugNo={bug_no} {str(payload)[:200]}")

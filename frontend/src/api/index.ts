@@ -1029,56 +1029,70 @@ export const labApi = {
   /** 按项目列流水线运行。 */
   pipelineRuns: (
     projectId: number,
-    query: { status?: string; requirementId?: number; pageNum?: number; pageSize?: number } = {},
+    query: {
+      status?: string
+      requirementId?: number
+      clarificationSynced?: boolean
+      pageNum?: number
+      pageSize?: number
+    } = {},
   ) => get<PipelineRunList>('/lab/pipeline/runs', { projectId, ...query } as never),
   /** 运行详情：步骤、门禁、评审、采纳结论与全部产物。 */
   pipelineRun: (id: number, projectId: number) =>
     get<PipelineRun>(`/lab/pipeline/runs/${id}`, { projectId } as never),
   /** 人工评审：approved 才能采纳。 */
-  reviewPipelineRun: (id: number, body: { decision: 'approved' | 'rejected'; comment?: string }) =>
-    post<PipelineRun>(`/lab/pipeline/runs/${id}/review`, body),
+  reviewPipelineRun: (
+    id: number,
+    projectId: number,
+    body: { decision: 'approved' | 'rejected'; comment?: string },
+  ) => post<PipelineRun>(`/lab/pipeline/runs/${id}/review`, { projectId, ...body }),
   /** 评审通过后采纳：测试点物化进模块树、草稿转正式用例；给 caseIndexes 只采纳勾选草稿。 */
   adoptPipelineRun: (
     id: number,
+    projectId: number,
     body: { caseIndexes?: number[]; testpointKeys?: string[] } = {},
-  ) => post<PipelineRun>(`/lab/pipeline/runs/${id}/adopt`, body),
+  ) => post<PipelineRun>(`/lab/pipeline/runs/${id}/adopt`, { projectId, ...body }),
   /** 取消运行中的流水线。 */
-  cancelPipelineRun: (id: number) => post<PipelineRun>(`/lab/pipeline/runs/${id}/cancel`, {}),
+  cancelPipelineRun: (id: number, projectId: number) =>
+    post<PipelineRun>(`/lab/pipeline/runs/${id}/cancel`, { projectId }),
   /** 逐条判定评审意见：认可 / 有异议 / 豁免（豁免必填理由）。 */
   savePipelineReviewItems: (
     id: number,
+    projectId: number,
     items: Array<{ id: string; decision: string; note?: string }>,
-  ) => post<PipelineRun>(`/lab/pipeline/runs/${id}/review-items`, { items }),
+  ) => post<PipelineRun>(`/lab/pipeline/runs/${id}/review-items`, { projectId, items }),
   /** 保存待确认问题与验收标准的处理（全量回传，支持人工补充条目）。 */
   savePipelineClarifications: (
     id: number,
+    projectId: number,
     body: {
       questions?: Array<Record<string, unknown>>
       criteria?: Array<Record<string, unknown>>
     },
-  ) => put<PipelineRun>(`/lab/pipeline/runs/${id}/clarifications`, body),
+  ) => put<PipelineRun>(`/lab/pipeline/runs/${id}/clarifications`, { projectId, ...body }),
   /** 把已澄清的问题与已勾选的验收标准回写需求正文。 */
-  syncPipelineClarifications: (id: number) =>
-    post<PipelineRun>(`/lab/pipeline/runs/${id}/clarifications/sync`, {}),
+  syncPipelineClarifications: (id: number, projectId: number) =>
+    post<PipelineRun>(`/lab/pipeline/runs/${id}/clarifications/sync`, { projectId }),
   /** 用例草稿行内编辑与人工补一条（全量回传，服务端按原始快照打来源标签）。 */
-  savePipelineDrafts: (id: number, cases: PipelineCaseDraft[]) =>
-    put<PipelineRun>(`/lab/pipeline/runs/${id}/drafts`, { cases }),
+  savePipelineDrafts: (id: number, projectId: number, cases: PipelineCaseDraft[]) =>
+    put<PipelineRun>(`/lab/pipeline/runs/${id}/drafts`, { projectId, cases }),
   /** 覆盖门禁阻断后放行：写理由、留审计，运行回到待审核。 */
-  waivePipelineGate: (id: number, reason: string) =>
-    post<PipelineRun>(`/lab/pipeline/runs/${id}/gate/waive`, { reason }),
+  waivePipelineGate: (id: number, projectId: number, reason: string) =>
+    post<PipelineRun>(`/lab/pipeline/runs/${id}/gate/waive`, { projectId, reason }),
   /** 带修订重跑：默认沿用上一轮评审结论与人工判定，只重跑测试点与用例生成。 */
   rerunPipelineRun: (
     id: number,
+    projectId: number,
     body: {
       reuseRevisions?: boolean
       gateMode?: 'warn' | 'block'
       dedupMode?: 'mark' | 'increment' | null
       profileId?: number | null
     } = {},
-  ) => postLong<PipelineRun>(`/lab/pipeline/runs/${id}/rerun`, body),
+  ) => postLong<PipelineRun>(`/lab/pipeline/runs/${id}/rerun`, { projectId, ...body }),
   /** 两轮运行差异：草稿增改删 + 测试点增删 + 人工介入程度。 */
-  pipelineDiff: (id: number, compareTo: number) =>
-    get<PipelineRunDiff>(`/lab/pipeline/runs/${id}/diff`, { compareTo } as never),
+  pipelineDiff: (id: number, projectId: number, compareTo: number) =>
+    get<PipelineRunDiff>(`/lab/pipeline/runs/${id}/diff`, { projectId, compareTo } as never),
   prompt: (code: string) => get<PromptTemplate>(`/lab/prompts/${encodeURIComponent(code)}`),
   /** 保存自定义正文：存进库并覆盖磁盘默认模板。 */
   savePrompt: (code: string, text: string) =>

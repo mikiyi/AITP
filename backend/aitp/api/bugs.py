@@ -33,6 +33,7 @@ from .helpers import (
     guard_project_scope,
     ids_of,
     keyword_of,
+    project_scope,
     page_args,
     page_payload,
     path_int,
@@ -451,9 +452,10 @@ def batch_delete_bugs() -> Response:
     conn = db()
     data = body()
     ids = ids_of(data)
+    project_id = require_project(conn, require_int(data.get("projectId"), "projectId"))
     return ok(batch_soft_delete(
         conn, BugRepository(conn), ids, audit_service.RESOURCE_BUG,
-        project_id=optional_int(data.get("projectId"), "projectId"),
+        project_id=project_id,
     ))
 
 
@@ -466,6 +468,7 @@ def transition_bug(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "缺陷不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "缺陷")
     to_status = check_choice(data.get("toStatus"), BUG_STATUS, "toStatus")
     if not to_status:
         raise AppError(ErrorCode.PARAM_ERROR, "参数 toStatus 不能为空")
@@ -551,6 +554,10 @@ def confirm_bug_draft(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     data = body()
+    draft = bug_draft_service.get_draft(conn, target)
+    if draft is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "待审缺陷不存在")
+    guard_project_scope(draft, project_scope(data), "待审缺陷")
     try:
         result = bug_draft_service.confirm(conn, target, str(data.get("reporter") or ""))
     except ValueError as exc:
@@ -566,6 +573,10 @@ def ignore_bug_draft(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     data = body()
+    draft = bug_draft_service.get_draft(conn, target)
+    if draft is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "待审缺陷不存在")
+    guard_project_scope(draft, project_scope(data), "待审缺陷")
     try:
         result = bug_draft_service.ignore(conn, target, str(data.get("note") or ""))
     except ValueError as exc:

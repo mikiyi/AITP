@@ -1266,7 +1266,7 @@ def check_bulk_and_export(api: Api, project_id: int) -> None:
         for i in range(3)
     ]
     result = api.data("POST", "/api/v1/requirements/batch-delete",
-                      {"ids": [*ids, 999_999]})
+                      {"projectId": project_id, "ids": [*ids, 999_999]})
     check("批量删除返回成功数量", result.get("count") == 3, str(result)[:200])
     check("批量删除跳过不存在项", result.get("skipped") == [999_999], str(result)[:200])
     for item in ids:

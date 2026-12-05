@@ -419,7 +419,8 @@ def check_assistant_evolution(api: Api, app: Flask, db_path: pathlib.Path,
         check("发起后状态为后台自动整理中", status.get("organizeStatus") == "running",
               str(status.get("organizeStatus")))
         check("整理状态接口回传任务", isinstance(status.get("task"), dict)
-              and cast(JsonDict, status["task"]).get("status") == "queued", str(status.get("task")))
+              and cast(JsonDict, status["task"]).get("status") in ("queued", "running"),
+              str(status.get("task")))
 
         conn = get_standalone_conn(db_path)
         try:

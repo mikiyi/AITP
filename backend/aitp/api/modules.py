@@ -33,6 +33,7 @@ from .helpers import (
     db,
     guard_project_scope,
     path_int,
+    project_scope,
     require_project,
     scope_arg,
 )
@@ -226,6 +227,7 @@ def update_module(pk: str) -> Response:
     if not node:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "模块节点不存在")
     data = body()
+    guard_project_scope(node, project_scope(data), "功能点")
     payload: dict[str, Any] = {}
     if "name" in data:
         payload["name"] = require_str(data["name"], "name", 200)
@@ -252,11 +254,16 @@ def move_module(pk: str) -> Response:
     conn = db()
     repo = ModuleRepository(conn)
     target = path_int(pk)
-    if not repo.get_node(target):
+    node = repo.get_node(target)
+    if not node:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "模块节点不存在")
     data = body()
+    project_id = project_scope(data)
+    guard_project_scope(node, project_id, "功能点")
     raw_parent = data.get("parentId")
-    new_parent = None if raw_parent in (None, "") else require_int(raw_parent, "parentId")
+    new_parent = None if raw_parent in (None, "") else check_ref_project(
+        conn, "biz_module", raw_parent, project_id, "父功能点", "parentId",
+    )
     repo.move_node(target, new_parent)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_MODULE, target,
@@ -332,6 +339,7 @@ def delete_module(pk: str) -> Response:
     node = repo.get_node(target)
     if not node:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "模块节点不存在")
+    guard_project_scope(node, project_scope(), "功能点")
     deleted = repo.delete_node(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_MODULE, target,
@@ -442,10 +450,12 @@ def set_capabilities(pk: str) -> Response:
     conn = db()
     module_repo = ModuleRepository(conn)
     target = path_int(pk)
-    if not module_repo.get_node(target):
+    node = module_repo.get_node(target)
+    if not node:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "模块节点不存在")
 
     data = body()
+    guard_project_scope(node, project_scope(data), "功能点")
     items = data.get("capabilities")
     if not isinstance(items, list):
         raise AppError(ErrorCode.PARAM_ERROR, "capabilities 必须是数组")

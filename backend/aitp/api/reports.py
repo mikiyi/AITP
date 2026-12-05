@@ -23,8 +23,8 @@ from ..services import ai_record_service
 from ..services import (audit_service, execution_protocol, report_exporter,
                         report_fragment_service, report_source_service, report_trends)
 from .helpers import (attach_version_codes, audit, body, check_ref_project, commit, db,
-                     guard_project_scope, keyword_of, page_args, page_payload, path_int, query_filters,
-                     reject_project_move, require_project, scope_arg)
+                     guard_project_scope, keyword_of, page_args, page_payload, path_int,
+                     project_scope, query_filters, reject_project_move, require_project, scope_arg)
 
 bp = Blueprint("reports", __name__)
 
@@ -901,6 +901,10 @@ def insert_report_fragment(pk: str) -> Response:
     conn = db()
     data = body()
     target = path_int(pk)
+    report = ReportRepository(conn).get(target)
+    if not report:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "报告不存在")
+    guard_project_scope(report, project_scope(data), "报告")
     fragment_id = require_int(data.get("fragmentId"), "fragmentId")
     result = report_fragment_service.insert_into_report(
         conn, target, fragment_id, optional_str(data.get("operator"), "operator", 64) or ""
@@ -915,6 +919,10 @@ def insert_report_fragment(pk: str) -> Response:
 def remove_report_fragment(pk: str, fragment_id: int) -> Response:
     conn = db()
     target = path_int(pk)
+    report = ReportRepository(conn).get(target)
+    if not report:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "报告不存在")
+    guard_project_scope(report, project_scope(), "报告")
     result = report_fragment_service.remove_from_report(conn, target, fragment_id)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_REPORT, target, "",
@@ -1159,7 +1167,9 @@ def adopt_report() -> Response:
     content = optional_str(data.get("content"), "content", 500000) or ""
     sections = report_exporter.parse_sections(content)
     record_id = optional_int(data.get("recordId"), "recordId")
-    existing = ai_record_service.claim_adoption(conn, record_id, "report")
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, "report", project_id=project_id,
+    )
     if existing is not None:
         return ok(existing)
 

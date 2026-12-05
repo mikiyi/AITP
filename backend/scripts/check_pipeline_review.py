@@ -83,12 +83,23 @@ def wait_port(port: int, timeout: float = 15.0) -> bool:
 
 
 class Api:
-    def __init__(self, app: Flask) -> None:
+    def __init__(self, app: Flask, default_project_id: int | None = None) -> None:
         self.client = app.test_client()
+        self.default_project_id = default_project_id
 
     def call(self, method: str, path: str, payload: JsonDict | None = None,
              **kwargs: Any) -> tuple[TestResponse, JsonDict]:
-        resp = self.client.open(path, method=method, json=payload, **kwargs)
+        json_body = dict(payload) if payload is not None else None
+        query = str(kwargs.get("query_string") or "")
+        if (self.default_project_id and "/lab/pipeline/runs/" in path
+                and "projectId=" not in path and "projectId=" not in query):
+            if method.upper() == "GET":
+                separator = "&" if "?" in path else "?"
+                path = f"{path}{separator}projectId={self.default_project_id}"
+            else:
+                json_body = json_body if json_body is not None else {}
+                json_body.setdefault("projectId", self.default_project_id)
+        resp = self.client.open(path, method=method, json=json_body, **kwargs)
         body = resp.get_json(silent=True)
         if body is None:
             body = {"code": -1, "message": "非 JSON 响应", "data": None}
@@ -170,7 +181,7 @@ def check_markdown_parsing() -> None:
 
 
 def run_review_checks(api: Api, db_path: pathlib.Path, project_id: int,
-                      requirement_id: int) -> int:
+                      other_project_id: int, requirement_id: int) -> int:
     check_markdown_parsing()
     run = start_run(api, project_id, requirement_id)
     run_id = int(run["id"])
@@ -259,6 +270,27 @@ def run_review_checks(api: Api, db_path: pathlib.Path, project_id: int,
           bool(listed_sync.get("syncedAt"))
           and int(listed_sync.get("questions") or 0) == 1,
           str(listed_sync))
+    unsynced = start_run(api, project_id, requirement_id)
+    unsynced_id = int(unsynced["id"])
+    filtered = api.data(
+        "GET", f"/api/v1/lab/pipeline/runs?projectId={project_id}"
+               f"&requirementId={requirement_id}&clarificationSynced=true&pageSize=100",
+    )
+    filtered_rows = cast(list[JsonDict], filtered.get("list") or [])
+    filtered_ids = {int(item.get("id") or 0) for item in filtered_rows}
+    check("增补过滤-只返回已回写运行且 total 为过滤后数量",
+          int(filtered.get("total") or 0) == 1
+          and filtered_ids == {run_id}
+          and unsynced_id not in filtered_ids,
+          f"total={filtered.get('total')} ids={sorted(filtered_ids)} unsynced={unsynced_id}")
+    all_runs = api.data(
+        "GET", f"/api/v1/lab/pipeline/runs?projectId={project_id}"
+               f"&requirementId={requirement_id}&pageSize=100",
+    )
+    check("增补过滤-不带参数仍返回全部运行",
+          int(all_runs.get("total") or 0) >= 2
+          and len(all_runs.get("list") or []) >= 2,
+          f"total={all_runs.get('total')}")
 
     # 草稿：改标题判 ai_edited，手工新增判 manual
     drafts = case_drafts_of(detail_of(api, project_id, run_id))
@@ -277,6 +309,8 @@ def run_review_checks(api: Api, db_path: pathlib.Path, project_id: int,
     check("草稿-手工新增判定 manual", revision.get("manual") == 1, str(revision))
     check("草稿-修订率由服务端计算", revision.get("revisionRate") == round(2 / 9, 4),
           str(revision))
+
+    check_run_project_scope(api, db_path, project_id, other_project_id, run_id)
 
     # 评审状态联动：通过推动运行主状态；结论为终态，翻案走带修订重跑
     approved = api.data("POST", f"{base}/review",
@@ -331,6 +365,55 @@ def run_review_checks(api: Api, db_path: pathlib.Path, project_id: int,
           bool(unselected_branches) and not bool(unselected_branches & module_names),
           f"{unselected_branches} in {module_names}")
     return run_id
+
+
+def check_run_project_scope(
+    api: Api, db_path: pathlib.Path, project_id: int, other_project_id: int, run_id: int,
+) -> None:
+    """运行读写必须显式带本项目；跨项目与缺参都不能改变运行内容。"""
+    base = f"/api/v1/lab/pipeline/runs/{run_id}"
+    saved_default = api.default_project_id
+    api.default_project_id = None
+    missing_project = api.code("POST", f"{base}/review", {"decision": "approved"})
+    api.default_project_id = saved_default
+    check("隔离-评审缺少 projectId 被拒",
+          missing_project == ErrorCode.PARAM_ERROR, f"code={missing_project}")
+    denied = api.code("POST", f"{base}/review", {
+        "projectId": other_project_id, "decision": "approved",
+    })
+    check("隔离-B 项目不能评审 A 的运行",
+          denied == ErrorCode.RESOURCE_NOT_FOUND, f"code={denied}")
+    denied_adopt = api.code("POST", f"{base}/adopt", {
+        "projectId": other_project_id, "caseIndexes": [0],
+    })
+    check("隔离-B 项目不能采纳 A 的运行",
+          denied_adopt == ErrorCode.RESOURCE_NOT_FOUND, f"code={denied_adopt}")
+    denied_save = api.code("PUT", f"{base}/drafts", {
+        "projectId": other_project_id, "cases": [],
+    })
+    check("隔离-B 项目不能改写 A 的草稿",
+          denied_save == ErrorCode.RESOURCE_NOT_FOUND, f"code={denied_save}")
+    denied_sync = api.code("POST", f"{base}/clarifications/sync", {
+        "projectId": other_project_id,
+    })
+    check("隔离-B 项目不能把 A 的澄清回写需求",
+          denied_sync == ErrorCode.RESOURCE_NOT_FOUND, f"code={denied_sync}")
+    denied_detail = api.code(
+        "GET", f"{base}?projectId={other_project_id}",
+    )
+    check("隔离-B 项目不能读取 A 的运行详情",
+          denied_detail == ErrorCode.RESOURCE_NOT_FOUND, f"code={denied_detail}")
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    row = conn.execute(
+        "SELECT status, review_status FROM biz_ai_pipeline_run WHERE id = ?", (run_id,),
+    ).fetchone()
+    check("隔离-拒绝后运行状态保持待审核",
+          str(row["status"]) == "awaiting_review"
+          and str(row["review_status"]) == "pending",
+          f"{row['status']}/{row['review_status']}")
+    conn.close()
 
 
 def run_gate_and_rerun_checks(
@@ -465,6 +548,11 @@ def main() -> int:
         })
         project = api.data("POST", "/api/v1/projects", {"code": "PIPE-REVIEW", "name": "审阅门禁"})
         project_id = int(project["id"])
+        other_project = api.data("POST", "/api/v1/projects", {
+            "code": "PIPE-REVIEW-B", "name": "流水线隔离对照项目",
+        })
+        other_project_id = int(other_project["id"])
+        api.default_project_id = project_id
         req = api.data("POST", "/api/v1/requirements", {
             "projectId": project_id,
             "title": "手机号验证码登录",
@@ -472,7 +560,9 @@ def main() -> int:
             "priority": "P0", "tags": "登录,验证码", "status": "approved",
         })
         requirement_id = int(req["id"])
-        first_run_id = run_review_checks(api, workdir / "check_review.db", project_id, requirement_id)
+        first_run_id = run_review_checks(
+            api, workdir / "check_review.db", project_id, other_project_id, requirement_id,
+        )
         run_gate_and_rerun_checks(
             api, workdir / "check_review.db", project_id, requirement_id, first_run_id)
     finally:

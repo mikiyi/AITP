@@ -8,7 +8,7 @@
  * - 主题：frontend/src/stores/theme.ts（10 套）
  * - 问答模式：backend/aitp/api/knowledge.py 的 ASSISTANT_MODES = kb / llm / hybrid
  * - 后台任务种类：backend/aitp/services/job_queue.py 的 KIND_LABELS（12 类）
- * - 规模数字：66 路由 / 70 视图、52 蓝图 588 接口、98 个迁移、406 种测试文件格式、96 个门禁脚本（96 个 check 除 check_ai_live + 冒烟，一键跑 96 项）、33 条 E2E spec / 111 条用例
+ * - 规模数字：66 路由 / 70 视图、52 蓝图 588 接口、98 个迁移、406 种测试文件格式、97 个门禁脚本（97 个 check 除 check_ai_live + 冒烟，一键跑 97 项）、33 条 E2E spec / 111 条用例
  * 页面里的按钮名、弹窗名、列名一律按界面原文写，方便读者照着走通。
  */
 
@@ -146,7 +146,7 @@ export const PRODUCT_STATS = [
   { label: '离线知识字典', value: '4 份', note: '对抗串 / 边界值 / SFDIPOT / 注入探测，零 token' },
   { label: '数据库迁移', value: '98 次', note: '启动时按序自动执行' },
   { label: '内置主题', value: '10 套', note: '含黑 / 科技 / 工业 3 套深色' },
-  { label: '门禁脚本', value: '96 个', note: 'check 脚本 96 个（check_ai_live 不进 runner，实跑 95 个 check + API 冒烟）；一键跑 96 项' },
+  { label: '门禁脚本', value: '97 个', note: 'check 脚本 97 个（check_ai_live 不进 runner，实跑 96 个 check + API 冒烟）；一键跑 97 项' },
   { label: '端到端用例', value: '33 条 spec', note: '111 条用例，隔离端口 + 临时库 + 本地 mock 模型与 adb 桩' },
 ]
 
@@ -165,7 +165,8 @@ export const RELEASE_NOTES: ReleaseNote[] = [
       '流水线审阅工作台：结果页「全屏审阅」支持评审意见逐条认可/有异议/豁免（豁免必填理由）、待确认问题与验收标准人工补充并一键回写需求正文（带运行号、重复同步不堆叠）、用例草稿行内编辑与手补（服务端按 AI 原始快照打 ai/ai_edited/manual 并算修订率）、采纳前勾选用例与测试点分支、门禁阻断填理由豁免、带修订重跑沿用上轮评审结论并看两轮差异；评审通过/驳回后运行主状态同步翻转（运行历史、详情页与状态筛选跟随），四个子 tab 的保存类按钮统一收进页脚「带修订重跑」之后并按 tab 切换，评审意见表格整行成条、加粗与代码等 Markdown 直接渲染；迁移 099/100、新增 7 条审阅路由、门禁 check_pipeline_review 与 E2E 32-pipeline-review',
       '失效深链自愈：AI 评测跑批抽屉与 /evals/runs/:id 深链遇到已删除跑批时自动关抽屉、清死编号、刷新列表并只提示一次（带追踪号）；会话详情补「会话不存在」空态；其余详情页已有同类兜底',
       '脱敏收口加固：本地模型的「不出本机」只认回环地址（127.0.0.1 / localhost / ::1），远程或局域网地址即使档案勾了「本地」也强制按云端脱敏并在档案接口拒绝保存；云端嵌入同样收口；门禁 check_ai_masking 扩到 111 项（新增嵌入、回环边界与伪装本地断言）',
-      '质量工程：新增门禁 check_pipeline_review（54 项断言）与 E2E 32-pipeline-review（4 条用例）；迁移 099 增加 parent_run_id、迁移 100 联动评审状态并重建旧版条目、迁移 101 落能力卡复核状态与采纳幂等，新增 7 条审阅路由；迁移 98 份（至 101），接口 588 个 / 52 蓝图，确定性门禁 96 项，E2E 33 spec / 111 条；版本 v2.9.2',
+      '质量工程：新增门禁 check_pipeline_review（54 项断言）与 E2E 32-pipeline-review（4 条用例）；迁移 099 增加 parent_run_id、迁移 100 联动评审状态并重建旧版条目、迁移 101 落能力卡复核状态与采纳幂等，新增 7 条审阅路由；迁移 98 份（至 101），接口 588 个 / 52 蓝图，确定性门禁 97 项，E2E 33 spec / 111 条；版本 v2.9.2',
+      '项目作用域与流水线收口：所有写接口强制校验 projectId（缺失或跨项目一律按不存在处理，拒绝后数据与审计不变），新增门禁 check_project_scope（90 项断言）；修复 AI 采纳 recordId 缺项目归属、流水线运行读写越权、已归档编排仍可执行、手动切自由编排后被旧深链拉回、需求页流水线增补超 5000 条截断；知识库嵌入支持本地 bge-m3（ollama_native）',
     ],
   },
   {

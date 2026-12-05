@@ -40,6 +40,7 @@ from .helpers import (
     guard_project_scope,
     keyword_of,
     page_args,
+    project_scope,
     page_payload,
     path_int,
     query_filters,
@@ -440,6 +441,7 @@ def delete_script(pk: str) -> Response:
     row = repo.get(target)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "脚本不存在")
+    guard_project_scope(row, project_scope(), "自动化脚本")
     repo.soft_delete(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_AUTOMATION_SCRIPT,
@@ -550,7 +552,12 @@ def review_script_version(pk: str, vid: str) -> Response:
     row = vrepo.get(path_int(vid))
     if row is None or int(row.get("script_id") or 0) != path_int(pk):
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "版本不存在")
-    status = check_choice(str(body().get("status") or ""), ("approved", "rejected"), "status")
+    script = AutomationScriptRepository(conn).get(path_int(pk))
+    if script is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "脚本不存在")
+    data = body()
+    guard_project_scope(script, project_scope(data), "自动化脚本")
+    status = check_choice(str(data.get("status") or ""), ("approved", "rejected"), "status")
     vrepo.update(int(row["id"]), {"review_status": status})
     commit(conn)
     return ok({"id": row["id"], "reviewStatus": status})
@@ -599,9 +606,11 @@ def update_element(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     repo = UiElementRepository(conn)
-    if repo.get(target) is None:
+    row = repo.get(target)
+    if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "元素不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "页面元素")
     payload: dict[str, Any] = {}
     for key, col in (("name", "name"), ("selector", "selector"), ("page", "page"), ("description", "description")):
         if key in data:
@@ -618,8 +627,10 @@ def delete_element(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     repo = UiElementRepository(conn)
-    if repo.get(target) is None:
+    row = repo.get(target)
+    if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "元素不存在")
+    guard_project_scope(row, project_scope(), "页面元素")
     repo.soft_delete(target)
     commit(conn)
     return ok({"deleted": True})
@@ -634,6 +645,7 @@ def run_script(pk: str) -> Response:
     row = repo.get(target)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "脚本不存在")
+    guard_project_scope(row, project_scope(body()), "自动化脚本")
     if str(row.get("status") or "") == SCRIPT_STATUS_DISABLED:
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "脚本已停用，先启用再执行")
 
@@ -869,12 +881,14 @@ def create_from_output() -> Response:
     if not content:
         raise AppError(ErrorCode.PARAM_ERROR, "产出里没有可入库的代码内容")
     record_id = _optional_int(data.get("recordId"))
-    existing = ai_record_service.claim_adoption(conn, record_id, "automation_script")
+    project_id = require_project(conn, require_int(data.get("projectId"), "projectId"))
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, "automation_script", project_id=project_id,
+    )
     if existing is not None:
         return ok(existing)
 
     payload = _write_payload(data)
-    project_id = require_project(conn, require_int(data.get("projectId"), "projectId"))
     payload["project_id"] = project_id
     if not str(payload.get("framework") or "").strip():
         # AI 产出未带框架时按类别落默认框架，避免列表「框架」列空着

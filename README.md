@@ -56,7 +56,7 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 
 **数据边界**：引擎开源、评测集私有。仓库内只有公开规则构造的演示用例（T+1 交收、印花税、适当性等），不含任何真实业务样本与客户数据。
 
-- **口径核对**：迁移 98 份（至 101）、`/api/v1` 路由 588 条 / 52 个蓝图、确定性门禁 96 个脚本（`backend/scripts` 下 96 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 96 项）
+- **口径核对**：迁移 98 份（至 101）、`/api/v1` 路由 588 条 / 52 个蓝图、确定性门禁 97 个脚本（`backend/scripts` 下 97 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 97 项）
 
 设计说明见 [EVAL.md](EVAL.md)。
 
@@ -66,7 +66,8 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 - **脱敏收口加固**：本地模型的「不出本机」改为只认回环地址（127.0.0.1 / localhost / ::1），远程或局域网地址即使档案勾了「本地」也强制按云端脱敏并在档案接口拒绝保存；云端嵌入同样走这条口径；门禁 `check_ai_masking` 增加嵌入与「伪装本地」断言（111 项）
 - **失效深链自愈**：AI 评测跑批详情（抽屉与 `/evals/runs/:id` 深链）遇到已删除的跑批时，自动关闭抽屉、清除死编号、刷新列表并只提示一次（带追踪号）；会话详情补「会话不存在」空态；其余详情页（用例 / 缺陷 / 报告 / 回归 / 知识 / 执行记录）已有同类兜底
 - **质量工程**：新增门禁 `check_pipeline_review.py`（54 项断言）与 E2E `32-pipeline-review.spec.ts`（4 条用例）；迁移 099 增加 `parent_run_id`、迁移 100 联动评审状态并重建旧版条目，`lab` 蓝图新增 7 条审阅路由（逐条判定 / 澄清保存与同步 / 草稿保存 / 门禁豁免 / 带修订重跑 / 两轮差异）
-- **版本**：v2.9.2；迁移 98 份 / 至 101（097 为 MCP 令牌作用域、098 为测试节点悬挂引用清理、099 为流水线审阅工作台、100 为评审状态联动与条目重建、101 为能力卡复核状态与采纳幂等），接口 588 个 / 52 蓝图，确定性门禁 96 项，E2E 33 spec / 111 条
+- **项目作用域与流水线收口**：所有写接口强制校验 `projectId`（缺失或跨项目一律按「不存在」处理，拒绝后数据与审计不变），新增门禁 `check_project_scope.py`（90 项断言）；修复 AI 采纳 `recordId` 缺项目归属、流水线运行读写越权、已归档编排仍可执行、手动切「自由编排」后被旧深链拉回、需求页「流水线增补」超 5000 条截断；知识库嵌入支持本地 `bge-m3`（`ollama_native`）
+- **版本**：v2.9.2；迁移 98 份 / 至 101（097 为 MCP 令牌作用域、098 为测试节点悬挂引用清理、099 为流水线审阅工作台、100 为评审状态联动与条目重建、101 为能力卡复核状态与采纳幂等），接口 588 个 / 52 蓝图，确定性门禁 97 项，E2E 33 spec / 111 条
 
 ## v2.9.1 更新（发布收尾：容器化 / 离线包 / CI 与 MCP 示例）
 
@@ -504,7 +505,7 @@ cd frontend && npm run build                                              # 前�
 - `check_ai_live` 被 runner 永久排除：它打真实商汤模型接口、烧额度且非确定性，需要时单独手工跑。
 - 新增门禁脚本只要放进 `backend/scripts` 且命名 `check_*.py`，runner 自动纳入，无需改 runner。
 
-门禁清单（runner 实际执行 96 项 = 96 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 96 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 97 行）：
+门禁清单（runner 实际执行 97 项 = 97 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 97 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 98 行）：
 
 | 脚本 | 含义 | 失败怎么查 |
 | --- | --- | --- |
@@ -565,6 +566,7 @@ cd frontend && npm run build                                              # 前�
 | `check_portability.py` | 跨平台交付：启动自检、PDF 中文字体、密钥库回落、脚本可移植性 | 按打印的平台相关检查项定位（不写正式库） |
 | `check_prompt_regression.py` | 提示词效果回归集：离线 mock 跑批 + 六指标基线（通过率/保留率/完整度/重复率/问题数/提示词体积），改动可对比（GAP-31） | 看 `backend/prompts/regression/` 样例与基线文件 |
 | `check_prompts.py` | 提示词库：模板可解析、变量齐全、渲染无残留、能力对齐 | 看 `backend/prompts` YAML 与能力映射表 |
+| `check_project_scope.py` | 项目作用域矩阵：写操作缺 `projectId` 直接拒绝、跨项目一律按不存在处理、批量删除与执行类双重校验、拒绝后数据与审计不变 | 看 `api/helpers.py` 的 `project_scope` / `guard_project_scope` 与各写接口 |
 | `check_report_evidence.py` | 报告失败样本与证据下钻：样本条数与真实失败一致、三种导出都带上所选样本、无快照给中文降级、证据只在用例级（手工执行）时报告/下钻/缺陷三处口径一致（GAP-35） | 看 `api/reports.py` 的 failure-samples 与 `execution_protocol.latest_evidence_for_run_case` |
 | `check_report_sources.py` | 报告按轮次 / 执行矩阵 / 场景批次三种来源取数：来源解析、章节指标、统计接口、失败样本隔离、非法来源拒绝 | 看 `services/report_source_service.py` 与报告统计接口 |
 | `check_report_trends.py` | 报告趋势与版本对比（GAP-12） | 看报告导出与趋势聚合 |

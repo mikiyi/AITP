@@ -594,11 +594,13 @@ def list_runs(
     *,
     status: str = "",
     requirement_id: int | None = None,
+    clarification_synced: bool = False,
     page_num: int = 1,
     page_size: int = 20,
 ) -> dict[str, Any]:
     items, total = PipelineRunRepository(conn).list_scoped(
         project_id, status=status, requirement_id=requirement_id,
+        clarification_synced=clarification_synced,
         page_num=page_num, page_size=page_size
     )
     # 列表也带回写标记：需求页「流水线增补」不必再对每条运行发详情请求

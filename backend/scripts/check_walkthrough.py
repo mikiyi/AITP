@@ -377,7 +377,9 @@ def check_record(client: Any, run_result: dict[str, Any]) -> int:
 
 def check_review(client: Any, record_id: int) -> None:
     """人工复核结论落库，并留审计。"""
+    # 走查里的 AI 记录没有项目归属，但写接口要求显式项目上下文才能进入归属校验。
     result = data_of(client, "POST", f"/api/v1/ai-records/{record_id}/review", {
+        "projectId": 1,
         "status": "approved",
         "note": "已人工核对幂等键方案，采纳",
     })
@@ -386,7 +388,8 @@ def check_review(client: Any, record_id: int) -> None:
     check("复核备注保留", "幂等键" in str(detail.get("reviewNote") or ""), str(detail)[:160])
     check("复核时间落库", bool(detail.get("reviewedAt")), str(detail)[:160])
 
-    bad = call(client, "POST", f"/api/v1/ai-records/{record_id}/review", {"status": "whatever"})
+    bad = call(client, "POST", f"/api/v1/ai-records/{record_id}/review",
+               {"projectId": 1, "status": "whatever"})
     check("非法复核状态被拒", bad.get("code") == ErrorCode.PARAM_ERROR, str(bad)[:160])
 
     audits = data_of(client, "GET", "/api/v1/settings/audit-logs?action=review")
@@ -546,8 +549,8 @@ def check_composite(client: Any) -> None:
     check("未知能力被拦下", bad.get("code") == ErrorCode.PARAM_ERROR, str(bad)[:200])
 
 
-def check_entry(client: Any) -> None:
-    """P0-3 编排入口：草稿 → 发布 → 按工作流运行。"""
+def check_entry(client: Any, db_path: pathlib.Path) -> None:
+    """P0-3 编排入口：草稿 → 发布 → 按工作流运行 → 归档后禁止运行。"""
     created = data_of(client, "POST", "/api/v1/workbench/entries", {
         "code": "walkthrough-req-to-bug",
         "name": "走查-需求到缺陷",
@@ -590,6 +593,29 @@ def check_entry(client: Any) -> None:
     check("编排入口运行带回版本号", int(ran.get("entryVersion") or 0) >= 2, str(ran)[:200])
     check("编排入口按工作流跑出步骤", len(ran.get("steps") or []) == 2, str(ran)[:240])
     check("编排入口运行产生父任务", int(ran.get("parentTaskId") or 0) > 0, str(ran)[:200])
+
+    archived = data_of(client, "POST", f"/api/v1/workbench/entries/{entry_id}/archive")
+    check("编排入口归档成功", archived.get("status") == "archived", str(archived)[:200])
+    conn = get_standalone_conn(db_path)
+    try:
+        before = int(conn.execute(
+            "SELECT COUNT(*) FROM biz_ai_task WHERE task_type = 'composite'",
+        ).fetchone()[0])
+    finally:
+        conn.close()
+    denied = call(client, "POST", f"/api/v1/workbench/entries/{entry_id}/run", {
+        "variables": {"requirement": "归档后不应执行"},
+    })
+    check("已归档编排直接调运行接口被拒",
+          denied.get("code") == ErrorCode.ILLEGAL_OPERATION, str(denied)[:240])
+    conn = get_standalone_conn(db_path)
+    try:
+        after = int(conn.execute(
+            "SELECT COUNT(*) FROM biz_ai_task WHERE task_type = 'composite'",
+        ).fetchone()[0])
+    finally:
+        conn.close()
+    check("已归档编排被拒后没有新建任务", before == after, f"before={before} after={after}")
 
 
 def check_validation(client: Any) -> None:
@@ -745,7 +771,7 @@ def main() -> int:
         check_search(client)
         check_preflight(client)
         check_composite(client)
-        check_entry(client)
+        check_entry(client, workdir / "walkthrough.db")
         check_validation(client)
         check_regression_ai(client)
         check_record_four_sections(client)

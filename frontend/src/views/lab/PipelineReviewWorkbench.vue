@@ -395,6 +395,16 @@ const visible = computed({
   set: (value: boolean) => emit('update:modelValue', value),
 })
 const run = computed(() => current.value ?? props.run)
+const activeProjectId = computed(() => Number(
+  current.value?.projectId ?? props.run?.projectId ?? appStore.currentProjectId ?? 0,
+))
+
+/** 所有运行写接口都必须显式携带项目，缺少上下文时不发请求。 */
+function requireProjectId(): number {
+  if (!activeProjectId.value) throw new Error('缺少项目上下文，无法操作流水线运行')
+  return activeProjectId.value
+}
+
 // 评审通过但尚未采纳时仍可继续修订条目/草稿；驳回/已采纳/失败/取消才只读
 const editable = computed(() => ['awaiting_review', 'approved'].includes(run.value?.status ?? ''))
 const readonlyHint = computed(() => {
@@ -574,7 +584,7 @@ async function hydrate(): Promise<void> {
   if (!props.runId) return
   loading.value = true
   try {
-    const projectId = props.run?.projectId ?? appStore.currentProjectId
+    const projectId = activeProjectId.value
     if (!projectId) {
       ElMessage.error('缺少项目上下文，无法加载运行详情')
       return
@@ -604,7 +614,9 @@ async function loadDiff(): Promise<void> {
   if (!run.value?.parentRunId || diff.value) return
   diffLoading.value = true
   try {
-    diff.value = await labApi.pipelineDiff(run.value.id, run.value.parentRunId)
+    diff.value = await labApi.pipelineDiff(
+      run.value.id, requireProjectId(), run.value.parentRunId,
+    )
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载两轮差异失败')
   } finally {
@@ -616,11 +628,15 @@ async function persistItems(silent = false): Promise<boolean> {
   if (!run.value) return false
   saving.value = true
   try {
-    const detail = await labApi.savePipelineReviewItems(run.value.id, items.value.map((item) => ({
-      id: item.id,
-      decision: item.decision,
-      note: item.note ?? '',
-    })))
+    const detail = await labApi.savePipelineReviewItems(
+      run.value.id,
+      requireProjectId(),
+      items.value.map((item) => ({
+        id: item.id,
+        decision: item.decision,
+        note: item.note ?? '',
+      })),
+    )
     applyRun(detail)
     if (!silent) ElMessage.success('逐条判定已保存')
     return true
@@ -636,7 +652,7 @@ async function persistClarifications(silent = false): Promise<boolean> {
   if (!run.value) return false
   saving.value = true
   try {
-    const detail = await labApi.savePipelineClarifications(run.value.id, {
+    const detail = await labApi.savePipelineClarifications(run.value.id, requireProjectId(), {
       questions: questions.value.map((row) => ({ ...row })),
       criteria: criteria.value.map((row) => ({ ...row })),
     })
@@ -656,7 +672,7 @@ async function syncToRequirement(): Promise<void> {
   if (!(await persistClarifications(true))) return
   saving.value = true
   try {
-    applyRun(await labApi.syncPipelineClarifications(run.value.id))
+    applyRun(await labApi.syncPipelineClarifications(run.value.id, requireProjectId()))
     ElMessage.success('已把澄清与验收标准回写需求正文')
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '同步到需求失败')
@@ -697,7 +713,9 @@ async function persistDrafts(silent = false): Promise<boolean> {
   if (!validateDrafts()) return false
   saving.value = true
   try {
-    const detail = await labApi.savePipelineDrafts(run.value.id, draftRowsToPayload())
+    const detail = await labApi.savePipelineDrafts(
+      run.value.id, requireProjectId(), draftRowsToPayload(),
+    )
     applyRun(detail)
     if (!silent) ElMessage.success('用例草稿已保存')
     return true
@@ -759,7 +777,7 @@ async function waive(): Promise<void> {
   }
   saving.value = true
   try {
-    applyRun(await labApi.waivePipelineGate(run.value.id, reason))
+    applyRun(await labApi.waivePipelineGate(run.value.id, requireProjectId(), reason))
     waiveReason.value = ''
     activeTab.value = 'items'
     ElMessage.success('已豁免并转入人工审核')
@@ -780,7 +798,10 @@ async function reject(): Promise<void> {
       inputValidator: (text: string) => (text.trim() ? true : '请填写驳回意见'),
     })
     saving.value = true
-    applyRun(await labApi.reviewPipelineRun(run.value.id, { decision: 'rejected', comment: value }))
+    applyRun(await labApi.reviewPipelineRun(run.value.id, requireProjectId(), {
+      decision: 'rejected',
+      comment: value,
+    }))
     ElMessage.success('已驳回')
   } catch (err) {
     if (err !== 'cancel') ElMessage.error(err instanceof Error ? err.message : '驳回失败')
@@ -802,7 +823,9 @@ async function approveAndAdopt(): Promise<void> {
   if (run.value?.reviewStatus === 'pending') {
     saving.value = true
     try {
-      applyRun(await labApi.reviewPipelineRun(run.value.id, { decision: 'approved' }))
+      applyRun(await labApi.reviewPipelineRun(run.value.id, requireProjectId(), {
+        decision: 'approved',
+      }))
     } catch (err) {
       ElMessage.error(err instanceof Error ? err.message : '评审通过失败')
       return
@@ -822,7 +845,7 @@ async function confirmAdopt(): Promise<void> {
   adoptSaving.value = true
   try {
     if (!(await persistDrafts(true))) return
-    const detail = await labApi.adoptPipelineRun(run.value.id, {
+    const detail = await labApi.adoptPipelineRun(run.value.id, requireProjectId(), {
       caseIndexes: [...adoptCases.value].sort((left, right) => left - right),
       ...(adoptPoints.value.length ? { testpointKeys: [...adoptPoints.value] } : {}),
     })
@@ -851,7 +874,9 @@ async function rerun(): Promise<void> {
   }
   saving.value = true
   try {
-    const detail = await labApi.rerunPipelineRun(run.value.id, { reuseRevisions: true })
+    const detail = await labApi.rerunPipelineRun(run.value.id, requireProjectId(), {
+      reuseRevisions: true,
+    })
     emit('rerun', detail)
     close()
     ElMessage.success(`已发起第 ${detail.revisionRound ?? 2} 轮`)

@@ -309,9 +309,10 @@ def batch_delete_requirements() -> Response:
     conn = db()
     data = body()
     ids = ids_of(data)
+    project_id = require_project(conn, require_int(data.get("projectId"), "projectId"))
     return ok(batch_soft_delete(
         conn, RequirementRepository(conn), ids, audit_service.RESOURCE_REQUIREMENT,
-        project_id=optional_int(data.get("projectId"), "projectId"),
+        project_id=project_id,
     ))
 
 
@@ -332,7 +333,7 @@ def batch_update_requirements() -> Response:
     has_version = "versionId" in data
     if status is None and priority is None and not has_version:
         raise AppError(ErrorCode.PARAM_ERROR, "请至少选择一个要修改的字段（状态 / 优先级 / 版本）")
-    project_id = optional_int(data.get("projectId"), "projectId")
+    project_id = require_project(conn, require_int(data.get("projectId"), "projectId"))
     repo = RequirementRepository(conn)
     updated: list[int] = []
     skipped: list[int] = []

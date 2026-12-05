@@ -45,6 +45,7 @@ from .helpers import (
     page_args,
     page_payload,
     path_int,
+    project_scope,
     query_filters,
     reject_project_move,
     require_project,
@@ -928,9 +929,10 @@ def batch_delete_cases() -> Response:
     conn = db()
     data = body()
     ids = ids_of(data)
+    project_id = require_project(conn, require_int(data.get("projectId"), "projectId"))
     return ok(batch_soft_delete(
         conn, TestCaseRepository(conn), ids, audit_service.RESOURCE_TEST_CASE,
-        project_id=optional_int(data.get("projectId"), "projectId"),
+        project_id=project_id,
     ))
 
 
@@ -957,7 +959,9 @@ def adopt_cases() -> Response:
 
     record_id = optional_int(data.get("recordId"), "recordId")
     # recordId + case 是幂等键：双击/重试直接回传首次采纳结果，不再重复建用例
-    existing = ai_record_service.claim_adoption(conn, record_id, "case")
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, "case", project_id=project_id,
+    )
     if existing is not None:
         return ok(existing)
 
@@ -1042,6 +1046,8 @@ def execute_case(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "测试用例不存在")
     data = body()
+    project_id = project_scope(data)
+    guard_project_scope(row, project_id, "测试用例")
     result = check_choice(data.get("result"), CASE_STATUS, "result", "not_executed") or "not_executed"
     exec_id = CaseExecutionRepository(conn).record(
         target,
@@ -1086,6 +1092,7 @@ def run_interface_case(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "测试用例不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "测试用例")
     env_id = optional_int(data.get("envId"), "envId")
     if env_id is None:
         default_env = TestEnvRepository(conn).get_default()

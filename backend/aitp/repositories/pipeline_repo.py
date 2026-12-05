@@ -237,6 +237,7 @@ class PipelineRunRepository(BaseRepository):
         *,
         status: str = "",
         requirement_id: int | None = None,
+        clarification_synced: bool = False,
         page_num: int = 1,
         page_size: int = 20,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -248,6 +249,15 @@ class PipelineRunRepository(BaseRepository):
         if requirement_id:
             where.append("requirement_id = ?")
             params.append(int(requirement_id))
+        if clarification_synced:
+            # 只认真正写过 syncedAt 的回写产物；空壳产物与损坏 JSON 不算已回写。
+            where.append(
+                "EXISTS (SELECT 1 FROM biz_ai_pipeline_artifact a"
+                " WHERE a.run_id = biz_ai_pipeline_run.id AND a.artifact_type = ?"
+                " AND CASE WHEN json_valid(a.payload_json)"
+                " THEN COALESCE(json_extract(a.payload_json, '$.syncedAt'), '') ELSE '' END <> '')"
+            )
+            params.append(ARTIFACT_CLARIFICATION_SYNC)
         clause = " AND ".join(where)
         total = int(self.conn.execute(
             f"SELECT COUNT(*) FROM {self.table} WHERE {clause}", params

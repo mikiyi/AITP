@@ -116,6 +116,18 @@ def scope_arg(args: Any = None, field: str = "projectId") -> int | None:
     return require_int(raw, field)
 
 
+def project_scope(data: dict[str, Any] | None = None, required: bool = True) -> int | None:
+    """写操作取项目上下文：请求体优先，其次查询串；required 时缺参直接拒绝。"""
+    raw = (data or {}).get("projectId")
+    if raw in (None, ""):
+        raw = request.args.get("projectId")
+    if raw in (None, ""):
+        if required:
+            raise AppError(ErrorCode.PARAM_ERROR, "缺少 projectId，无法校验资源归属")
+        return None
+    return require_int(raw, "projectId")
+
+
 def guard_project_scope(
     row: dict[str, Any],
     project_id: int | None,

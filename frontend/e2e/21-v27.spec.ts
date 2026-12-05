@@ -449,7 +449,7 @@ test('MCP 服务端：只读工具、写待审、令牌校验与设置页入口'
     (item: any) => item.source === 'mcp' && item.title.includes('MCP 提交'),
   )
   expect(mcpDraft).toBeTruthy()
-  const confirmedDraft = data(await api('POST', `/bugs/drafts/${mcpDraft.id}/confirm`, {}))
+  const confirmedDraft = data(await api('POST', `/bugs/drafts/${mcpDraft.id}/confirm`, { projectId }))
   expect(String(confirmedDraft.bugNo)).toMatch(/^MCP_BUG/)
 
   const generated = data(await api('POST', '/settings/mcp/token'))

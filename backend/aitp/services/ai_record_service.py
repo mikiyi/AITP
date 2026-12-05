@@ -517,23 +517,84 @@ def _adoption_row(
     return row
 
 
-def claim_adoption(
+def _check_adoption_project(
     conn: sqlite3.Connection,
-    record_id: int | None,
-    target: str,
-) -> dict[str, Any] | None:
-    """采纳前占位：返回已完成的旧结果实现幂等；并发占位返回 140105。
+    record: sqlite3.Row,
+    project_id: int | None,
+) -> None:
+    """校验执行记录与采纳目标的项目归属，阻断跨项目 recordId 重放。
 
-    ``record_id`` 为空时保持旧行为（不承诺幂等），前端能力卡路径始终会带。
+    记录表没有 project_id：优先取任务项目，其次取任务功能点所属项目。
+    任务没有明确项目时，再看同一会话下任务的项目集合。完全没有项目线索的
+    历史记录保持兼容；一旦能确定归属，缺少 projectId 或跨项目都按不存在处理。
     """
-    if not record_id:
-        return None
+    owner = record["task_project_id"] or record["module_project_id"]
+    allowed: list[int] = []
+    if owner is not None:
+        allowed = [int(owner)]
+    elif record["session_id"] is not None:
+        rows = conn.execute(
+            "SELECT DISTINCT COALESCE(t.project_id, m.project_id) AS project_id"
+            " FROM biz_ai_task t LEFT JOIN biz_module m ON m.id = t.module_id"
+            " WHERE t.session_id = ? AND t.is_deleted = 0"
+            " AND COALESCE(t.project_id, m.project_id) IS NOT NULL",
+            (record["session_id"],),
+        ).fetchall()
+        allowed = [int(row["project_id"]) for row in rows]
+        if len(allowed) > 1:
+            # 同一会话跨多个项目时无法证明这条记录属于哪个项目，不能任选一个放行。
+            raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
+    if not allowed:
+        return
+    if project_id is None or int(project_id) not in allowed:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
+
+
+def check_record_project(
+    conn: sqlite3.Connection,
+    record_id: int,
+    project_id: int,
+) -> None:
+    """按 id 审核/操作记录前，先确认记录归属；跨项目按「不存在」处理。"""
     record = conn.execute(
-        "SELECT id, review_status FROM biz_ai_record WHERE id = ? AND is_deleted = 0",
+        "SELECT r.id, r.review_status, r.session_id,"
+        " t.project_id AS task_project_id, m.project_id AS module_project_id"
+        " FROM biz_ai_record r"
+        " LEFT JOIN biz_ai_task t ON t.id = r.task_id"
+        " LEFT JOIN biz_module m ON m.id = t.module_id"
+        " WHERE r.id = ? AND r.is_deleted = 0",
         (record_id,),
     ).fetchone()
     if record is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
+    _check_adoption_project(conn, record, project_id)
+
+
+def claim_adoption(
+    conn: sqlite3.Connection,
+    record_id: int | None,
+    target: str,
+    project_id: int | None = None,
+) -> dict[str, Any] | None:
+    """采纳前占位：返回已完成的旧结果实现幂等；并发占位返回 140105。
+
+    ``record_id`` 为空时保持旧行为（不承诺幂等），前端能力卡路径始终会带。
+    项目校验必须先于幂等结果返回，否则其他项目可借已完成的 recordId 读取资产结果。
+    """
+    if not record_id:
+        return None
+    record = conn.execute(
+        "SELECT r.id, r.review_status, r.session_id,"
+        " t.project_id AS task_project_id, m.project_id AS module_project_id"
+        " FROM biz_ai_record r"
+        " LEFT JOIN biz_ai_task t ON t.id = r.task_id"
+        " LEFT JOIN biz_module m ON m.id = t.module_id"
+        " WHERE r.id = ? AND r.is_deleted = 0",
+        (record_id,),
+    ).fetchone()
+    if record is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
+    _check_adoption_project(conn, record, project_id)
     if str(record["review_status"] or REVIEW_PENDING) == REVIEW_REJECTED:
         raise AppError(
             ErrorCode.ILLEGAL_OPERATION,

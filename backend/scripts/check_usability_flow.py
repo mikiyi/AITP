@@ -191,7 +191,7 @@ def section_backend(api: Api, conn: sqlite3.Connection) -> None:
           str(normal)[:180])
     check("已撤销知识有独立恢复入口", revoked_id in {int(row["id"]) for row in revoked["list"]},
           str(revoked)[:180])
-    api.data("POST", f"{V1}/knowledge/articles/{revoked_id}/restore")
+    api.data("POST", f"{V1}/knowledge/articles/{revoked_id}/restore?projectId={pid}")
     after_restore = api.data("GET", f"{V1}/knowledge/articles?projectId={pid}&pageSize=50")
     check("恢复后知识重新进入正式库", revoked_id in {int(row["id"]) for row in after_restore["list"]},
           str(after_restore)[:180])

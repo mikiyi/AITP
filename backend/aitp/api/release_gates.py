@@ -9,7 +9,10 @@ from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..repositories.release_gate_repo import ReleaseGateRepository, gate_summary
 from ..services import audit_service, notification_service, release_gate_service
-from .helpers import attach_version_codes, audit, body, commit, db, keyword_of, page_args, page_payload, path_int, query_filters
+from .helpers import (
+    attach_version_codes, audit, body, commit, db, guard_project_scope, keyword_of,
+    page_args, page_payload, path_int, project_scope, query_filters,
+)
 
 bp = Blueprint("release_gates", __name__)
 
@@ -94,6 +97,7 @@ def delete_gate(pk: str) -> Response:
     row = repo.get_detail(target)
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "发布准入记录不存在")
+    guard_project_scope(row, project_scope(), "发布准入记录")
     repo.soft_delete(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_RELEASE_GATE, target,

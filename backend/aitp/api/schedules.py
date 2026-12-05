@@ -12,7 +12,10 @@ from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..repositories.schedule_repo import TestScheduleRepository
 from ..services import job_queue, test_schedule_service
-from .helpers import body, bool_arg, commit, db, keyword_of, page_args, page_payload, path_int, query_filters, require_project
+from .helpers import (
+    body, bool_arg, commit, db, guard_project_scope, keyword_of, page_args, page_payload,
+    path_int, project_scope, query_filters, require_project,
+)
 
 bp = Blueprint("schedules", __name__)
 
@@ -75,9 +78,11 @@ def update_schedule(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     repo = TestScheduleRepository(conn)
-    if repo.get(target) is None:
+    row = repo.get(target)
+    if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "调度不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "调度")
     payload: dict[str, Any] = {}
     if "name" in data:
         payload["name"] = require_str(data["name"], "name", 100)
@@ -99,8 +104,10 @@ def delete_schedule(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     repo = TestScheduleRepository(conn)
-    if repo.get(target) is None:
+    row = repo.get(target)
+    if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "调度不存在")
+    guard_project_scope(row, project_scope(), "调度")
     repo.soft_delete(target)
     commit(conn)
     return ok({"deleted": True})
@@ -113,6 +120,7 @@ def trigger_schedule(pk: str) -> Response:
     row = TestScheduleRepository(conn).get(target)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "调度不存在")
+    guard_project_scope(row, project_scope(body()), "调度")
     if str(row.get("target_type")) == "scenario":
         task = job_queue.submit(conn, kind=test_schedule_service.KIND_SCENARIO,
                                 title=f"手动场景 · {row.get('name')}",

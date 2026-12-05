@@ -492,12 +492,22 @@ def check_attachment_builder(conn: sqlite3.Connection) -> None:
 # ---------------- B. 全链路（mock 模型 + Flask 客户端） ----------------
 
 class Api:
-    def __init__(self, app: Flask) -> None:
+    def __init__(self, app: Flask, default_project_id: int | None = None) -> None:
         self.client = app.test_client()
+        self.default_project_id = default_project_id
 
     def call(self, method: str, path: str, payload: JsonDict | None = None,
              **kwargs: Any) -> tuple[TestResponse, JsonDict]:
-        resp = self.client.open(path, method=method, json=payload, **kwargs)
+        json_body = dict(payload) if payload is not None else None
+        if (self.default_project_id and "/lab/pipeline/runs/" in path
+                and "projectId=" not in path):
+            if method.upper() == "GET":
+                separator = "&" if "?" in path else "?"
+                path = f"{path}{separator}projectId={self.default_project_id}"
+            else:
+                json_body = json_body if json_body is not None else {}
+                json_body.setdefault("projectId", self.default_project_id)
+        resp = self.client.open(path, method=method, json=json_body, **kwargs)
         body = resp.get_json(silent=True)
         if body is None:
             body = {"code": -1, "message": "非 JSON 响应", "data": None}
@@ -531,6 +541,7 @@ def check_full_flow(api: Api, db_path: pathlib.Path) -> int:
     project_id = int(project["id"])
     other = api.data("POST", "/api/v1/projects", {"code": "PIPE-OTHER", "name": "别的项目"})
     other_id = int(other["id"])
+    api.default_project_id = project_id
     req = api.data("POST", "/api/v1/requirements", {
         "projectId": project_id,
         "title": "手机号验证码登录",

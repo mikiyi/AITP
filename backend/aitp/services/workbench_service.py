@@ -195,6 +195,8 @@ def run_entry(
     row = repo.get_detail(pk)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "入口不存在")
+    if row.get("status") == ENTRY_ARCHIVED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "该编排已归档，不能再执行；如需使用请复制新建")
     workflow = list(row.get("workflow") or [])
     if not workflow:
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "该入口还没有配置工作流")

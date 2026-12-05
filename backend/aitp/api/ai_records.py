@@ -15,7 +15,8 @@ from ..errors import AppError, ErrorCode
 from ..repositories.ai_record_repo import AIRecordRepository
 from ..services import ai_record_service, audit_service
 from .helpers import (
-    audit, body, commit, db, keyword_of, page_args, page_payload, path_int, scope_arg,
+    audit, body, commit, db, keyword_of, page_args, page_payload, path_int, project_scope,
+    scope_arg,
 )
 
 bp = Blueprint("ai_records", __name__)
@@ -77,6 +78,9 @@ def review_record(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     data = body()
+    project_id = project_scope(data)
+    assert project_id is not None
+    ai_record_service.check_record_project(conn, target, project_id)
     status = require_str(data.get("status"), "status", 20)
     note = str(data.get("note") or "").strip()[:1000]
     reviewer = str(data.get("reviewer") or "").strip()[:64]

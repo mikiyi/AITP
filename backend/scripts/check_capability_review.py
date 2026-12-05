@@ -119,13 +119,15 @@ def insert_record(
     return int(cursor.lastrowid)
 
 
-def insert_success_task(conn: Any, output: str) -> int:
+def insert_success_task(
+    conn: Any, output: str, project_id: int | None = None,
+) -> int:
     now = utcnow_iso()
     cursor = conn.execute(
-        "INSERT INTO biz_ai_task (task_type, status, result_json, started_at, finished_at,"
-        " created_at, updated_at) VALUES (?, 'success', ?, ?, ?, ?, ?)",
+        "INSERT INTO biz_ai_task (task_type, status, result_json, project_id, started_at,"
+        " finished_at, created_at, updated_at) VALUES (?, 'success', ?, ?, ?, ?, ?, ?)",
         ("case_generation", json.dumps({"output": output, "model": "mock-model"}, ensure_ascii=False),
-         now, now, now, now),
+         project_id, now, now, now, now),
     )
     return int(cursor.lastrowid)
 
@@ -192,7 +194,8 @@ def run_adopt_and_state_checks(
 
     # 幂等重复提交：同状态不覆盖首次意见
     repeat = api.data("POST", f"/api/v1/ai-records/{record_id}/review",
-                      {"status": "approved", "note": "第二次提交的意见"})
+                      {"projectId": project_id, "status": "approved",
+                       "note": "第二次提交的意见"})
     check("状态机-同状态重复提交按幂等处理",
           bool(repeat.get("idempotent")) and repeat.get("reviewNote") != "第二次提交的意见",
           str(repeat)[:200])
@@ -203,20 +206,92 @@ def run_adopt_and_state_checks(
 
     # 驳回即终态：rejected → approved 被拒
     api.data("POST", f"/api/v1/ai-records/{rejected_id}/review",
-             {"status": "rejected", "note": "结论与需求不符"})
+             {"projectId": project_id, "status": "rejected", "note": "结论与需求不符"})
     check("状态机-驳回提交成功",
           api.code("POST", f"/api/v1/ai-records/{rejected_id}/review",
-                   {"status": "rejected", "note": "再驳回一次"}) == ErrorCode.SUCCESS)
+                   {"projectId": project_id, "status": "rejected",
+                    "note": "再驳回一次"}) == ErrorCode.SUCCESS)
     check("状态机-rejected→approved 被拒（终态不翻案）",
           api.code("POST", f"/api/v1/ai-records/{rejected_id}/review",
-                   {"status": "approved", "note": "想翻案"}) == ErrorCode.ILLEGAL_OPERATION)
+                   {"projectId": project_id, "status": "approved",
+                    "note": "想翻案"}) == ErrorCode.ILLEGAL_OPERATION)
     check("采纳-已驳回记录不能采纳",
           api.code("POST", "/api/v1/test-cases/adopt",
                    {"projectId": project_id, "cases": cases, "recordId": rejected_id})
           == ErrorCode.ILLEGAL_OPERATION)
     check("采纳-非法状态值被拒",
           api.code("POST", f"/api/v1/ai-records/{rejected_id}/review",
-                   {"status": "maybe"}) == ErrorCode.PARAM_ERROR)
+                   {"projectId": project_id, "status": "maybe"}) == ErrorCode.PARAM_ERROR)
+
+
+# ---------------- 跨项目采纳 ----------------
+
+def check_adoption_project_scope(
+    api: Api, conn: Any, project_id: int, other_project_id: int,
+) -> None:
+    """recordId 的归属校验先于资产创建与幂等结果返回。"""
+    task_id = insert_success_task(conn, "属于项目 A 的用例", project_id)
+    pending_id = insert_record(
+        conn, task_id=task_id, output="属于项目 A 的用例", review_required=True,
+    )
+    conn.commit()
+    cases = [{"title": "跨项目不应创建", "caseType": "functional", "priority": "P2"}]
+    denied = api.code("POST", "/api/v1/test-cases/adopt", {
+        "projectId": other_project_id, "cases": cases, "recordId": pending_id,
+    })
+    check("隔离-B 项目不能采纳 A 项目的待审记录",
+          denied == ErrorCode.RESOURCE_NOT_FOUND, f"code={denied}")
+    b_count = conn.execute(
+        "SELECT COUNT(*) FROM biz_test_case WHERE project_id = ? AND is_deleted = 0",
+        (other_project_id,),
+    ).fetchone()[0]
+    status = conn.execute(
+        "SELECT review_status FROM biz_ai_record WHERE id = ?", (pending_id,),
+    ).fetchone()["review_status"]
+    adoption = conn.execute(
+        "SELECT COUNT(*) FROM biz_ai_record_adoption WHERE record_id = ? AND target = 'case'",
+        (pending_id,),
+    ).fetchone()[0]
+    check("隔离-跨项目拒绝后不建资产、不改审核状态、不写采纳占位",
+          int(b_count) == 0 and str(status) == "pending" and int(adoption) == 0,
+          f"cases={b_count} status={status} adoption={adoption}")
+
+    missing = api.code("POST", "/api/v1/sql-scripts", {
+        "name": "缺少项目的绕过尝试", "recordId": pending_id,
+    })
+    check("隔离-可省略 projectId 的入口也不能绕过归属校验",
+          missing == ErrorCode.RESOURCE_NOT_FOUND, f"code={missing}")
+
+    done_task = insert_success_task(conn, "A 已采纳的产出", project_id)
+    done_id = insert_record(
+        conn, task_id=done_task, output="A 已采纳的产出", review_required=True,
+    )
+    conn.commit()
+    done_cases = [{"title": "A 项目正常采纳", "caseType": "functional", "priority": "P2"}]
+    first = api.data("POST", "/api/v1/test-cases/adopt", {
+        "projectId": project_id, "cases": done_cases, "recordId": done_id,
+    })
+    old_payload = conn.execute(
+        "SELECT payload_json FROM biz_ai_record_adoption"
+        " WHERE record_id = ? AND target = 'case'", (done_id,),
+    ).fetchone()["payload_json"]
+    replay = api.code("POST", "/api/v1/test-cases/adopt", {
+        "projectId": other_project_id, "cases": cases, "recordId": done_id,
+    })
+    new_payload = conn.execute(
+        "SELECT payload_json FROM biz_ai_record_adoption"
+        " WHERE record_id = ? AND target = 'case'", (done_id,),
+    ).fetchone()["payload_json"]
+    check("隔离-A 完成后 B 重放 recordId 仍被拒绝",
+          replay == ErrorCode.RESOURCE_NOT_FOUND, f"code={replay}")
+    check("隔离-跨项目重放不返回或改写 A 的幂等结果",
+          old_payload == new_payload and int(first.get("count") or 0) == 1,
+          f"old={old_payload[:120]} new={new_payload[:120]}")
+    leaked = conn.execute(
+        "SELECT COUNT(*) FROM biz_test_case WHERE project_id = ? AND title = ?"
+        " AND is_deleted = 0", (other_project_id, "跨项目不应创建"),
+    ).fetchone()[0]
+    check("隔离-跨项目重放未在 B 建资产", int(leaked) == 0, f"count={leaked}")
 
 
 # ---------------- 6. 回落帧 ----------------
@@ -264,6 +339,10 @@ def main() -> int:
         api = Api(app)
         project = api.data("POST", "/api/v1/projects", {"code": "CAP-REVIEW", "name": "审核收口门禁"})
         project_id = int(project["id"])
+        other_project = api.data(
+            "POST", "/api/v1/projects", {"code": "CAP-REVIEW-B", "name": "跨项目对照项目"},
+        )
+        other_project_id = int(other_project["id"])
 
         import sqlite3
         conn = sqlite3.connect(db_path)
@@ -277,8 +356,9 @@ def main() -> int:
         check_payload_parsing()
         check_badges(api, expect=2)
         run_adopt_and_state_checks(api, conn, project_id, r1, r3)
-        # r1 已采纳（approved）、r3 已驳回（rejected）：待复核归零
-        check_badges(api, expect=0)
+        check_adoption_project_scope(api, conn, project_id, other_project_id)
+        # r1 已采纳、r3 已驳回；跨项目用例的 pending_id 仍待 A 处理，故剩 1 条。
+        check_badges(api, expect=1)
         check_expired_frames(api, conn)
         conn.close()
     finally:

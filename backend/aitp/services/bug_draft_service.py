@@ -93,6 +93,11 @@ def _get(conn: sqlite3.Connection, draft_id: int) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+def get_draft(conn: sqlite3.Connection, draft_id: int) -> dict[str, Any] | None:
+    """按 id 取待审缺陷，供 API 层做项目归属校验。"""
+    return _get(conn, draft_id)
+
+
 def confirm(conn: sqlite3.Connection, draft_id: int, reporter: str = "") -> dict[str, Any]:
     draft = _get(conn, draft_id)
     if draft is None:

@@ -27,7 +27,7 @@ async function failedExecution(projectId: number): Promise<{ caseId: number; exe
       断言规则: 'json:$.appVersion = 9.9.9',
     },
   }))
-  const run = data(await api('POST', `/test-cases/${created.id}/interface-run`, { envId: env.id }))
+  const run = data(await api('POST', `/test-cases/${created.id}/interface-run`, { projectId, envId: env.id }))
   expect(run.passed, '用例断言必须失败才能生成修复建议').toBe(false)
   expect(run.executionId, '执行记录应带回 executionId').toBeGreaterThan(0)
   return { caseId: created.id, executionId: run.executionId }

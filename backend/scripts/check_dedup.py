@@ -1215,7 +1215,8 @@ def _section_pipeline_frontend(types: str) -> None:
     check("空勾选被前端拦住（不发空采纳）",
           "至少勾选一条用例草稿再采纳" in view)
     check("采纳回传勾选草稿下标而不是全量",
-          re.search(r"adoptPipelineRun\(\s*run\.id,\s*useSelection\s*\?\s*\{\s*caseIndexes:", view)
+          re.search(r"adoptPipelineRun\(\s*run\.id,\s*run\.projectId,\s*useSelection\s*\?\s*\{"
+                    r"\s*caseIndexes:", view)
           is not None and "draftIndex" in view)
     check("采纳按钮即时显示勾选条数",
           "draftSelection.length }}/{{ caseDrafts.length" in view)

@@ -56,7 +56,7 @@ python tools/eval_toolkit/build_config.py      # generate the Promptfoo config
 
 **Data boundary**: the engine is open source, the evaluation corpus is not. Only public-rule demo cases ship in this repository — no real business samples or customer data.
 
-- **Numbers**: 98 migrations (up to 101), 588 `/api/v1` routes across 52 blueprints, 96 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 96 items)
+- **Numbers**: 98 migrations (up to 101), 588 `/api/v1` routes across 52 blueprints, 97 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 97 items)
 
 Design notes: [EVAL.md](EVAL.md).
 
@@ -66,7 +66,8 @@ Design notes: [EVAL.md](EVAL.md).
 - **Masking chokepoint hardening**: "does not leave this machine" now requires a loopback address (127.0.0.1 / localhost / ::1); a remote or LAN endpoint is force-masked even when the profile is marked local, and the profile API rejects such saves; cloud embeddings follow the same rule; `check_ai_masking` gained embedding and fake-local assertions (111 total)
 - **Stale deep-link self-healing**: when an eval run detail (drawer or `/evals/runs/:id` deep link) points at a deleted run, the page closes the drawer, clears the dead id, refreshes the list and warns once with the trace id; the session detail gained a "session not found" empty state; other detail pages (cases / bugs / reports / regressions / knowledge / execution records) already had the same fallback
 - **Quality engineering**: new gate `check_pipeline_review.py` (54 assertions) and E2E `32-pipeline-review.spec.ts` (4 cases); migration 099 adds `parent_run_id`, migration 100 links review status and rebuilds legacy items, and the `lab` blueprint gains 7 review routes (per-item decisions / clarification save and sync / draft save / gate waiver / revision rerun / two-round diff)
-- **Version**: v2.9.2; 98 migrations (up to 101 — 097 MCP token scope, 098 test-node dangling reference cleanup, 099 pipeline review workbench, 100 review-status linkage and item rebuild, 101 capability-review state and adoption idempotency), 588 endpoints across 52 blueprints, 96 deterministic gates, 33 E2E specs / 111 cases
+- **Project-scope and pipeline hardening**: every write endpoint now enforces `projectId` (missing or cross-project is treated as not found; rejected calls leave data and audit untouched) with a new `check_project_scope.py` gate (90 assertions); fixes AI adoption `recordId` project ownership, pipeline-run read/write scope, archived orchestration remaining runnable, the manual switch to free orchestration being pulled back by a stale deep link, and the 5000-row truncation in the requirement page's pipeline supplement; knowledge embeddings support local `bge-m3` (`ollama_native`)
+- **Version**: v2.9.2; 98 migrations (up to 101 — 097 MCP token scope, 098 test-node dangling reference cleanup, 099 pipeline review workbench, 100 review-status linkage and item rebuild, 101 capability-review state and adoption idempotency), 588 endpoints across 52 blueprints, 97 deterministic gates, 33 E2E specs / 111 cases
 
 ## v2.9.1 changes (release wrap-up: containers / offline package / CI and MCP examples)
 
@@ -505,7 +506,7 @@ cd frontend && npm run build                                              # fron
 - Any new gate script dropped into `backend/scripts` named `check_*.py` is picked up
   automatically without touching the runner.
 
-Gate inventory (the runner executes 96 items: 96 `check_*.py` scripts minus `check_ai_live`, plus `smoke_api.py`; the table lists all 96 check scripts, including the excluded `check_ai_live`, plus smoke, for 97 rows):
+Gate inventory (the runner executes 97 items: 97 `check_*.py` scripts minus `check_ai_live`, plus `smoke_api.py`; the table lists all 97 check scripts, including the excluded `check_ai_live`, plus smoke, for 98 rows):
 
 | Script | Covers | When it fails, look at |
 | --- | --- | --- |
@@ -561,6 +562,7 @@ Gate inventory (the runner executes 96 items: 96 `check_*.py` scripts minus `che
 | `check_portability.py` | Cross-platform delivery: preflight, PDF CJK fonts, secret-store fallback, script portability | printed platform-specific checks (never writes the real DB) |
 | `check_prompt_regression.py` | Prompt-effect regression set: offline mock batch plus six-metric baseline (pass rate, retention rate, completeness, duplicate rate, issue count, prompt size) so edits are comparable (GAP-31) | `backend/prompts/regression/` samples and baseline file |
 | `check_prompts.py` | Prompt library: parseable, variables complete, no render leftovers, capability alignment | `backend/prompts` YAML and capability mapping |
+| `check_project_scope.py` | Project-scope matrix: write endpoints reject a missing `projectId`, cross-project access is treated as not found, batch deletes and execution endpoints are double-checked, and rejected calls leave data and audit untouched | `project_scope` / `guard_project_scope` in `api/helpers.py` and the write endpoints |
 | `check_report_evidence.py` | Report failure samples and evidence drill-down: sample count matches real failures, all three export formats carry the chosen samples, Chinese degradation when no snapshot, and case-level-only snapshots resolve identically across report / drill-down / bug views (GAP-35) | the `failure-samples` routes in `api/reports.py` and `execution_protocol.latest_evidence_for_run_case` |
 | `check_report_sources.py` | Reports sourced by round / execution matrix / scenario batch: source resolution, per-section metrics, statistics endpoint, failure-sample isolation, illegal sources refused | `services/report_source_service.py` and the report statistics endpoints |
 | `check_report_trends.py` | Report trends and version diff (GAP-12) | report export and trend aggregation |

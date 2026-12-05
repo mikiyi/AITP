@@ -67,8 +67,8 @@ from ..services import (
 from ..services import preflight_service
 from .helpers import (
     attach_version_codes,
-    audit, body, check_ref_project, commit, db, download_response, page_args, page_payload,
-    path_int, project_of_module, scope_arg,
+    audit, body, bool_arg, check_ref_project, commit, db, download_response, page_args,
+    page_payload, path_int, project_of_module, scope_arg,
 )
 from .sse import (
     FRAME_DELTA,
@@ -647,7 +647,9 @@ def adopt_capability_output() -> Response:
 
     record_id = _optional_int(data.get("recordId"), "recordId")
     adopt_target = "sql_analysis" if target == "sql" else target
-    existing = ai_record_service.claim_adoption(conn, record_id, adopt_target)
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, adopt_target, project_id=project_id,
+    )
     if existing is not None:
         return ok(existing)
 
@@ -1515,6 +1517,23 @@ def cancel_composite() -> Response:
 
 # ---------------- 需求测试流水线（V2.9.0 主线 2） ----------------
 
+def _pipeline_project_id(data: dict[str, Any] | None = None) -> int:
+    """运行详情与写操作必须显式携带项目，JSON 优先，其次查询参数。"""
+    raw = (data or {}).get("projectId")
+    if raw in (None, ""):
+        raw = request.args.get("projectId")
+    return require_int(raw, "projectId")
+
+
+def _guard_pipeline_run(conn: sqlite3.Connection, run_id: int, project_id: int) -> None:
+    """所有运行读写共用同一项目边界；跨项目与不存在统一按不存在处理。"""
+    row = conn.execute(
+        "SELECT project_id FROM biz_ai_pipeline_run WHERE id = ?", (run_id,),
+    ).fetchone()
+    if row is None or int(row["project_id"]) != int(project_id):
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "流水线运行不存在")
+
+
 def _dict_list(data: dict[str, Any], field: str) -> list[dict[str, Any]]:
     """审阅工作台的批量入参统一是对象数组；缺字段按空数组处理，类型不对直接报错。"""
     raw = data.get(field)
@@ -1576,8 +1595,10 @@ def list_requirement_pipeline_runs() -> Response:
     raw_requirement = str(request.args.get("requirementId") or "").strip()
     requirement_id = int(raw_requirement) if raw_requirement.isdigit() else None
     page_num, page_size = page_args()
+    clarification_synced = bool_arg(request.args.get("clarificationSynced"))
     payload = pipeline_service.list_runs(
         conn, project_id, status=status, requirement_id=requirement_id,
+        clarification_synced=clarification_synced,
         page_num=page_num, page_size=page_size
     )
     payload["list"] = attach_version_codes(conn, payload["list"])
@@ -1589,10 +1610,9 @@ def get_requirement_pipeline_run(pk: str) -> Response:
     """运行详情：步骤、覆盖门禁、评审、采纳结论与全部产物。"""
     conn = db()
     run_id = path_int(pk)
-    project_id = scope_arg()
+    project_id = _pipeline_project_id()
+    _guard_pipeline_run(conn, run_id, project_id)
     run = pipeline_service.get_run_detail(conn, run_id)
-    if project_id is not None and int(run["projectId"]) != project_id:
-        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "流水线运行不存在")
     return ok(attach_version_codes(conn, [run])[0])
 
 
@@ -1602,6 +1622,8 @@ def review_requirement_pipeline_run(pk: str) -> Response:
     conn = db()
     run_id = path_int(pk)
     data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
     decision = require_str(data.get("decision"), "decision", 20)
     comment = optional_str(data.get("comment"), "comment", 1000) or ""
     run = pipeline_service.review_run(conn, run_id, decision, comment)
@@ -1621,6 +1643,8 @@ def adopt_requirement_pipeline_run(pk: str) -> Response:
     conn = db()
     run_id = path_int(pk)
     data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
     selected_indexes: list[int] | None = None
     if "caseIndexes" in data:
         raw_indexes = data.get("caseIndexes")
@@ -1656,6 +1680,9 @@ def cancel_requirement_pipeline_run(pk: str) -> Response:
     """取消运行中的流水线：当前步骤跑完即停，运行状态置为 cancelled。"""
     conn = db()
     run_id = path_int(pk)
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
     run = pipeline_service.cancel_run(conn, run_id)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CANCEL, audit_service.RESOURCE_AI_TASK, run_id,
@@ -1668,7 +1695,10 @@ def save_pipeline_review_items(pk: str) -> Response:
     """逐条判定评审意见（认可 / 有异议 / 豁免），豁免必须写理由。"""
     conn = db()
     run_id = path_int(pk)
-    items = _dict_list(body(), "items")
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
+    items = _dict_list(data, "items")
     run = pipeline_service.save_review_items(conn, run_id, items)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_REVIEW, audit_service.RESOURCE_AI_TASK, run_id,
@@ -1682,6 +1712,8 @@ def save_pipeline_clarifications(pk: str) -> Response:
     conn = db()
     run_id = path_int(pk)
     data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
     questions = _dict_list(data, "questions") if "questions" in data else None
     criteria = _dict_list(data, "criteria") if "criteria" in data else None
     run = pipeline_service.save_clarifications(
@@ -1702,6 +1734,9 @@ def sync_pipeline_clarifications(pk: str) -> Response:
     """把已澄清的问题与已勾选的验收标准回写需求正文，增补项与需求双向留痕。"""
     conn = db()
     run_id = path_int(pk)
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
     run = pipeline_service.sync_clarifications(conn, run_id)
     commit(conn)
     sync = run.get("clarificationSync") or {}
@@ -1717,7 +1752,10 @@ def save_pipeline_drafts(pk: str) -> Response:
     """用例草稿行内编辑与人工补一条；服务端按原始快照打 ai / ai_edited / manual 标签。"""
     conn = db()
     run_id = path_int(pk)
-    cases = _dict_list(body(), "cases")
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
+    cases = _dict_list(data, "cases")
     run = pipeline_service.save_drafts(conn, run_id, cases)
     commit(conn)
     revision = run.get("draftRevision") or {}
@@ -1734,7 +1772,10 @@ def waive_pipeline_gate(pk: str) -> Response:
     """覆盖门禁阻断后的放行入口：写理由、留审计，运行回到待审核。"""
     conn = db()
     run_id = path_int(pk)
-    reason = require_str(body().get("reason"), "reason", 500)
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
+    reason = require_str(data.get("reason"), "reason", 500)
     run = pipeline_service.waive_gate(conn, run_id, reason)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_REVIEW, audit_service.RESOURCE_AI_TASK, run_id,
@@ -1748,6 +1789,8 @@ def rerun_pipeline_run(pk: str) -> Response:
     conn = db()
     run_id = path_int(pk)
     data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
     gate_mode = str(data.get("gateMode") or "").strip()
     if gate_mode and gate_mode not in (pipeline_service.GATE_WARN, pipeline_service.GATE_BLOCK):
         raise AppError(ErrorCode.PARAM_ERROR, "gateMode 只能是 warn 或 block")
@@ -1772,7 +1815,10 @@ def diff_pipeline_run(pk: str) -> Response:
     """两轮运行差异：用例草稿增改删 + 测试点叶子增删 + 本轮人工介入程度。"""
     conn = db()
     run_id = path_int(pk)
+    project_id = _pipeline_project_id()
+    _guard_pipeline_run(conn, run_id, project_id)
     compare_to = require_int(request.args.get("compareTo"), "compareTo")
+    _guard_pipeline_run(conn, compare_to, project_id)
     return ok(pipeline_service.diff_runs(conn, run_id, compare_to))
 
 

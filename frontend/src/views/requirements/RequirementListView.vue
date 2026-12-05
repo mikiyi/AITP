@@ -292,9 +292,7 @@ const pipelineLoading = ref(false)
 const pipelineRows = ref<PipelineRun[]>([])
 const pipelineTarget = ref<Requirement | null>(null)
 
-const pipelineSyncedRows = computed(() =>
-  pipelineRows.value.filter((run) => Boolean(run.clarificationSync?.syncedAt)),
-)
+const pipelineSyncedRows = computed(() => pipelineRows.value)
 
 async function openPipeline(requirement: Requirement): Promise<void> {
   pipelineTarget.value = requirement
@@ -304,7 +302,8 @@ async function openPipeline(requirement: Requirement): Promise<void> {
   try {
     const projectId = appStore.currentProjectId
     if (!projectId) return
-    // 列表已批量带 clarificationSync；按 total 翻完该需求的全部运行，不能只看最近 10 条
+    // 过滤下推到数据库，total 只统计已回写运行；再按过滤后的 total 翻页，
+    // 既不会被大量未回写运行拖慢，也不会在已回写记录超过 5000 条时截断。
     const all: PipelineRun[] = []
     const pageSize = 100
     let pageNum = 1
@@ -312,14 +311,17 @@ async function openPipeline(requirement: Requirement): Promise<void> {
     do {
       const result = await labApi.pipelineRuns(projectId, {
         requirementId: requirement.id,
+        clarificationSynced: true,
         pageNum,
         pageSize,
       })
-      all.push(...(result.list ?? []))
+      const batch = result.list ?? []
+      if (!batch.length) break
+      all.push(...batch)
       total = Number(result.total ?? all.length)
       pageNum += 1
-    } while (all.length < total && pageNum <= 50)
-    pipelineRows.value = all.filter((run) => Boolean(run.clarificationSync?.syncedAt))
+    } while (all.length < total)
+    pipelineRows.value = all
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载流水线运行失败')
   } finally {

@@ -43,6 +43,7 @@ async function publishArticle(projectId: number, title: string, content: string)
   const draft = data(created) as any
   expect(draft?.id, '创建知识草稿失败').toBeGreaterThan(0)
   const reviewed = data(await api('POST', `/knowledge/drafts/${draft.id}/review`, {
+    projectId,
     action: 'approve',
     reviewer: 'e2e',
     comment: 'E2E 审核通过',
@@ -52,7 +53,7 @@ async function publishArticle(projectId: number, title: string, content: string)
 }
 
 test('配置嵌入模型 → 重建索引 → 语义问句召回并带引用', async () => {
-  test.setTimeout(120_000) // 重建索引按库内全部文档分块嵌入，慢机型 60s 不够
+  test.setTimeout(600_000) // 重建索引要对库内全部文档分块嵌入，慢机型（真实 bge-m3 实测 171s）留足余量
   const seed = await getSeed()
   await configureEmbedding(true)
   const articleId = await publishArticle(

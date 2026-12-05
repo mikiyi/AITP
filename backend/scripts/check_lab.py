@@ -269,9 +269,10 @@ def check_xmind(api: Api) -> None:
           body.get("code") == ErrorCode.PARAM_ERROR, str(body))
 
 
-def check_module_binding(api: Api, module_id: int) -> None:
+def check_module_binding(api: Api, module_id: int, project_id: int) -> None:
     # 角色未配置时能力默认开启；这里显式在节点上停用，验证节点配置优先
     api.data("PUT", f"/api/v1/modules/{module_id}/capabilities", {
+        "projectId": project_id,
         "capabilities": [{"capability": "log_analysis", "enabled": False, "promptCode": None, "config": {}}],
     })
     resp, body = api.call("POST", "/api/v1/lab/log_analysis/run", {
@@ -282,6 +283,7 @@ def check_module_binding(api: Api, module_id: int) -> None:
           body.get("code") == ErrorCode.ILLEGAL_OPERATION, str(body))
 
     api.data("PUT", f"/api/v1/modules/{module_id}/capabilities", {
+        "projectId": project_id,
         "capabilities": [{"capability": "log_analysis", "enabled": True, "promptCode": None, "config": {}}],
     })
     data = api.data("POST", "/api/v1/lab/log_analysis/run", {
@@ -291,10 +293,11 @@ def check_module_binding(api: Api, module_id: int) -> None:
     check("功能点启用能力后可执行", bool(str(data.get("output") or "").strip()), str(data)[:200])
 
 
-def check_knowledge_flow(api: Api) -> None:
+def check_knowledge_flow(api: Api, project_id: int) -> None:
     before = api.data("GET", "/api/v1/knowledge/articles?pageSize=100")
     drafts_before = api.data("GET", "/api/v1/knowledge/drafts?pageSize=100")
     draft = api.data("POST", "/api/v1/knowledge/drafts", {
+        "projectId": project_id,
         "title": "验收用例产出物",
         "content": "这是一条 AI 产出物，用于验证待审池流转。",
         "summary": "验收产出物",
@@ -311,7 +314,7 @@ def check_knowledge_flow(api: Api) -> None:
           int(drafts_after.get("total", 0)) == int(drafts_before.get("total", 0)) + 1,
           f"{drafts_before.get('total')} -> {drafts_after.get('total')}")
     review = api.data("POST", f"/api/v1/knowledge/drafts/{draft['id']}/review",
-                      {"action": "approve", "comment": "验收通过"})
+                      {"projectId": project_id, "action": "approve", "comment": "验收通过"})
     check("审核通过后转正式库", bool(review.get("articleId")), str(review)[:200])
     published = api.data("GET", "/api/v1/knowledge/articles?pageSize=100")
     check("审核通过后正式库计数 +1",
@@ -429,8 +432,8 @@ def main() -> int:
         check_capabilities(api)
         check_route(api, project_id)
         check_xmind(api)
-        check_module_binding(api, feature_id)
-        check_knowledge_flow(api)
+        check_module_binding(api, feature_id, project_id)
+        check_knowledge_flow(api, project_id)
         check_offline(api)
         check_restart_reconcile(workdir)
     finally:

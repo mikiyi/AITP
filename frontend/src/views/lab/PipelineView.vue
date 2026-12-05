@@ -1097,7 +1097,15 @@ function syncModeFromQuery(): void {
 const modeTab = computed({
   get: () => mode.value,
   set: (value: string | number) => {
-    if (value === 'free' || value === 'requirement') mode.value = value
+    if (value !== 'free' && value !== 'requirement') return
+    mode.value = value
+    // 手动选择要写回 URL，否则 keep-alive 再次激活时会被旧深链的 mode 拉回去。
+    if (route.query.mode !== value) {
+      void router.replace({
+        path: route.path,
+        query: { ...route.query, mode: value },
+      })
+    }
   },
 })
 
@@ -1379,7 +1387,7 @@ async function waiveGateQuick(): Promise<void> {
       inputValidator: (text: string) => (text.trim() ? true : '请填写豁免理由'),
     })
     actionLoading.value = true
-    selectedRun.value = await labApi.waivePipelineGate(run.id, value)
+    selectedRun.value = await labApi.waivePipelineGate(run.id, run.projectId, value)
     await loadRuns()
     ElMessage.success('已豁免并转入人工审核')
   } catch (err) {
@@ -1480,7 +1488,10 @@ async function reviewCurrent(decision: 'approved' | 'rejected'): Promise<void> {
   }
   actionLoading.value = true
   try {
-    selectedRun.value = await labApi.reviewPipelineRun(run.id, { decision, comment })
+    selectedRun.value = await labApi.reviewPipelineRun(run.id, run.projectId, {
+      decision,
+      comment,
+    })
     await loadRuns()
     ElMessage.success(decision === 'approved' ? '已通过评审，可采纳' : '已驳回')
   } catch (err) {
@@ -1516,6 +1527,7 @@ async function adoptCurrent(): Promise<void> {
   try {
     const updated = await labApi.adoptPipelineRun(
       run.id,
+      run.projectId,
       useSelection ? { caseIndexes: selectedIndexes } : {},
     )
     selectedRun.value = updated
@@ -1546,7 +1558,7 @@ async function cancelCurrent(): Promise<void> {
   }
   actionLoading.value = true
   try {
-    selectedRun.value = await labApi.cancelPipelineRun(run.id)
+    selectedRun.value = await labApi.cancelPipelineRun(run.id, run.projectId)
     await loadRuns()
     ElMessage.warning('流水线已取消')
   } catch (err) {

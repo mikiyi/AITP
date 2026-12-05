@@ -37,6 +37,7 @@ from .helpers import (
     keyword_of,
     page_args,
     page_payload,
+    project_scope,
     path_int,
     query_filters,
     reject_project_move,
@@ -169,7 +170,10 @@ def create_script() -> Any:
     data = body()
     name = require_str(data.get("name"), "name", 200)
     record_id = optional_int(data.get("recordId"), "recordId")
-    existing = ai_record_service.claim_adoption(conn, record_id, "sql_script")
+    project_id = optional_int(data.get("projectId"), "projectId")
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, "sql_script", project_id=project_id,
+    )
     if existing is not None:
         return ok(existing)
     payload: dict[str, Any] = {}
@@ -270,6 +274,7 @@ def delete_script(pk: str) -> Any:
     row = repo.get(target)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "数据库脚本不存在")
+    guard_project_scope(row, project_scope(), "数据库脚本")
     refs = repo.refs_of(target)
     repo.soft_delete(target)
     commit(conn)
@@ -333,6 +338,7 @@ def execute_script(pk: str) -> Any:
     row = SqlScriptRepository(conn).get(target)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "数据库脚本不存在")
+    guard_project_scope(row, project_scope(), "数据库脚本")
     if str(row.get("status") or "") != "ready":
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "脚本已停用，先启用再执行")
     data = body() or {}

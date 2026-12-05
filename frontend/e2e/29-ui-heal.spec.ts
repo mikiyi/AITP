@@ -221,7 +221,7 @@ test('脚本定位失败给出元素库建议：指标可见且可批量驳回',
       + 'waiting for locator("#brokenScriptBtn")\')\n',
   }))
   expect(script?.id, '创建脚本失败').toBeGreaterThan(0)
-  const run = data(await api('POST', `/automation/scripts/${script.id}/run`, {}))
+  const run = data(await api('POST', `/automation/scripts/${script.id}/run`, { projectId }))
   expect(run.status, `脚本应执行失败，实际 ${run.status}`).toBe('failed')
   expect(run.healSuggestion?.status, `应给出待确认建议：${JSON.stringify(run.healSuggestion)}`)
     .toBe('suggested')

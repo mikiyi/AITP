@@ -235,7 +235,8 @@ def case_bug_state_machine(api: Api, project_id: int, conn: sqlite3.Connection) 
         for dst in BUG_STATUS:
             conn.execute("UPDATE biz_bug SET status = ? WHERE id = ?", (src, base_id))
             conn.commit()
-            code = api.code("POST", f"{V1}/bugs/{base_id}/transition", {"toStatus": dst})
+            code = api.code("POST", f"{V1}/bugs/{base_id}/transition",
+                            {"projectId": project_id, "toStatus": dst})
             before_logs = conn.execute(
                 "SELECT COUNT(*) FROM biz_bug_status_log WHERE bug_id = ?", (base_id,)
             ).fetchone()[0]
@@ -355,11 +356,12 @@ def case_terminal_states(api: Api, project_id: int) -> None:
           f"code={bad_type.get('code')} msg={bad_type.get('message')}")
 
     pipeline_running = api.call("POST", f"{V1}/lab/pipeline/runs/99999999/review",
-                                {"decision": "approve"})[1]
+                                {"projectId": project_id, "decision": "approve"})[1]
     check("TC-SPC-03 不存在运行的评审被拒",
           pipeline_running.get("code") in (100100, 140100, 140105),
           f"code={pipeline_running.get('code')} msg={pipeline_running.get('message')}")
-    adopt_missing = api.call("POST", f"{V1}/lab/pipeline/runs/99999999/adopt", {"ids": [1]})[1]
+    adopt_missing = api.call("POST", f"{V1}/lab/pipeline/runs/99999999/adopt",
+                             {"projectId": project_id, "ids": [1]})[1]
     check("TC-SPC-03 不存在运行的采纳被拒",
           adopt_missing.get("code") in (100100, 140100, 140105),
           f"code={adopt_missing.get('code')} msg={adopt_missing.get('message')}")
@@ -378,7 +380,7 @@ def case_reference_guard(api: Api, project_id: int, conn: sqlite3.Connection) ->
     vid = int(version["id"])
     api.data("POST", f"{V1}/requirements",
              {"title": "引用版本的需求", "projectId": project_id, "versionId": vid})
-    blocked = api.call("DELETE", f"{V1}/project-versions/{vid}")[1]
+    blocked = api.call("DELETE", f"{V1}/project-versions/{vid}?projectId={project_id}")[1]
     check("TC-SPC-22 被引用版本禁删 140104",
           blocked.get("code") == ErrorCode.RESOURCE_REFERENCED,
           f"code={blocked.get('code')} msg={blocked.get('message')}")
