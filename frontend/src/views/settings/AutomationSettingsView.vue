@@ -54,7 +54,7 @@
         <el-table-column label="解释器" min-width="320">
           <template #default="scope">
             <div class="text-mono">{{ scope.row.path }}</div>
-            <div class="muted">Python {{ scope.row.version }} · 来源：{{ scope.row.source }}</div>
+            <div class="muted">Python {{ scope.row.version }} · 来源：{{ interpreterSourceText(scope.row.source) }}</div>
           </template>
         </el-table-column>
         <el-table-column label="框架依赖" width="150">
@@ -343,6 +343,16 @@ function copyCommand(text: string): void {
     () => ElMessage.success('命令已复制'),
     () => ElMessage.warning('复制失败，请手动选择命令'),
   )
+}
+
+/** 解释器来源：后端返回 PATH / Python Launcher 等标识，页面上补成中文。 */
+const INTERPRETER_SOURCE_LABELS: Record<string, string> = {
+  PATH: '系统 PATH',
+  'Python Launcher': 'Python 启动器',
+}
+
+function interpreterSourceText(value: string): string {
+  return INTERPRETER_SOURCE_LABELS[value] ?? value
 }
 
 /** 体检结果补上「缺哪些包」的易读字段，避免模板里反复拼。 */

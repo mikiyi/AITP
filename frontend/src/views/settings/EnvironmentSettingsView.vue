@@ -163,10 +163,12 @@
         <el-form-item label="环境变量">
           <el-input v-model="form.variablesText" type="textarea" :rows="3"
                     placeholder='JSON，如 {"tenant":"acme"}；注入接口/场景的 {{var}} 占位符' />
+          <JsonInputTools v-model="form.variablesText" />
         </el-form-item>
         <el-form-item label="全局变量">
           <el-input v-model="globalVarsText" type="textarea" :rows="3"
                     placeholder='项目级 JSON 变量，所有环境共享；环境变量优先覆盖' />
+          <JsonInputTools v-model="globalVarsText" />
         </el-form-item>
         <el-form-item label="设为默认">
           <el-switch v-model="form.isDefault" />
@@ -247,6 +249,7 @@ import { onActivated, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back, Lock, Plus } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import RouteSubNav from '@/components/RouteSubNav.vue'
 import { EXEC_TABS } from '@/router/subnav'
 import { authSessionApi, testEnvApi, settingsApi } from '@/api'

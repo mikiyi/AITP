@@ -361,7 +361,7 @@
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <el-tag :type="row.status === 'ok' ? 'success' : 'danger'" size="small" effect="plain">
-              {{ row.status }}
+              {{ callStatusText(row.status) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -689,6 +689,11 @@ function handleTokenDialogClose(done?: () => void): void {
 function resetIssuedToken(): void {
   issuedToken.value = ''
   tokenCopied.value = false
+}
+
+/** 调用留痕状态：ok / error 是内部枚举，页面上只给中文。 */
+function callStatusText(status: string): string {
+  return status === 'ok' ? '成功' : '失败'
 }
 
 function tokenStatusLabel(row: McpTokenRecord): string {

@@ -24,7 +24,7 @@
             <div class="draft-detail">
               <div><strong>描述：</strong>{{ row.description || '-' }}</div>
               <div><strong>实际结果：</strong>{{ row.actualResult || '-' }}</div>
-              <div><strong>来源：</strong>{{ row.source }}{{ row.sourceRef ? ` · ${row.sourceRef}` : '' }}</div>
+              <div><strong>来源：</strong>{{ draftSourceLabel(row.source) }}{{ row.sourceRef ? ` · ${row.sourceRef}` : '' }}</div>
             </div>
           </template>
         </el-table-column>
@@ -186,7 +186,7 @@ import BaseExportMenu from '@/components/BaseExportMenu.vue'
 import AddToKnowledgeDialog from '@/components/AddToKnowledgeDialog.vue'
 import AttachmentManager from '@/components/AttachmentManager.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
-import { BUG_SEVERITY_OPTIONS } from '@/constants/enums'
+import { BUG_SEVERITY_OPTIONS, BUG_TYPE_OPTIONS } from '@/constants/enums'
 import { bugApi, moduleApi, projectVersionApi } from '@/api'
 import type { Bug, BugDraft, ModuleOption } from '@/api/types'
 import { useProjectScope } from '@/composables/useProjectScope'
@@ -317,16 +317,7 @@ const bugStatusOptions = [
   { label: '已拒绝', value: 'rejected' },
 ]
 
-const bugTypeOptions = [
-  { label: '功能', value: 'functional' },
-  { label: '接口', value: 'interface' },
-  { label: '边界', value: 'boundary' },
-  { label: '安全', value: 'security' },
-  { label: 'UI', value: 'ui' },
-  { label: '异常', value: 'exception' },
-  { label: '性能', value: 'performance' },
-  { label: '其他', value: 'other' },
-]
+const bugTypeOptions = BUG_TYPE_OPTIONS
 
 const extraQuery = useProjectExtraQuery()
 const { moduleOptions, loadModuleOptions } = useProjectModuleOptions()

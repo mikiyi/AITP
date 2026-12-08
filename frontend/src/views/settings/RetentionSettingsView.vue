@@ -124,7 +124,7 @@
         </el-table-column>
       </el-table>
       <el-drawer v-model="originalVisible" title="归档原文（可复盘）" size="520px" append-to-body>
-        <pre class="original-json">{{ originalJson }}</pre>
+        <JsonViewer :value="originalJson" title="原始数据" />
       </el-drawer>
     </el-drawer>
   </div>
@@ -134,6 +134,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import JsonViewer from '@/components/JsonViewer.vue'
 import { Back } from '@element-plus/icons-vue'
 import { retentionApi } from '@/api'
 import { dateTimeText } from '@/utils/format'

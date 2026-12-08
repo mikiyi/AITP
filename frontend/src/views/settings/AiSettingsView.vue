@@ -30,7 +30,7 @@
         <el-tag v-else type="info" effect="plain" size="small">未配置</el-tag>
       </div>
       <el-descriptions :column="4" border size="small">
-        <el-descriptions-item label="供应商">{{ status.provider || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="供应商">{{ providerText(status.provider) || '-' }}</el-descriptions-item>
         <el-descriptions-item label="模型">{{ status.model || '-' }}</el-descriptions-item>
         <el-descriptions-item label="接口地址">{{ status.baseUrl || '-' }}</el-descriptions-item>
         <el-descriptions-item label="档案">{{ status.profileName || '环境变量 / 内置默认' }}</el-descriptions-item>
@@ -55,7 +55,7 @@
               effect="plain"
               :type="item.isLocal ? 'warning' : 'primary'"
             >
-              {{ item.profileName || item.provider }}/{{ item.model || '未指定' }}
+              {{ item.profileName || providerText(item.provider) }}/{{ item.model || '未指定' }}
             </el-tag>
             <span class="muted candidates__priority">优先级 {{ item.priority }}</span>
           </div>
@@ -95,7 +95,29 @@
           <el-input v-model="embeddingForm.baseUrl" placeholder="http://127.0.0.1:11434" />
         </el-form-item>
         <el-form-item label="模型">
-          <el-input v-model="embeddingForm.model" placeholder="nomic-embed-text" />
+          <div class="model-field">
+            <el-select
+              v-model="embeddingForm.model"
+              filterable
+              allow-create
+              default-first-option
+              placeholder="从服务端拉取，或直接输入模型名"
+              style="flex: 1"
+            >
+              <el-option
+                v-for="item in embeddingModelOptions"
+                :key="item.id"
+                :label="modelLabel(item)"
+                :value="item.id"
+              />
+            </el-select>
+            <el-button :loading="embeddingLoadingModels" @click="loadEmbeddingModels">
+              拉取模型列表
+            </el-button>
+          </div>
+          <div class="muted form-hint">
+            本地 Ollama 走 /api/tags，会列出本机全部模型（不区分是否为嵌入模型）；OpenAI 兼容接口走 /models。也可直接手输模型名。
+          </div>
         </el-form-item>
         <el-form-item label="云端开启">
           <el-switch v-model="embeddingForm.enabled" />
@@ -119,7 +141,9 @@
     <div class="panel panel-pad">
       <el-table v-loading="loading" :data="profiles" border stripe>
         <el-table-column prop="name" label="名称" min-width="120" show-overflow-tooltip />
-        <el-table-column prop="provider" label="供应商" width="100" />
+        <el-table-column label="供应商" width="120">
+          <template #default="scope">{{ providerText(scope.row.provider) }}</template>
+        </el-table-column>
         <el-table-column label="模型" min-width="140" show-overflow-tooltip>
           <template #default="scope">{{ scope.row.model || '-' }}</template>
         </el-table-column>
@@ -181,7 +205,9 @@
       <el-table :data="providers" border size="small">
         <el-table-column prop="label" label="名称" width="140" />
         <el-table-column prop="name" label="标识" width="140" />
-        <el-table-column prop="protocol" label="协议" width="140" />
+        <el-table-column label="协议" width="140">
+          <template #default="scope">{{ protocolText(scope.row.protocol) }}</template>
+        </el-table-column>
         <el-table-column prop="defaultBaseUrl" label="默认 Base URL" min-width="240" show-overflow-tooltip />
         <el-table-column prop="defaultModel" label="默认模型" min-width="160" />
         <el-table-column label="需要 Key" width="100">
@@ -205,13 +231,13 @@
       <el-form label-width="160px" :disabled="aiConfigLoading">
         <el-form-item label="自动降级">
           <el-radio-group v-model="aiDegradeEnabled">
-            <el-radio :value="true">true</el-radio>
-            <el-radio :value="false">false</el-radio>
+            <el-radio :value="true">开启</el-radio>
+            <el-radio :value="false">关闭</el-radio>
           </el-radio-group>
           <div class="ai-config-hint">
             <el-icon class="ai-config-hint__icon"><InfoFilled /></el-icon>
             <span class="ai-config-hint__text">
-              true：首选模型不可用时，按优先级自动换用下一个可用模型，页面只弹 3 秒提示；false：首选模型失败就直接报错，不自动切换。
+              开启：首选模型不可用时，按优先级自动换用下一个可用模型，页面只弹 3 秒提示；关闭：首选模型失败就直接报错，不自动切换。
             </span>
           </div>
         </el-form-item>
@@ -321,13 +347,13 @@
           <el-form label-width="160px" :disabled="aiConfigLoading">
             <el-form-item label="外发脱敏">
               <el-radio-group v-model="aiMaskEnabled">
-                <el-radio :value="true">true</el-radio>
-                <el-radio :value="false">false</el-radio>
+                <el-radio :value="true">开启</el-radio>
+                <el-radio :value="false">关闭</el-radio>
               </el-radio-group>
               <div class="ai-config-hint">
                 <el-icon class="ai-config-hint__icon"><InfoFilled /></el-icon>
                 <span class="ai-config-hint__text">
-                  true：调用云端模型前自动按下方规则把敏感信息替换成占位文本，AI 记录只留类型与数量；false：原样发送。只有回环地址（127.0.0.1 / localhost / ::1）的本机模型不出本机、不做脱敏；远程或局域网地址即使档案标了本地也按云端脱敏。
+                  开启：调用云端模型前自动按下方规则把敏感信息替换成占位文本，AI 记录只留类型与数量；关闭：原样发送。只有回环地址（127.0.0.1 / localhost / ::1）的本机模型不出本机、不做脱敏；远程或局域网地址即使档案标了本地也按云端脱敏。
                 </span>
               </div>
               <div class="ai-config-hint">
@@ -645,7 +671,7 @@
           <el-tag :type="checkResult.ok ? 'success' : 'danger'" effect="dark" size="small">
             {{ checkResult.ok ? '通过' : '失败' }}
           </el-tag>
-          <span>{{ checkResult.provider }} / {{ checkResult.model || '未指定模型' }}</span>
+          <span>{{ providerText(checkResult.provider) }} / {{ checkResult.model || '未指定模型' }}</span>
           <span class="muted">耗时 {{ checkResult.latencyMs }} ms</span>
         </div>
         <el-descriptions :column="2" border size="small">
@@ -688,6 +714,7 @@ import { useRoute, useRouter } from 'vue-router'
 import EvalSettingsPanel from '@/views/eval/EvalSettingsPanel.vue'
 import NodeCapabilitySettings from '@/views/settings/NodeCapabilitySettings.vue'
 import { aiApi, knowledgeApi, labApi, settingsApi } from '@/api'
+import { providerText, protocolText } from '@/utils/format'
 import type {
   AiBudgetStatus,
   AiModelInfo,
@@ -810,6 +837,8 @@ const embeddingForm = reactive({
 })
 const embeddingSaving = ref(false)
 const embeddingRebuilding = ref(false)
+const embeddingModelOptions = ref<AiModelInfo[]>([])
+const embeddingLoadingModels = ref(false)
 
 async function loadEmbedding(): Promise<void> {
   const payload = await knowledgeApi.embeddingStatus()
@@ -818,6 +847,25 @@ async function loadEmbedding(): Promise<void> {
   embeddingForm.baseUrl = payload.embedding.baseUrl || ''
   embeddingForm.model = payload.embedding.model || ''
   embeddingForm.enabled = Boolean(payload.embedding.enabled)
+}
+
+/** 一键拉取可用模型，供嵌入模型下拉选择（filterable + allow-create 仍支持手动输入）。 */
+async function loadEmbeddingModels(): Promise<void> {
+  embeddingLoadingModels.value = true
+  try {
+    embeddingModelOptions.value = await settingsApi.models({
+      protocol: embeddingForm.protocol,
+      baseUrl: embeddingForm.baseUrl.trim(),
+    })
+    if (!embeddingModelOptions.value.length) {
+      ElMessage.info('服务端没有返回可用模型，可直接手动输入模型名')
+    }
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '拉取模型列表失败')
+    embeddingModelOptions.value = []
+  } finally {
+    embeddingLoadingModels.value = false
+  }
 }
 
 async function saveEmbedding(): Promise<void> {

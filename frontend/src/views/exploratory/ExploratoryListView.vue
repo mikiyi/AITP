@@ -97,10 +97,10 @@
             <el-table-column label="动作" width="150">
               <template #default="scope">
                 <el-select v-model="scope.row.action" size="small">
-                  <el-option label="导航 navigate" value="navigate" />
-                  <el-option label="点击 click" value="click" />
-                  <el-option label="输入 type" value="type" />
-                  <el-option label="快照 snapshot" value="snapshot" />
+                  <el-option label="导航" value="navigate" />
+                  <el-option label="点击" value="click" />
+                  <el-option label="输入" value="type" />
+                  <el-option label="快照" value="snapshot" />
                 </el-select>
               </template>
             </el-table-column>

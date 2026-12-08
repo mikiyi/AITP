@@ -37,6 +37,7 @@
             type="textarea" :rows="2"
             placeholder='JSON，如 {"threads":10,"rampUp":5,"loops":100,"duration":60}；jmx 用 ${__P(threads,...)} 引用'
           />
+          <JsonInputTools v-model="loadModel" />
         </el-form-item>
         <el-form-item label="执行并发上限">
           <el-input-number v-model="concurrency" :min="1" :max="8" />
@@ -62,7 +63,7 @@
         <el-descriptions-item label="当前生效参数">
           {{ runtime.jmeterArgs.length ? runtime.jmeterArgs.join(' ') : '（无）' }}
         </el-descriptions-item>
-        <el-descriptions-item label="运行环境">{{ runtime.platform }}</el-descriptions-item>
+        <el-descriptions-item label="运行环境">{{ platformText(runtime.platform) }}</el-descriptions-item>
       </el-descriptions>
     </div>
 
@@ -85,10 +86,12 @@ import { onActivated, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import RouteSubNav from '@/components/RouteSubNav.vue'
 import { EXEC_TABS } from '@/router/subnav'
 import { automationApi, settingsApi } from '@/api'
 import type { AutomationRuntime } from '@/api/types'
+import { platformText } from '@/utils/format'
 
 const router = useRouter()
 

@@ -32,3 +32,26 @@ export const CASE_TYPE_LABELS: Record<string, string> = Object.fromEntries(
 export const BUG_SEVERITIES = ['P0', 'P1', 'P2', 'P3'] as const
 export type BugSeverity = (typeof BUG_SEVERITIES)[number]
 export const BUG_SEVERITY_OPTIONS = BUG_SEVERITIES.map((s) => ({ label: s, value: s }))
+
+/** 缺陷类型，与后端 BUG_TYPE 一致；列表、表单、详情共用一份中文标签。 */
+export const BUG_TYPES = [
+  'functional',
+  'interface',
+  'boundary',
+  'security',
+  'ui',
+  'exception',
+  'performance',
+  'other',
+] as const
+export type BugTypeCode = (typeof BUG_TYPES)[number]
+export const BUG_TYPE_OPTIONS: Array<{ label: string; value: BugTypeCode }> = [
+  { label: '功能', value: 'functional' },
+  { label: '接口', value: 'interface' },
+  { label: '边界', value: 'boundary' },
+  { label: '安全', value: 'security' },
+  { label: 'UI', value: 'ui' },
+  { label: '异常', value: 'exception' },
+  { label: '性能', value: 'performance' },
+  { label: '其他', value: 'other' },
+]

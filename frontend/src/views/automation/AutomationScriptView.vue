@@ -470,7 +470,7 @@
         <el-input v-model="elementForm.name" placeholder="元素名" style="width: 140px" />
         <el-input v-model="elementForm.selector" placeholder="选择器" style="flex: 1" />
         <el-select v-model="elementForm.kind" style="width: 90px">
-          <el-option v-for="k in ['css', 'xpath', 'text', 'role']" :key="k" :label="k" :value="k" />
+          <el-option v-for="k in ELEMENT_KINDS" :key="k.value" :label="k.label" :value="k.value" />
         </el-select>
         <el-button type="primary" @click="saveElement">添加</el-button>
       </div>
@@ -478,7 +478,9 @@
         <el-table-column prop="page" label="页面" width="110" />
         <el-table-column prop="name" label="元素名" width="140" />
         <el-table-column prop="selector" label="选择器" min-width="200" show-overflow-tooltip />
-        <el-table-column prop="kind" label="类型" width="80" />
+        <el-table-column label="类型" width="110">
+          <template #default="{ row }">{{ elementKindText(row.kind) }}</template>
+        </el-table-column>
         <el-table-column label="自愈次数" width="90" align="center">
           <template #default="{ row }">{{ row.healCount ?? 0 }}</template>
         </el-table-column>
@@ -657,6 +659,18 @@ const FRAMEWORK_LABELS: Record<string, string> = {
   uiautomator2: 'UiAutomator2（Android）',
   hypium: 'Hypium（鸿蒙 HOS）',
   jmeter: 'JMeter',
+}
+
+/** 元素定位方式：值走后端枚举，下拉与列表都只展示中文。 */
+const ELEMENT_KINDS = [
+  { value: 'css', label: 'CSS 选择器' },
+  { value: 'xpath', label: 'XPath' },
+  { value: 'text', label: '文本' },
+  { value: 'role', label: 'ARIA 角色' },
+] as const
+
+function elementKindText(value: string): string {
+  return ELEMENT_KINDS.find((item) => item.value === value)?.label ?? value
 }
 
 const frameworkOptions = computed(() => {

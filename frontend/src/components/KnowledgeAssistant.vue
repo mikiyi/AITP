@@ -11,6 +11,15 @@
       </el-radio-group>
       <div class="spacer" />
       <el-button
+        link
+        size="small"
+        :icon="ChatDotRound"
+        title="在会话记录中查看知识库问答历史"
+        @click="openSessionRecords"
+      >
+        会话记录
+      </el-button>
+      <el-button
         v-if="archiveCount > 0"
         link
         size="small"
@@ -328,7 +337,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { storeToRefs } from 'pinia'
 import {
-  ArrowDown, ArrowLeft, ArrowRight, Collection, Cpu, Folder, MagicStick, Promotion,
+  ArrowDown, ArrowLeft, ArrowRight, ChatDotRound, Collection, Cpu, Folder, MagicStick, Promotion,
 } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import AiAttachmentInput from '@/components/AiAttachmentInput.vue'
@@ -484,6 +493,11 @@ function clearChat(): void {
 }
 
 // ---------------- 历史对话归档 ----------------
+
+/** 常驻入口：跳到会话记录页并按「知识库问答」筛选。 */
+function openSessionRecords(): void {
+  void router.push({ path: '/lab/sessions', query: { module: 'knowledge-assistant' } })
+}
 
 function openArchiveDrawer(): void {
   archiveDrawerVisible.value = true

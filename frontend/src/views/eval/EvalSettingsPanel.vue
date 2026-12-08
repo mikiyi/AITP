@@ -10,7 +10,7 @@
         <el-table v-loading="configLoading" :data="configRows" border size="small">
           <el-table-column prop="name" label="名称" min-width="140" show-overflow-tooltip />
           <el-table-column label="模型" min-width="150" show-overflow-tooltip>
-            <template #default="scope">{{ scope.row.provider }} / {{ scope.row.model || '-' }}</template>
+            <template #default="scope">{{ providerText(scope.row.provider) }} / {{ scope.row.model || '-' }}</template>
           </el-table-column>
           <el-table-column label="参数" width="170">
             <template #default="scope">
@@ -110,7 +110,7 @@
             <el-option
               v-for="item in configProfiles"
               :key="item.id"
-              :label="`${item.name} · ${item.provider}/${item.model}`"
+              :label="`${item.name} · ${providerText(item.provider)}/${item.model}`"
               :value="item.id"
             />
           </el-select>
@@ -316,7 +316,7 @@ import { evalApi } from '@/api/eval'
 import type { EvalCalibration, EvalCalibrationResult, EvalConfig, EvalJudge, EvalRun } from '@/api/eval'
 import type { AiProfile } from '@/api/types'
 import { useAppStore } from '@/stores/app'
-import { dateTimeText } from '@/utils/format'
+import { dateTimeText, providerText } from '@/utils/format'
 import { EVAL_JUDGE_STRATEGY_LABELS } from '@/constants/eval'
 
 const appStore = useAppStore()

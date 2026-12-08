@@ -205,7 +205,9 @@
         <el-table-column label="平台" width="100">
           <template #default="{ row }">{{ platformLabel(row.platform) }}</template>
         </el-table-column>
-        <el-table-column prop="kinds" label="内容" width="200" />
+        <el-table-column label="内容" width="200">
+          <template #default="{ row }">{{ kindsText(row.kinds) }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag size="small" :type="statusTag(row.status)" effect="plain">{{ statusLabel(row.status) }}</el-tag>
@@ -234,6 +236,7 @@
         </el-form-item>
         <el-form-item label="映射 JSON">
           <el-input v-model="mappingDialog.json" type="textarea" :rows="14" spellcheck="false" class="ext-json" />
+          <JsonInputTools v-model="mappingDialog.json" />
         </el-form-item>
         <el-button size="small" @click="resetMappingJson">恢复默认映射</el-button>
       </el-form>
@@ -248,7 +251,7 @@
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="批次">#{{ batchDialog.batch.id }}</el-descriptions-item>
           <el-descriptions-item label="状态">{{ statusLabel(batchDialog.batch.status) }}</el-descriptions-item>
-          <el-descriptions-item label="内容">{{ batchDialog.batch.kinds }}</el-descriptions-item>
+          <el-descriptions-item label="内容">{{ kindsText(batchDialog.batch.kinds) }}</el-descriptions-item>
           <el-descriptions-item label="时间">{{ batchDialog.batch.createdAt }}</el-descriptions-item>
         </el-descriptions>
         <h4 class="ext-sub">计数</h4>
@@ -264,6 +267,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import { externalImportApi } from '@/api'
 import type {
   ExternalImportBatch,
@@ -357,6 +361,21 @@ const kindLabel = (key: string): string =>
 
 const platformLabel = (key: string): string =>
   catalog.value?.platforms.find((p) => p.key === key)?.label ?? key
+
+/** 批次里的内容以逗号串存储（requirements,cases,bugs），展示时逐项转中文。 */
+const BATCH_KIND_LABELS: Record<string, string> = {
+  requirements: '需求',
+  cases: '用例',
+  bugs: '缺陷',
+}
+
+function kindsText(value: string): string {
+  return value
+    .split(',')
+    .filter(Boolean)
+    .map((key) => BATCH_KIND_LABELS[key] ?? kindLabel(key))
+    .join('、')
+}
 
 const previewRows = computed(() =>
   Object.entries(preview.value?.counts ?? {}).map(([key, count]) => ({

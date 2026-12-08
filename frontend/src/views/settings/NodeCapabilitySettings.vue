@@ -20,7 +20,6 @@
       <el-collapse-item v-for="role in roles" :key="role.role" :name="role.role">
         <template #title>
           <span class="node-cap-title">{{ role.label }}</span>
-          <span class="muted node-cap-token">{{ role.role }}</span>
         </template>
         <div class="node-cap-grid">
           <div v-for="capability in capabilities" :key="capability.code" class="node-cap-row">
@@ -122,11 +121,6 @@ onMounted(() => {
 
 .node-cap-title {
   font-weight: 600;
-}
-
-.node-cap-token {
-  margin-left: 8px;
-  font-size: 12px;
 }
 
 .node-cap-grid {

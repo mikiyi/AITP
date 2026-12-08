@@ -57,16 +57,11 @@
         </template>
       </el-table>
 
-      <div class="iface-title">响应体</div>
-      <pre class="iface-pre">{{ result.response.body || '（空响应）' }}</pre>
+      <JsonViewer :value="result.response.body || ''" title="响应体" />
       <div v-if="result.response.bodyTruncated" class="muted">响应体过长，已截断显示</div>
 
-      <div class="iface-title">请求头</div>
-      <pre class="iface-pre">{{ requestHeaders }}</pre>
-      <template v-if="result.request.body">
-        <div class="iface-title">请求体</div>
-        <pre class="iface-pre">{{ result.request.body }}</pre>
-      </template>
+      <JsonViewer :value="requestHeaders" title="请求头" />
+      <JsonViewer v-if="result.request.body" :value="result.request.body" title="请求体" />
     </template>
     <template #footer>
       <el-button @click="visible = false">关闭</el-button>
@@ -83,6 +78,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { FailureAttribution, InterfaceExecution } from '@/api/types'
+import JsonViewer from '@/components/JsonViewer.vue'
 
 const props = defineProps<{
   modelValue: boolean

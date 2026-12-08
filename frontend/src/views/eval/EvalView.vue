@@ -593,6 +593,7 @@
             class="json-area"
             placeholder='{"question": "退款多久到账？", "context": "用户已通过退款审核"}'
           />
+          <JsonInputTools v-model="caseForm.inputText" :show-status="false" />
           <div class="field-line">
             <span class="muted form-hint">发给 AI 的内容，必须是 JSON 对象；键名随业务自定义（如 question / messages / input）。</span>
             <span class="field-actions">
@@ -613,6 +614,7 @@
             class="json-area"
             placeholder='{"must_contain": ["T+1"], "forbidden_contains": ["无法处理"], "max_chars": 600}'
           />
+          <JsonInputTools v-model="caseForm.assertionsText" :show-status="false" />
           <div class="field-line">
             <span class="muted form-hint">判断「答得对不对」的规则，必须是 JSON 对象；文本类字段填字符串数组，数字/布尔按字段要求填。</span>
             <span class="field-actions">
@@ -653,6 +655,7 @@
             class="json-area"
             placeholder='{"dimensions": [{"key": "accuracy", "weight": 1, "scale": 5, "criteria": "事实准确"}], "must_pass": ["accuracy"], "pass_threshold": 3.5}'
           />
+          <JsonInputTools v-model="caseForm.rubricText" :show-status="false" />
           <div class="field-line">
             <span class="muted form-hint">可选：不启用就填 []。必须是 JSON 对象（不是数组）；结构见下方说明。</span>
             <span class="field-actions">
@@ -1193,6 +1196,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Download, Plus, Refresh, Setting, Upload } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import { evalApi } from '@/api/eval'
 import { ApiError, ErrorCode } from '@/api/request'
 import type {

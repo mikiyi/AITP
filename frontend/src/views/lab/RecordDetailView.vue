@@ -106,7 +106,7 @@
             {{ record.latencyMs != null ? `${record.latencyMs} ms` : '-' }}
           </el-descriptions-item>
         </el-descriptions>
-        <pre v-if="hasInput" class="record-pre">{{ prettyInput }}</pre>
+        <JsonViewer v-if="hasInput" :value="prettyInput" title="输入参数" />
         <p v-else class="muted">本次执行没有记录输入变量。</p>
       </div>
 
@@ -259,6 +259,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
+import JsonViewer from '@/components/JsonViewer.vue'
 import { recordApi } from '@/api'
 import type { AiRecord, AiRecordMissing } from '@/api/types'
 import { dateTimeText, riskLevelTagType as riskTagType, riskLevelText as riskText } from '@/utils/format'

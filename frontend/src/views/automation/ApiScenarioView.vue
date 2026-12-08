@@ -204,7 +204,7 @@
                 </template>
                 <template v-else>
                   <el-select v-model="step.action" style="width: 100px">
-                    <el-option v-for="a in ['navigate', 'click', 'type']" :key="a" :label="a" :value="a" />
+                    <el-option v-for="a in WEB_ACTIONS" :key="a.value" :label="a.label" :value="a.value" />
                   </el-select>
                   <el-input v-model="step.url" placeholder="URL（navigate）" style="flex: 1" />
                   <el-input v-model="step.selector" placeholder="选择器（click/type）" style="flex: 1" />
@@ -214,6 +214,7 @@
                 <div v-if="step.type === 'interface'" class="scenario-step__field">
                   <span class="scenario-step__label">请求体</span>
                   <el-input v-model="step.extra['请求体']" type="textarea" :rows="2" placeholder="JSON，可用 {{var}}；留空表示无请求体" />
+                  <JsonInputTools v-model="step.extra['请求体']" />
                 </div>
                 <div v-if="step.type === 'database'" class="scenario-step__field">
                   <span class="scenario-step__label">查询语句</span>
@@ -368,6 +369,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Iphone, Plus, Refresh, Search } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { apiScenarioApi, automationApi, reportApi, settingsApi, sqlScriptApi, testEnvApi } from '@/api'
 import type {
@@ -388,6 +390,13 @@ import { fetchAllPages } from '@/utils/fetchAll'
 type ScenarioType = 'web' | 'app' | 'api'
 
 /** App 步骤动作：与后端 app_scenario_service.ACTIONS 一一对应。 */
+/** 浏览器步骤动作：值走后端枚举，标签只给中文。 */
+const WEB_ACTIONS = [
+  { value: 'navigate', label: '打开页面' },
+  { value: 'click', label: '点击元素' },
+  { value: 'type', label: '输入文本' },
+] as const
+
 const APP_ACTIONS = [
   { value: 'launch', label: '启动 App' },
   { value: 'stop', label: '停止 App' },

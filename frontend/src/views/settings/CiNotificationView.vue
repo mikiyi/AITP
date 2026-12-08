@@ -414,7 +414,7 @@
               <pre class="template-preview__text">{{ preview.text }}</pre>
               <el-collapse v-if="preview.body !== null" class="template-preview__payload">
                 <el-collapse-item title="查看实际投递体" name="body">
-                  <pre>{{ JSON.stringify(preview.body, null, 2) }}</pre>
+                  <JsonViewer :value="preview.body" title="实际投递体" />
                 </el-collapse-item>
               </el-collapse>
             </div>
@@ -450,6 +450,7 @@
 import { computed, onActivated, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import JsonViewer from '@/components/JsonViewer.vue'
 import { Back, CopyDocument, Key, Plus, Refresh } from '@element-plus/icons-vue'
 import BaseProTable, { type ColumnDef, type SearchField } from '@/components/BaseProTable.vue'
 import { projectStakeholderApi, settingsApi } from '@/api'

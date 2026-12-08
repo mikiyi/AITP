@@ -125,6 +125,10 @@
               :placeholder="field.placeholder"
             />
             <el-input v-else v-model="values[field.name]" :placeholder="field.placeholder" />
+            <JsonInputTools
+              v-if="field.type === 'textarea' && isJsonField(field)"
+              v-model="values[field.name]"
+            />
           </el-form-item>
 
           <el-form-item v-if="capability === 'xmind_to_case'" label="XMind 文件">
@@ -1043,6 +1047,7 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted,
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import {
   Back,
   CircleClose,
@@ -1129,6 +1134,11 @@ const capSubDesc = computed(() =>
 )
 
 const values = reactive<Record<string, string>>({})
+
+/** 判断能力字段是否承载 JSON 文本（按字段名/占位/标签识别）。 */
+function isJsonField(field: { name: string; placeholder?: string; label?: string }): boolean {
+  return `${field.name} ${field.placeholder ?? ''} ${field.label ?? ''}`.toUpperCase().includes('JSON')
+}
 /** 多选字段的选中项，单独存一份数组，提交时再拼成字符串。 */
 const multiValues = reactive<Record<string, string[]>>({})
 /** 单选与多选取值合并成联动判断的上下文，候选项的 showFor 要按平台数组收窄。 */

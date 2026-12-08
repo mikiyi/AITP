@@ -285,6 +285,7 @@
               placeholder='{"requirement": "..."}'
               @change="applyVariablesText"
             />
+            <JsonInputTools :model-value="variablesText" @update:model-value="onVariablesTextInput" />
             <div v-if="variablesError" class="variables-error">{{ variablesError }}</div>
           </div>
         </el-form-item>
@@ -451,6 +452,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { MagicStick, Plus, Refresh, VideoPlay } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { taskApi, validationApi } from '@/api'
 import { percentText } from '@/utils/format'
@@ -763,6 +765,12 @@ function setVariableFromEvent(name: string, value: unknown): void {
 }
 
 /** 高级 JSON：合法时直接写回表单，非法时只提示、不覆盖已填字段。 */
+/** 格式化变量 JSON 后同步解析到 form.variables。 */
+function onVariablesTextInput(value: string): void {
+  variablesText.value = value
+  applyVariablesText()
+}
+
 function applyVariablesText(): void {
   try {
     const parsed: unknown = JSON.parse(variablesText.value || '{}')
