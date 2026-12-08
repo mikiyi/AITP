@@ -51,6 +51,9 @@ logger = logging.getLogger(__name__)
 
 ARTICLE_FILTERS = {"projectId": "project_id", "category": "category",
                    "sourceType": "source_type", "moduleId": "module_id"}
+# 说明：projectId 必须参与白名单过滤；否则 ?projectId=A 会退化成全库，
+# 项目视图会看到别的项目文章（check_isolation_matrix 已覆盖）。
+
 DRAFT_FILTERS = {"projectId": "project_id", "reviewStatus": "review_status",
                  "sourceType": "source_type", "moduleId": "module_id"}
 

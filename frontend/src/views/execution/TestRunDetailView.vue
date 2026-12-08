@@ -147,7 +147,7 @@
         >
           执行前自检
         </el-button>
-        <el-button :icon="Aim" @click="openRunRiskSelection">智能加测</el-button>
+        <el-button :icon="Aim" :disabled="run.status === 'completed'" @click="openRunRiskSelection">智能加测</el-button>
         <el-button
           type="primary"
           plain

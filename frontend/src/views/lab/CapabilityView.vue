@@ -402,28 +402,28 @@
           >
             导出 Xmind
           </el-button>
-          <el-button :icon="Collection" :disabled="!finished || !output || isAdopted('knowledge')" @click="saveToKnowledge">
+          <el-button :icon="Collection" :disabled="!finished || !output || rejected || isAdopted('knowledge')" @click="saveToKnowledge">
             加入知识库
           </el-button>
-          <el-button :icon="DocumentAdd" :disabled="!finished || !output || isAdopted('requirement')" @click="openAdoptAsset('requirement')">
+          <el-button :icon="DocumentAdd" :disabled="!finished || !output || rejected || isAdopted('requirement')" @click="openAdoptAsset('requirement')">
             添加需求
           </el-button>
           <el-button
             :icon="Warning"
             type="warning"
             plain
-            :disabled="!finished || !output || isAdopted('bug')"
+            :disabled="!finished || !output || rejected || isAdopted('bug')"
             @click="openAdoptAsset('bug')"
           >
             添加缺陷
           </el-button>
-          <el-button :icon="Refresh" :disabled="!finished || !output || isAdopted('regression')" @click="openAdoptAsset('regression')">
+          <el-button :icon="Refresh" :disabled="!finished || !output || rejected || isAdopted('regression')" @click="openAdoptAsset('regression')">
             添加回归清单
           </el-button>
           <el-button
             v-if="capability === 'sql_analysis'"
             :icon="DataLine"
-            :disabled="!finished || !output || isAdopted('sql_analysis')"
+            :disabled="!finished || !output || rejected || isAdopted('sql_analysis')"
             @click="openAdoptAsset('sql')"
           >
             添加 SQL 分析
@@ -432,7 +432,7 @@
             v-if="spec?.adoptable"
             type="success"
             :icon="Select"
-            :disabled="!finished || !output || isAdopted('case')"
+            :disabled="!finished || !output || rejected || isAdopted('case')"
             @click="openAdopt"
           >
             采纳为用例
@@ -441,7 +441,7 @@
             v-if="capability === 'report_generation'"
             type="success"
             :icon="Select"
-            :disabled="!finished || !output || isAdopted('report')"
+            :disabled="!finished || !output || rejected || isAdopted('report')"
             @click="openAdoptReport"
           >
             采纳为报告
@@ -451,7 +451,7 @@
             :icon="FolderAdd"
             type="success"
             :loading="importingSqlScript"
-            :disabled="!finished || !output || isAdopted('sql_script')"
+            :disabled="!finished || !output || rejected || isAdopted('sql_script')"
             @click="importToSqlScript"
           >
             添加为数据库脚本
@@ -461,7 +461,7 @@
             type="success"
             :icon="Odometer"
             :loading="importingScript"
-            :disabled="!finished || !output || isAdopted('automation_script')"
+            :disabled="!finished || !output || rejected || isAdopted('automation_script')"
             @click="importToAutomation('performance')"
           >
             加入性能测试
@@ -471,7 +471,7 @@
             type="success"
             :icon="FolderAdd"
             :loading="importingScript"
-            :disabled="!finished || !output || isAdopted('automation_script')"
+            :disabled="!finished || !output || rejected || isAdopted('automation_script')"
             @click="importToAutomation(automationCategory)"
           >
             添加为{{ automationScriptButtonLabel }}
@@ -2425,8 +2425,10 @@ async function confirmSaveKnowledge(): Promise<void> {
       category: knowledgeForm.category,
       tags: knowledgeForm.tags,
       moduleId: moduleId.value,
+      projectId: appStore.currentProjectId ?? undefined,
       sourceType: 'ai_output',
       producer: capability.value,
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success('已进入待审核池，审核通过后才计入数字资产')
     markAdopted('knowledge', '知识库待审草稿')
@@ -2991,6 +2993,7 @@ async function confirmAdoptReport(): Promise<void> {
       periodStart: reportPeriod.value?.[0] ?? '',
       periodEnd: reportPeriod.value?.[1] ?? '',
       content: output.value,
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success('已采纳为报告草稿')
     markAdopted('report', '报告草稿')
@@ -3067,6 +3070,7 @@ async function importToAutomation(category: AutomationCategory): Promise<void> {
       targetType: category === 'performance' ? 'performance' : category,
       source: 'ai',
       ai: true,
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success(`已入库：${script.scriptNo}`)
     await badgeStore.load()
@@ -3094,6 +3098,7 @@ async function importToSqlScript(): Promise<void> {
       projectId: appStore.currentProjectId ?? undefined,
       description: values.intent ?? values.schemaDesc ?? '',
       ai: true,
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success(`已入库：${script.scriptNo}`)
     await badgeStore.load()
@@ -3213,6 +3218,8 @@ async function loadPipelineRecord(): Promise<void> {
     latencyMs.value = record.latencyMs ?? 0
     finished.value = Boolean(record.outputText)
     reviewRequired.value = record.reviewRequired
+    // 深链/刷新打开历史记录时按记录真实状态还原：驳回是终态，采纳入口必须保持禁用
+    rejected.value = record.reviewStatus === 'rejected'
     loadedRecordId.value = record.id
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载流水线产出失败')

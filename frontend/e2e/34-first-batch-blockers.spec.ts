@@ -1,6 +1,6 @@
 /**
  * 第一批阻塞问题回归：
- * 1) 已完成轮次冻结后不能再移除用例 / 执行接口 / 执行自动化；
+ * 1) 已完成轮次冻结后不能再移除/追加用例、执行接口、执行自动化；
  * 2) 未保存的失败结果直接“提缺陷”会先自动保存，不再撞“只有失败用例才能转缺陷”；
  * 3) 轮次回填存在未保存修改时，刷新/返回必须二次确认；
  * 4) 计划“按预设圈选”必须把勾选态同步回表格，避免实际只发起 1 条用例。
@@ -59,7 +59,7 @@ async function runCases(runId: number, projectId: number): Promise<any[]> {
   return payload?.list ?? payload ?? []
 }
 
-test('已完成轮次冻结后：移除用例、执行接口、执行自动化都被前后端拦截', async ({ page }) => {
+test('已完成轮次冻结后：移除/追加用例、执行接口、执行自动化都被前后端拦截', async ({ page }) => {
   const projectName = `E2E 冻结轮次 ${stamp()}`
   const projectId = await newProject(projectName)
   const functional = await createCase(projectId, '冻结后不可移除的用例')
@@ -110,6 +110,14 @@ test('已完成轮次冻结后：移除用例、执行接口、执行自动化�
   expect(automation.code, '已完成轮次不应允许执行自动化').not.toBe(200000)
   expect(automation.message).toContain('已完成')
 
+  // 后端守卫：已完成后不能再智能加测追加用例（追加后永远无法执行，等于死数据）
+  const extraCase = await createCase(projectId, '冻结后不可追加的用例')
+  const added = await api('POST', `/test-runs/${runId}/cases?projectId=${projectId}`, {
+    caseIds: [extraCase.id],
+  })
+  expect(added.code, '已完成轮次不应允许追加用例').not.toBe(200000)
+  expect(added.message).toContain('已完成')
+
   // 前端：三处写入口都必须禁用
   const health = await openPage(page, '/test-plans')
   await switchProject(page, projectName)
@@ -119,6 +127,7 @@ test('已完成轮次冻结后：移除用例、执行接口、执行自动化�
   await expect(row.getByRole('button', { name: '移除', exact: true })).toBeDisabled()
   await expect(page.getByRole('button', { name: /批量执行接口用例/ })).toBeDisabled()
   await expect(page.getByRole('button', { name: '执行自动化', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '智能加测', exact: true })).toBeDisabled()
 
   const after = await runCases(runId, projectId)
   expect(after, '被拦截的移除不应改变轮次用例数').toHaveLength(before.length)

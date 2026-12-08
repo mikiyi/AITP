@@ -344,6 +344,7 @@ import AiAttachmentInput from '@/components/AiAttachmentInput.vue'
 import { aiApi, knowledgeApi } from '@/api'
 import type { MaskInfo } from '@/api/types'
 import { useAiGuardStore } from '@/stores/aiGuard'
+import { useAppStore } from '@/stores/app'
 import { useKnowledgeAssistantStore } from '@/stores/knowledgeAssistant'
 import type { AssistantChatItem as ChatItem, AssistantMode as Mode } from '@/stores/knowledgeAssistant'
 import { textareaHint } from '@/utils/inputHints'
@@ -354,6 +355,7 @@ import {
 withDefaults(defineProps<{ compact?: boolean }>(), { compact: false })
 
 const router = useRouter()
+const appStore = useAppStore()
 const aiGuard = useAiGuardStore()
 const assistantStore = useKnowledgeAssistantStore()
 
@@ -797,6 +799,8 @@ async function addToKnowledge(index: number, item: ChatItem): Promise<void> {
       answeredAt: item.answeredAt,
       refs: item.refs ?? [],
       reviewRequired: meta.reviewRequired,
+      // 带上当前项目：否则审核通过后会落成全局条目，默认「本项目 + 已引用」列表里看不到
+      projectId: appStore.currentProjectId ?? undefined,
     })
     messages.value[index] = { ...item, submitState: 'submitted' }
     ElMessage.success(

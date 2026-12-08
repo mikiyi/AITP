@@ -90,6 +90,14 @@ test('生成→驳回带意见→重新生成→采纳→重复采纳不重复�
   expect(reviewed?.reviewStatus, '记录应为 rejected').toBe('rejected')
   expect(String(reviewed?.reviewNote ?? '')).toContain('边界')
 
+  // 2.1) 深链/刷新重新打开这条已驳回记录：采纳入口按记录真实状态禁用（不依赖内存标记）
+  await page.goto(`/lab/case_generation?recordId=${firstRecordId}`)
+  await expect(page.getByText(`流水线产出 · 记录 #${firstRecordId}`)).toBeVisible({ timeout: 30_000 })
+  await expect(
+    page.getByRole('button', { name: '采纳为用例', exact: true }),
+    '重新打开已驳回记录时采纳入口仍应禁用',
+  ).toBeDisabled()
+
   // 3) 驳回后待复核徽标回落
   const badges2 = data(await api('GET', '/badges'))
   expect(badges2?.items?.review, '驳回后待复核徽标应回落').toBe(badgeBefore)
@@ -132,5 +140,64 @@ test('生成→驳回带意见→重新生成→采纳→重复采纳不重复�
   const badges4 = data(await api('GET', '/badges'))
   expect(badges4?.items?.review, '采纳后待复核徽标应回落').toBe(badgeBefore)
 
+  assertHealthy(health)
+})
+
+test('产出驳回后：全部采纳入口禁用', async ({ page }) => {
+  test.setTimeout(300_000)
+  const projectName = `E2E 驳回禁用 ${stamp()}`
+  const projectId = await newProject(projectName)
+  const health = await openPage(page, '/lab/case_generation')
+  await switchProject(page, projectName, projectId)
+  await generate(page)
+
+  await page.getByRole('button', { name: '驳回', exact: true }).click()
+  const promptBox = page.locator('.el-message-box')
+  await expect(promptBox).toBeVisible()
+  await promptBox.locator('textarea').fill('结论缺少数据支撑，本轮不采纳')
+  await promptBox.getByRole('button', { name: '驳回' }).click()
+  await expect(page.locator('.el-message', { hasText: '已驳回，该产出进入终态' }))
+    .toBeVisible({ timeout: 30_000 })
+
+  for (const name of ['采纳为用例', '加入知识库', '添加需求', '添加缺陷', '添加回归清单']) {
+    await expect(
+      page.getByRole('button', { name, exact: true }),
+      `驳回后「${name}」入口必须禁用`,
+    ).toBeDisabled()
+  }
+  assertHealthy(health)
+})
+
+test('能力卡加入知识库携带 recordId，供后端幂等与记录复核', async ({ page }) => {
+  test.setTimeout(300_000)
+  const projectName = `E2E 采纳 recordId ${stamp()}`
+  const projectId = await newProject(projectName)
+  const health = await openPage(page, '/lab/case_generation')
+  await switchProject(page, projectName, projectId)
+  await generate(page)
+
+  const latest = data(await api('GET', '/ai-records?capability=case_generation&pageSize=1'))
+  const recordId = Number(latest?.list?.[0]?.id)
+  expect(recordId, '生成后应落一条 AI 执行记录').toBeGreaterThan(0)
+
+  const requestPromise = page.waitForRequest(
+    (req) => req.method() === 'POST' && req.url().includes('/api/v1/knowledge/drafts'),
+    { timeout: 30_000 },
+  )
+  const responsePromise = page.waitForResponse(
+    (resp) => resp.request().method() === 'POST'
+      && resp.url().includes('/api/v1/knowledge/drafts'),
+    { timeout: 30_000 },
+  )
+  await page.getByRole('button', { name: '加入知识库', exact: true }).click()
+  const dialog = page.locator('.el-dialog:visible', { hasText: '加入知识库' })
+  await expect(dialog).toBeVisible()
+  await dialog.locator('.el-form-item', { hasText: '标题' }).locator('input').fill(`E2E 知识 ${stamp()}`)
+  await dialog.getByRole('button', { name: '保存' }).click()
+  const body = (await requestPromise).postDataJSON() as Record<string, unknown>
+  expect(Number(body.recordId), '加入知识库必须携带 recordId').toBe(recordId)
+  const saved = await responsePromise
+  expect(saved.status(), '加入知识库请求应成功').toBe(200)
+  expect((await saved.json()).code, '业务码应为成功').toBe(200000)
   assertHealthy(health)
 })
