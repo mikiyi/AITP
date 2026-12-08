@@ -110,7 +110,9 @@
           </template>
         </el-table-column>
         <el-table-column prop="stepName" label="步骤" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="action" label="动作" width="80" />
+        <el-table-column label="动作" width="80">
+          <template #default="{ row }">{{ actionText(row.action) }}</template>
+        </el-table-column>
         <el-table-column label="失败类型" width="120">
           <template #default="{ row }">
             <el-tag size="small" effect="plain">{{ row.failureKindLabel || row.failureKind || '—' }}</el-tag>
@@ -163,7 +165,7 @@
           <el-descriptions-item label="来源">{{ detail.sourceTypeLabel || '场景步骤' }}</el-descriptions-item>
           <el-descriptions-item label="来源引用">{{ detail.sourceRef || '—' }}</el-descriptions-item>
           <el-descriptions-item label="步骤">{{ detail.stepName || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="动作">{{ detail.action || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="动作">{{ actionText(detail.action) || '—' }}</el-descriptions-item>
           <el-descriptions-item label="失败类型">{{ detail.failureKindLabel || '—' }}</el-descriptions-item>
           <el-descriptions-item label="可信度">
             {{ (Number(detail.confidence || 0) * 100).toFixed(0) }}%
@@ -188,7 +190,9 @@
         <h4 class="section-title">候选定位器</h4>
         <el-table :data="detail.candidates || []" size="small" border empty-text="无候选">
           <el-table-column prop="selector" label="定位器" min-width="200" show-overflow-tooltip />
-          <el-table-column prop="source" label="来源" width="130" />
+          <el-table-column label="来源" width="130">
+            <template #default="{ row }">{{ candidateSourceText(row.source) }}</template>
+          </el-table-column>
           <el-table-column label="分数" width="80">
             <template #default="scope">{{ Number(scope.row.score || 0).toFixed(2) }}</template>
           </el-table-column>
@@ -222,6 +226,32 @@
         </div>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="writebackVisible" title="选择要写回的元素" width="520px">
+      <p class="muted writeback-hint">
+        原定位器「{{ writebackRow?.oldLocator }}」在元素库匹配到多条记录，请选择本次要更新的元素；
+        其余元素保持不变。
+      </p>
+      <el-select v-model="writebackElementId" style="width: 100%">
+        <el-option
+          v-for="item in writebackCandidates"
+          :key="item.id"
+          :label="`${item.name || '未命名元素'} · ${item.page || '未分页'} · #${item.id}`"
+          :value="item.id"
+        />
+      </el-select>
+      <template #footer>
+        <el-button @click="writebackVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="acting"
+          :disabled="!writebackElementId"
+          @click="confirmSelectedWriteback"
+        >
+          确认写回
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -235,11 +265,13 @@ import {
   batchConfirmUiHeal,
   batchRejectUiHeal,
   confirmUiHealEvent,
+  getUiHealEvent,
   getUiHealMode,
   getUiHealStats,
   listUiHealEvents,
   rejectUiHealEvent,
   setUiHealMode,
+  type UiHealElementCandidate,
   type UiHealEvent,
   type UiHealMode,
   type UiHealStats,
@@ -264,6 +296,11 @@ const detail = ref<UiHealEvent | null>(null)
 const detailVisible = ref(false)
 const actionError = ref('')
 const stats = ref<Partial<UiHealStats>>({})
+/** 原定位器匹配到多个元素时，弹窗让用户选择写回哪一个。 */
+const writebackVisible = ref(false)
+const writebackRow = ref<UiHealEvent | null>(null)
+const writebackCandidates = ref<UiHealElementCandidate[]>([])
+const writebackElementId = ref<number | null>(null)
 
 const modeHint = computed(() => {
   if (mode.value === 'off') return '已关闭：定位失败直接报失败，不找候选、不重试。'
@@ -285,6 +322,24 @@ const trendPoints = computed(() => {
 })
 
 const attempts = computed(() => detail.value?.evidence?.attempts ?? [])
+
+/** 自愈动作：navigate / click / type 是内部枚举，页面只展示中文。 */
+const ACTION_LABELS: Record<string, string> = { navigate: '导航', click: '点击', type: '输入' }
+
+function actionText(value: string): string {
+  return ACTION_LABELS[value] ?? value
+}
+
+/** 候选定位器来源：元素库 / 页面扫描 / 缓存。 */
+const CANDIDATE_SOURCE_LABELS: Record<string, string> = {
+  element_library: '元素库',
+  browser_find: '页面扫描',
+  cache: '缓存',
+}
+
+function candidateSourceText(value: string): string {
+  return CANDIDATE_SOURCE_LABELS[value] ?? value
+}
 
 function openFor(row: UiHealEvent): boolean {
   return row.status === 'suggested' || row.status === 'healed'
@@ -369,9 +424,48 @@ function closeDetail(): void {
   detail.value = null
 }
 
+async function doWriteback(row: UiHealEvent, elementId: number): Promise<boolean> {
+  const projectId = appStore.currentProjectId
+  if (!projectId) return false
+  acting.value = true
+  actionError.value = ''
+  try {
+    const result = await confirmUiHealEvent(row.id, { projectId, elementId })
+    ElMessage.success('已写回元素库，该元素自愈计数 +1')
+    detail.value = result.event
+    await load()
+    return true
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : '写回元素库失败'
+    return false
+  } finally {
+    acting.value = false
+  }
+}
+
 async function confirmWriteback(row: UiHealEvent): Promise<void> {
   const projectId = appStore.currentProjectId
   if (!projectId) return
+  let candidates: UiHealElementCandidate[] = []
+  try {
+    const full = await getUiHealEvent(row.id)
+    candidates = full.elementCandidates ?? []
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '读取元素库候选失败')
+    return
+  }
+  if (!candidates.length) {
+    ElMessage.warning('元素库里没有这条定位器，请先在元素库登记后再确认写回')
+    return
+  }
+  if (candidates.length > 1) {
+    // 同一选择器对应多个元素：让用户明确选一个，避免后端“唯一匹配”校验直接失败
+    writebackRow.value = row
+    writebackCandidates.value = candidates
+    writebackElementId.value = candidates[0].id
+    writebackVisible.value = true
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `将把元素库里的「${row.oldLocator}」更新为「${row.newLocator}」，后续用例与脚本都会用新定位器。是否继续？`,
@@ -381,17 +475,17 @@ async function confirmWriteback(row: UiHealEvent): Promise<void> {
   } catch {
     return
   }
-  acting.value = true
-  actionError.value = ''
-  try {
-    const result = await confirmUiHealEvent(row.id, { projectId })
-    ElMessage.success('已写回元素库，该元素自愈计数 +1')
-    detail.value = result.event
-    await load()
-  } catch (err) {
-    actionError.value = err instanceof Error ? err.message : '写回元素库失败'
-  } finally {
-    acting.value = false
+  await doWriteback(row, candidates[0].id)
+}
+
+async function confirmSelectedWriteback(): Promise<void> {
+  if (!writebackRow.value || !writebackElementId.value) return
+  const ok = await doWriteback(writebackRow.value, writebackElementId.value)
+  if (ok) {
+    writebackVisible.value = false
+    writebackRow.value = null
+    writebackCandidates.value = []
+    writebackElementId.value = null
   }
 }
 
@@ -619,6 +713,11 @@ watch(() => appStore.currentProjectId, () => {
 
 .detail-note {
   margin-bottom: 12px;
+}
+
+.writeback-hint {
+  margin: 0 0 12px;
+  line-height: 1.6;
 }
 
 .section-title {

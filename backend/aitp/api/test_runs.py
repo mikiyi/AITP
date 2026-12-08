@@ -20,6 +20,7 @@ from ..repositories.test_plan_repo import TestPlanRepository
 from ..repositories.test_run_repo import (
     RESULT_LABELS,
     RUN_CASE_RESULTS,
+    RUN_COMPLETED,
     TestRunCaseRepository,
     TestRunRepository,
     run_case_summary,
@@ -420,6 +421,8 @@ def remove_run_case(pk: str, case_pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     run = _run_or_404(conn, target)
+    if str(run.get("status") or "") == RUN_COMPLETED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "轮次已完成，结果已冻结，不能再移除用例")
     row_id = path_int(case_pk, "caseId")
     repo = TestRunCaseRepository(conn)
     row = repo.get_of_run(target, row_id)
@@ -526,6 +529,8 @@ def run_interface_batch(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     run = _run_or_404(conn, target)
+    if str(run.get("status") or "") == RUN_COMPLETED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "轮次已完成，结果已冻结，不能再执行接口用例")
     data = body()
     env_id = optional_int(data.get("envId"), "envId")
     if env_id is None and run.get("env_id"):
@@ -586,6 +591,8 @@ def run_automation_for_run(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     run = _run_or_404(conn, target)
+    if str(run.get("status") or "") == RUN_COMPLETED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "轮次已完成，结果已冻结，不能再执行自动化")
     data = body()
     raw_ids = data.get("scriptIds")
     if not isinstance(raw_ids, list) or not raw_ids:

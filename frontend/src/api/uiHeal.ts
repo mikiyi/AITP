@@ -29,6 +29,14 @@ export interface UiHealAttempt {
   reject?: string
 }
 
+/** 原定位器在元素库里的匹配项，确认写回时供用户选择具体元素。 */
+export interface UiHealElementCandidate {
+  id: number
+  name: string
+  page: string
+  selector: string
+}
+
 export interface UiHealEvent {
   id: number
   projectId: number
@@ -59,6 +67,8 @@ export interface UiHealEvent {
   reviewedAt: string
   reviewNote: string
   createdAt: string
+  /** 仅详情接口返回：原定位器对应的元素库候选。 */
+  elementCandidates?: UiHealElementCandidate[]
 }
 
 export interface UiHealPage {

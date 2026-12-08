@@ -12,11 +12,19 @@
         <el-tag v-if="run.versionCode" size="small" effect="plain">{{ run.versionCode }}</el-tag>
       </div>
       <div class="toolbar" style="margin: 0">
-        <el-button :icon="Refresh" @click="load">刷新</el-button>
+        <el-button :icon="Refresh" @click="refresh">刷新</el-button>
         <el-button :icon="Download" @click="exportResult">导出结果</el-button>
         <el-button :icon="Document" :loading="reporting" @click="generateRunReport">生成报告</el-button>
         <el-button :icon="DataAnalysis" @click="openEnvDiff">环境差异归因</el-button>
-        <el-button type="primary" plain :icon="Cpu" @click="openAutomation">执行自动化</el-button>
+        <el-button
+          type="primary"
+          plain
+          :icon="Cpu"
+          :disabled="run.status === 'completed'"
+          @click="openAutomation"
+        >
+          执行自动化
+        </el-button>
         <el-button
           type="success"
           :icon="CircleCheck"
@@ -144,7 +152,7 @@
           type="primary"
           plain
           :icon="VideoPlay"
-          :disabled="!interfaceCaseCount"
+          :disabled="!interfaceCaseCount || run.status === 'completed'"
           @click="openInterface()"
         >
           批量执行接口用例（{{ interfaceCaseCount }}）
@@ -247,6 +255,7 @@
               link
               type="primary"
               :loading="interfaceRunning && interfaceTarget?.id === scope.row.id"
+              :disabled="run.status === 'completed'"
               @click="openInterface(scope.row)"
             >
               执行接口
@@ -257,7 +266,7 @@
               type="primary"
               @click="openEvidence(scope.row)"
             >证据</el-button>
-            <el-button link type="danger" @click="removeCase(scope.row)">移除</el-button>
+            <el-button link type="danger" :disabled="run.status === 'completed'" @click="removeCase(scope.row)">移除</el-button>
           </template>
         </el-table-column>
         <template #empty>
@@ -722,8 +731,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { TableInstance } from 'element-plus'
 import { Aim, ArrowLeft, CircleCheck, Cpu, DataAnalysis, Document, Download, Finished, Refresh, VideoPlay } from '@element-plus/icons-vue'
@@ -921,6 +930,26 @@ const dirtyRows = computed(() =>
   rows.value.filter((row) => savedRows.value[row.id] !== editableSnapshot(row)),
 )
 const dirtyIds = computed(() => dirtyRows.value.map((row) => row.id))
+
+/** 刷新/返回/路由离开前的统一保护：有未保存回填时先让用户确认。 */
+async function confirmDiscardDirty(): Promise<boolean> {
+  if (!dirtyIds.value.length) return true
+  try {
+    await ElMessageBox.confirm(
+      `当前有 ${dirtyIds.value.length} 条结果未保存，继续操作会丢失这些修改。`,
+      '未保存的修改',
+      { type: 'warning', confirmButtonText: '仍然继续', cancelButtonText: '继续编辑' },
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function refresh(): Promise<void> {
+  if (!(await confirmDiscardDirty())) return
+  await load()
+}
 const pendingCount = computed(() =>
   rows.value.filter((row) => ['not_executed', 'failed', 'blocked'].includes(row.result)).length,
 )
@@ -1335,6 +1364,8 @@ function applyBatchResult(): void {
 }
 
 async function createBug(row: TestRunCase): Promise<void> {
+  // 后端按库中结果判断能否转缺陷：先把本地未保存的结果落库，否则必然报“只有失败的用例才能转缺陷”。
+  if (dirtyIds.value.length && !(await saveAll())) return
   try {
     const payload = await testRunApi.createBug(runId.value, row.id)
     ElMessage.success(payload.created ? `已创建缺陷 ${payload.bugNo}` : `已关联缺陷 ${payload.bugNo}`)
@@ -1345,6 +1376,7 @@ async function createBug(row: TestRunCase): Promise<void> {
 }
 
 async function removeCase(row: TestRunCase): Promise<void> {
+  if (!(await confirmDiscardDirty())) return
   try {
     await ElMessageBox.confirm(`确定从本轮移除用例「${row.title}」？`, '移除确认', { type: 'warning' })
   } catch {
@@ -1517,7 +1549,8 @@ function openEvidence(row: TestRunCase): void {
   evidenceVisible.value = true
 }
 
-function goBack(): void {
+async function goBack(): Promise<void> {
+  if (!(await confirmDiscardDirty())) return
   void router.push({ name: 'test-plans' })
 }
 
@@ -1529,6 +1562,22 @@ watch(runId, () => {
 })
 
 onMounted(load)
+
+onMounted(() => {
+  window.addEventListener('beforeunload', beforeUnload)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', beforeUnload)
+})
+
+onBeforeRouteLeave(async () => await confirmDiscardDirty())
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (!dirtyIds.value.length) return
+  event.preventDefault()
+  event.returnValue = ''
+}
 
 onActivated(() => {
   if (route.name === 'test-run-detail' && loadedRunId.value !== runId.value && loadingRunId !== runId.value) {

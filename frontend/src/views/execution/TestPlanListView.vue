@@ -311,8 +311,10 @@
       </div>
 
       <el-table
+        ref="caseTableRef"
         v-loading="caseLoading"
         :data="candidates"
+        row-key="id"
         border
         size="small"
         max-height="340"
@@ -371,7 +373,7 @@
 </template>
 
 <script setup lang="ts">
-import { onActivated, onMounted, reactive, ref, watch } from 'vue'
+import { nextTick, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Calendar, MagicStick, Plus, Refresh, RefreshLeft, Search, VideoPlay } from '@element-plus/icons-vue'
@@ -416,6 +418,10 @@ const prodDialog = ref<InstanceType<typeof ProdConfirmDialog> | null>(null)
 const caseLoading = ref(false)
 const candidates = ref<TestCase[]>([])
 const selectedCaseIds = ref<number[]>([])
+const caseTableRef = ref<{
+  clearSelection: () => void
+  toggleRowSelection: (row: TestCase, selected?: boolean) => void
+} | null>(null)
 const launchPlan = ref<TestPlan | null>(null)
 const launchForm = reactive({
   name: '',
@@ -479,6 +485,14 @@ async function applyPreset(): Promise<void> {
       versionId: launchPlan.value.versionId ?? undefined,
     })
     candidates.value = result.cases as unknown as TestCase[]
+    // 圈选结果必须同步回表格勾选态：只改 selectedCaseIds 会出现「已选 N 条但一个勾都没有」，
+    // 用户随手点一行就会被 selection-change 覆盖成 1 条。
+    await nextTick()
+    caseTableRef.value?.clearSelection()
+    const picked = new Set(result.caseIds.map(Number))
+    for (const row of candidates.value) {
+      caseTableRef.value?.toggleRowSelection(row, picked.has(Number(row.id)))
+    }
     selectedCaseIds.value = result.caseIds
     ElMessage.success(`按预设圈选 ${result.count} 条用例`)
   } catch (err) {
