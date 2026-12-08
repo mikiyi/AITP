@@ -4,7 +4,7 @@ English | [简体中文](README.md)
 
 A personal AI testing workstation — **single-user, local-first, offline-capable** — a quality-control tool built around **prompt engineering and data masking for LLM calls**.
 
-Current version **v2.9.2**: the same value served by `aitp.__version__`, `db/migrator.py::APP_VERSION`,
+Current version **v2.9.3**: the same value served by `aitp.__version__`, `db/migrator.py::APP_VERSION`,
 the `appVersion` field of `GET /api/v1/health` and the `app_version` recorded by each migration.
 
 It folds the AI lab, test cases, defects, log analysis, SQL analysis, regression, reports, knowledge base, task list and workspace configuration into one closed loop of LLM-assisted testing:
@@ -59,6 +59,15 @@ python tools/eval_toolkit/build_config.py      # generate the Promptfoo config
 - **Numbers**: 98 migrations (up to 101), 588 `/api/v1` routes across 52 blueprints, 97 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 97 items)
 
 Design notes: [EVAL.md](EVAL.md).
+
+## v2.9.3 changes (first batch of blocking fixes)
+
+- **Completed-run write paths locked down**: a completed run can no longer have cases removed, run interface cases one-by-one or in batch, or execute automation; the UI disables the same controls and both the API and the runner enforce the guard, while execution-matrix `writeback=False` side runs remain allowed
+- **Result-entry protection**: when a run has unsaved result edits, refresh / back / route leave / page close ask for confirmation; "create bug" saves the local result first instead of being rejected by the stale DB result
+- **UI self-heal writeback**: when the old locator matches multiple element-library rows, a picker lets the user choose the exact element; zero matches now clearly asks the user to register the element first
+- **Plan scope preset**: preset selection now syncs the table checkbox state, fixing the "N selected but only 1 case launched" scope shrink
+- **Quality engineering**: new E2E `34-first-batch-blockers.spec.ts` (4 cases) plus a multi-element UI-heal case; 98 migrations (up to 101), 588 endpoints across 52 blueprints, 97 deterministic gates, 34 E2E specs / 116 cases
+- **Version**: v2.9.3
 
 ## v2.9.2 changes (requirement-to-case pipeline review workbench)
 
