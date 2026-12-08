@@ -62,6 +62,14 @@
     </div>
 
     <div class="panel panel-pad">
+      <el-alert
+        v-if="caseTotal > cases.length"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="`仅展示最近 100 条案例（共 ${caseTotal} 条），更早的案例请用筛选缩小范围`"
+        style="margin-bottom: 8px"
+      />
       <el-table v-loading="loading" :data="cases" border size="small">
         <el-table-column prop="name" label="案例" min-width="160" />
         <el-table-column prop="inputText" label="输入" min-width="240" show-overflow-tooltip />
@@ -450,12 +458,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { MagicStick, Plus, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import JsonInputTools from '@/components/JsonInputTools.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { taskApi, validationApi } from '@/api'
-import { percentText } from '@/utils/format'
+import { dateTimeText, percentText } from '@/utils/format'
 import {
   CAPABILITY_FORMS,
   optionPromptText,
@@ -537,6 +545,7 @@ function routeSourceText(source: string | null | undefined): string {
 }
 
 const cases = ref<ValidationCase[]>([])
+const caseTotal = ref(0)
 const loading = ref(false)
 const saving = ref(false)
 const runningAll = ref(false)
@@ -951,6 +960,7 @@ async function load(): Promise<void> {
   try {
     const data = await validationApi.cases({ pageSize: 100 })
     cases.value = data.list ?? []
+    caseTotal.value = Number(data.total ?? cases.value.length)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载失败')
   } finally {
@@ -1037,6 +1047,15 @@ async function save(): Promise<void> {
 
 async function remove(row: ValidationCase): Promise<void> {
   try {
+    await ElMessageBox.confirm(`确认删除验证案例「${row.name}」？删除后不可恢复。`, '删除确认', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  try {
     await validationApi.removeCase(row.id)
     ElMessage.success('已删除')
     await load()
@@ -1070,11 +1089,7 @@ function showLastResult(row: ValidationCase): void {
 }
 
 function checkedAtText(value: string): string {
-  if (!value) {
-    return '-'
-  }
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+  return value ? dateTimeText(value) : '-'
 }
 
 /** 全量验证已改成后台任务：排队后轮询任务详情取汇总，超时则交给任务中心继续看。 */

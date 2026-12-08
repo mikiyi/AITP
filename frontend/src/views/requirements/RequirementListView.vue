@@ -71,7 +71,12 @@
       </BaseProTable>
     </div>
 
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑需求' : '新建需求'" width="640px">
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editing ? '编辑需求' : '新建需求'"
+      width="640px"
+      :before-close="(done: () => void) => requestClose(done)"
+    >
       <el-form :model="form" label-width="80px">
         <el-form-item label="标题" required>
           <el-input v-model="form.title" placeholder="例如 手机号+验证码登录" />
@@ -123,7 +128,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="requestClose()">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -279,6 +284,7 @@ import type {
 } from '@/api/types'
 import { useProjectScope } from '@/composables/useProjectScope'
 import { useProjectExtraQuery, useProjectVersionOptions } from '@/composables/useProjectOptions'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
 import { dateTimeText } from '@/utils/format'
 import { useAppStore } from '@/stores/app'
 
@@ -421,6 +427,24 @@ const form = reactive({
   status: 'draft',
   source: '',
 })
+/** 弹窗打开时的表单+待上传附件快照：关闭前比对，防止误点遮罩/取消丢输入。 */
+const formBaseline = ref('')
+function formSnapshot(): string {
+  return JSON.stringify({
+    form: { ...form },
+    pending: reqAttachmentRef.value?.pendingCount ?? 0,
+  })
+}
+const { confirmDiscard } = useDirtyGuard(() => formSnapshot() !== formBaseline.value)
+
+async function requestClose(done?: () => void): Promise<void> {
+  if (!(await confirmDiscard())) return
+  if (done) {
+    done()
+  } else {
+    dialogVisible.value = false
+  }
+}
 
 /** 表单里的版本下拉跟随表单中选的项目。 */
 const formVersionOptions = ref<Array<{ label: string; value: number }>>([])
@@ -500,6 +524,7 @@ function openCreate(): void {
     status: 'draft',
     source: '',
   })
+  formBaseline.value = formSnapshot()
   dialogVisible.value = true
 }
 
@@ -514,6 +539,7 @@ function openEdit(row: Requirement): void {
     status: row.status ?? 'draft',
     source: row.source ?? '',
   })
+  formBaseline.value = formSnapshot()
   dialogVisible.value = true
 }
 

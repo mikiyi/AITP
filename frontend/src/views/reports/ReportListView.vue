@@ -42,7 +42,12 @@
       </BaseProTable>
     </div>
 
-    <el-dialog v-model="dialogVisible" title="新建报告" width="560px">
+    <el-dialog
+      v-model="dialogVisible"
+      title="新建报告"
+      width="560px"
+      :before-close="(done: () => void) => requestClose(done)"
+    >
       <el-form :model="form" label-width="90px">
         <el-form-item label="标题" required>
           <el-input v-model="form.title" />
@@ -76,7 +81,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="requestClose()">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">创建</el-button>
       </template>
     </el-dialog>
@@ -90,6 +95,11 @@
         <el-form-item label="报告类型">
           <el-select v-model="generateForm.reportType">
             <el-option v-for="item in typeOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="章节模板">
+          <el-select v-model="generateForm.templateId" clearable placeholder="默认章节结构">
+            <el-option v-for="item in templateOptions" :key="item.id" :label="item.name" :value="item.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="统计周期">
@@ -144,6 +154,7 @@ import { projectVersionApi, reportApi } from '@/api'
 import type { Report } from '@/api/types'
 import { useProjectScope } from '@/composables/useProjectScope'
 import { useProjectExtraQuery, useProjectVersionOptions } from '@/composables/useProjectOptions'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
 import { useAppStore } from '@/stores/app'
 
 const router = useRouter()
@@ -244,6 +255,21 @@ const form = reactive({
   reportType: 'iteration',
   content: '',
 })
+/** 弹窗打开时的表单+统计周期快照：关闭前比对，防止误点遮罩/取消丢输入。 */
+const formBaseline = ref('')
+function formSnapshot(): string {
+  return JSON.stringify({ form: { ...form }, period: period.value })
+}
+const { confirmDiscard } = useDirtyGuard(() => formSnapshot() !== formBaseline.value)
+
+async function requestClose(done?: () => void): Promise<void> {
+  if (!(await confirmDiscard())) return
+  if (done) {
+    done()
+  } else {
+    dialogVisible.value = false
+  }
+}
 
 /** 表单里的版本下拉跟随表单中选的项目。 */
 const formVersionOptions = ref<Array<{ label: string; value: number }>>([])
@@ -294,6 +320,7 @@ function openCreate(): void {
     content: '',
   })
   period.value = null
+  formBaseline.value = formSnapshot()
   dialogVisible.value = true
 }
 
@@ -349,12 +376,26 @@ const generatePeriod = ref<[string, string] | null>(null)
 const generateForm = reactive({
   projectId: null as number | null,
   reportType: 'iteration',
+  templateId: null as number | null,
 })
+/** 章节模板：模板只决定章节取舍与顺序，指标仍按实时数据生成。 */
+const templateOptions = ref<Array<{ id: number; name: string; sections: string[]; isDefault: boolean }>>([])
 
-function openGenerate(): void {
+async function loadTemplates(): Promise<void> {
+  try {
+    templateOptions.value = await reportApi.templates()
+  } catch {
+    templateOptions.value = []
+  }
+}
+
+async function openGenerate(): Promise<void> {
   generateForm.projectId = appStore.currentProjectId
   generateForm.reportType = 'iteration'
+  generateForm.templateId = null
   generatePeriod.value = null
+  await loadTemplates()
+  generateForm.templateId = templateOptions.value.find((item) => item.isDefault)?.id ?? null
   generateVisible.value = true
 }
 
@@ -370,6 +411,7 @@ async function confirmGenerate(): Promise<void> {
       reportType: generateForm.reportType,
       periodStart: generatePeriod.value?.[0] ?? '',
       periodEnd: generatePeriod.value?.[1] ?? '',
+      templateId: generateForm.templateId ?? undefined,
     })
     ElMessage.success('已生成报告草稿')
     generateVisible.value = false

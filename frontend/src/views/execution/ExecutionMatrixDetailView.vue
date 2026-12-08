@@ -16,13 +16,17 @@
           :disabled="!detail || ['queued', 'running'].includes(detail.matrix.status)"
           @click="dispatch"
         >一次调度</el-button>
-        <el-button
-          type="danger"
-          plain
-          :disabled="!compare || compare.stats.commonFailure === 0"
-          :loading="creatingBugs"
-          @click="createBugs"
-        >普遍失败转缺陷（{{ compare?.stats.commonFailure ?? 0 }}）</el-button>
+        <el-tooltip :content="compareTip" :disabled="!compareTip" placement="top">
+          <span class="tip-wrap">
+            <el-button
+              type="danger"
+              plain
+              :disabled="!compare || compare.stats.commonFailure === 0"
+              :loading="creatingBugs"
+              @click="createBugs"
+            >普遍失败转缺陷（{{ compare?.stats.commonFailure ?? 0 }}）</el-button>
+          </span>
+        </el-tooltip>
       </div>
     </div>
 
@@ -177,6 +181,14 @@ const compare = ref<MatrixCompare | null>(null)
 const creatingBugs = ref(false)
 const reporting = ref(false)
 let poller: ReturnType<typeof setInterval> | null = null
+
+/** 对比按钮的禁用原因：disabled 按钮不触发 hover，用外层 span + tooltip 说明。 */
+const compareTip = computed(() => {
+  if (compareLoading.value) return '对比数据加载中，请稍候'
+  if (!compare.value) return '暂无对比数据'
+  if (compare.value.stats.commonFailure === 0) return '没有在所有格子都失败的用例，无需转缺陷'
+  return ''
+})
 
 type MatrixWithQuality = ExecutionMatrix & { quality?: string; qualityLabel?: string }
 type CellWithQuality = MatrixCell & { quality?: string; qualityLabel?: string }
@@ -394,6 +406,10 @@ watch(matrixId, () => {
 .section-title {
   margin: 18px 0 10px;
   font-size: 14px;
+}
+
+.tip-wrap {
+  display: inline-block;
 }
 
 .matrix-error {

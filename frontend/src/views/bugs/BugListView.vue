@@ -39,7 +39,9 @@
             <el-tag :type="severityTag(row.severity)" size="small" effect="plain">{{ row.severity }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="createdAt" label="提交时间" width="180" />
+        <el-table-column label="提交时间" width="180">
+          <template #default="{ row }">{{ dateTimeText(row.createdAt) }}</template>
+        </el-table-column>
         <el-table-column label="操作" width="160" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :loading="draftActionId === row.id" @click="confirmDraft(row)">
@@ -191,6 +193,7 @@ import { bugApi, moduleApi, projectVersionApi } from '@/api'
 import type { Bug, BugDraft, ModuleOption } from '@/api/types'
 import { useProjectScope } from '@/composables/useProjectScope'
 import { useDirtyGuard } from '@/composables/useDirtyGuard'
+import { dateTimeText } from '@/utils/format'
 import {
   useProjectExtraQuery,
   useProjectModuleOptions,

@@ -264,6 +264,39 @@ def main() -> int:
         check("归档区按类型过滤",
               api.data("GET", f"{V1}/retention/archives?dataType=evidence").get("total", 0) >= 1)
 
+        # 4.1 归档还原：archive 包裹可还原，物理清理类型明确 skipped
+        run_bundle = next(
+            (item for item in bundles["list"] if item["dataType"] == "test_run"), None,
+        )
+        if run_bundle:
+            run_detail = api.data("GET", f"{V1}/retention/archives/{run_bundle['id']}")
+            ref_id = int(run_detail["items"][0]["refId"])
+            before_deleted = conn.execute(
+                "SELECT is_deleted FROM biz_test_run WHERE id = ?", (ref_id,),
+            ).fetchone()[0]
+            restored = api.data(
+                "POST", f"{V1}/retention/archives/{run_bundle['id']}/restore", {},
+            )
+            check("归档轮次可还原",
+                  restored["restored"] >= 1 and before_deleted == 1, str(restored))
+            check("还原后轮次重新可见",
+                  conn.execute("SELECT is_deleted FROM biz_test_run WHERE id = ?",
+                               (ref_id,)).fetchone()[0] == 0)
+            check("还原留审计",
+                  conn.execute("SELECT COUNT(*) FROM sys_audit_log"
+                               " WHERE resource_type = 'archive_bundle' AND action = 'restore'"
+                               ).fetchone()[0] >= 1)
+        log_bundle = next(
+            (item for item in bundles["list"] if item["dataType"] == "log"), None,
+        )
+        if log_bundle:
+            skipped = api.data(
+                "POST", f"{V1}/retention/archives/{log_bundle['id']}/restore", {},
+            )
+            check("物理清理类型还原明确跳过",
+                  skipped["restored"] == 0 and skipped["skipped"] >= 1
+                  and bool(skipped["reason"]), str(skipped))
+
         # 5. 到期动作「仅留摘要」：证据清正文、执行记录清 stdout
         api.data("PUT", f"{V1}/retention/settings", {
             "items": [{"dataType": "evidence", "days": 30, "action": "summary"},

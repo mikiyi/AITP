@@ -274,8 +274,65 @@ def section_frontend() -> None:
           and "场景已停用，请先启用后再执行" in scenario)
     scripts = source("views/automation/DbScriptView.vue")
     check("非关系库不展示可执行的假入口", 'value="nonrelational" disabled' in scripts
-          and 'description="功能开发中' in scripts)
+          and "暂不支持" in scripts and "只读检查点" in scripts)
     check("只读 SQL 执行按钮如实标注", "只读" in scripts)
+
+    # 第三批产品完整性：入口与口径必须与后端真实能力对应
+    samples_panel = source("views/lab/TestDataSamplesPanel.vue")
+    check("清理过期前先预览并二次确认",
+          "cleanupPreview" in samples_panel and "确认清理" in samples_panel)
+    retention_view = source("views/settings/RetentionSettingsView.vue")
+    check("归档包裹提供还原入口", "restoreBundle" in retention_view and "还原" in retention_view)
+    matrix_view = source("views/execution/ExecutionMatrixDetailView.vue")
+    check("矩阵对比禁用给出原因",
+          "compareTip" in matrix_view and "el-tooltip" in matrix_view)
+    case_detail = source("views/cases/CaseDetailView.vue")
+    check("用例详情提供执行证据入口",
+          "EvidenceDrawer" in case_detail and "查看执行证据" in case_detail)
+    report_list = source("views/reports/ReportListView.vue")
+    check("报告生成可选章节模板", "章节模板" in report_list and "templateId" in report_list)
+    trace_view = source("views/execution/TraceabilityView.vue")
+    check("追溯页提供功能点覆盖入口",
+          "功能点覆盖" in trace_view and "traceabilityApi.modules" in trace_view)
+    env_view = source("views/settings/EnvironmentSettingsView.vue")
+    check("环境 DB 类型标注检查点支持范围",
+          "检查点查询支持" in env_view and "Elasticsearch / Cassandra / InfluxDB" in env_view
+          and "暂不支持" in env_view)
+
+    # 第四批体验：防丢输入、失败态、截断提示、时间格式与分页
+    for view in ("views/projects/ProjectListView.vue",
+                 "views/requirements/RequirementListView.vue",
+                 "views/reports/ReportListView.vue",
+                 "views/settings/AiSettingsView.vue"):
+        src = source(view)
+        check(f"弹窗关闭前有未保存确认：{view}",
+              "before-close" in src and "confirmDiscard" in src)
+    attachment = source("components/AttachmentManager.vue")
+    check("附件加载失败保留旧列表并提供重试",
+          "loadError" in attachment and "重试" in attachment)
+    check("环境清单区分加载失败与空态",
+          'v-loading="loading"' in env_view and "环境清单加载失败" in env_view)
+    validation_view = source("views/workbench/ValidationView.vue")
+    check("验证案例超量有截断提示", "仅展示最近 100 条案例" in validation_view)
+    check("验证案例删除二次确认",
+          "ElMessageBox.confirm" in validation_view and "删除后不可恢复" in validation_view)
+    heal_view = source("views/automation/UiHealEventView.vue")
+    check("自愈事件超量有截断提示", "仅展示最近 100 条事件" in heal_view)
+    fix_view = source("views/fix-suggestions/FixSuggestionListView.vue")
+    check("修复建议加载失败显式提示", "loadError" in fix_view and "加载失败：" in fix_view)
+    app_store_src = source("stores/app.ts")
+    switcher = source("components/ProjectSwitcher.vue")
+    check("项目加载失败可重试且不误报空项目",
+          "projectLoadFailed" in app_store_src and "项目加载失败，点击重试" in switcher)
+    for view in ("views/bugs/BugListView.vue",
+                 "views/automation/UiHealEventView.vue",
+                 "views/settings/McpSettingsView.vue",
+                 "views/fix-suggestions/FixSuggestionListView.vue"):
+        check(f"时间展示走统一格式：{view}", "dateTimeText" in source(view))
+    for view in ("views/execution/ExecutionMatrixListView.vue",
+                 "views/exploratory/ExploratoryListView.vue",
+                 "views/settings/DocTemplateSettingsView.vue"):
+        check(f"列表分页支持每页条数：{view}", "page-sizes" in source(view))
 
     eval_view = source("views/eval/EvalView.vue")
     eval_constants = source("constants/eval.ts")

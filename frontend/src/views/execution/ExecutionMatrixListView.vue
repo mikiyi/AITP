@@ -71,8 +71,10 @@
           v-model:current-page="page.pageNum"
           v-model:page-size="page.pageSize"
           :total="page.total"
-          layout="total, prev, pager, next"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
           @current-change="load"
+          @size-change="onPageSizeChange"
         />
       </div>
     </div>
@@ -180,6 +182,11 @@ function statusTagType(quality: string): 'info' | 'warning' | 'success' | 'dange
   if (quality === 'running' || quality === 'queued') return 'warning'
   if (quality === 'cancelled') return 'info'
   return 'primary'
+}
+
+function onPageSizeChange(): void {
+  page.pageNum = 1
+  void load()
 }
 
 async function load(): Promise<void> {

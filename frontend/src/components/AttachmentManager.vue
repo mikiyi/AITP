@@ -48,9 +48,11 @@ const existing = ref<BusinessAttachment[]>([])
 const pending = ref<PendingFile[]>([])
 const loading = ref(false)
 const uploading = ref(false)
+const loadError = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 
 const total = computed(() => existing.value.length + pending.value.length)
+const pendingCount = computed(() => pending.value.length)
 
 function previewableFile(file: File): boolean {
   const name = file.name.toLowerCase()
@@ -74,17 +76,22 @@ async function reload(): Promise<void> {
     return
   }
   loading.value = true
+  loadError.value = ''
   try {
     const data = await attachmentApi.list(props.ownerType, props.ownerId)
     existing.value = data.list ?? []
-  } catch {
-    existing.value = []
+  } catch (err) {
+    // 同一对象刷新失败时保留旧列表，只提示错误；避免误显示「暂无附件」
+    loadError.value = err instanceof Error ? err.message : '附件加载失败'
   } finally {
     loading.value = false
   }
 }
 
 watch(() => [props.ownerType, props.ownerId], () => {
+  // 切换对象必须清空旧列表，避免新对象显示上一个对象的附件
+  existing.value = []
+  loadError.value = ''
   void reload()
 }, { immediate: true })
 
@@ -248,7 +255,7 @@ function reset(): void {
   existing.value = []
 }
 
-defineExpose({ flush, reload, reset })
+defineExpose({ flush, reload, reset, pendingCount })
 </script>
 
 <template>
@@ -266,6 +273,15 @@ defineExpose({ flush, reload, reset })
     <p class="muted attachment-manager__hint">{{ hint || defaultHint }}</p>
 
     <el-skeleton v-if="loading" :rows="1" animated />
+    <el-alert
+      v-else-if="loadError"
+      type="error"
+      :closable="false"
+      show-icon
+      :title="`附件加载失败：${loadError}`"
+    >
+      <el-button link type="primary" @click="reload">重试</el-button>
+    </el-alert>
     <el-empty v-else-if="!rows.length" description="暂无附件" :image-size="48" />
     <div v-else class="attachment-manager__list">
       <div v-for="row in rows" :key="row.key" class="attachment-item">

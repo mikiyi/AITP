@@ -95,6 +95,12 @@
       </div>
 
       <div class="panel panel-pad">
+        <div class="section-title">执行证据</div>
+        <p class="muted">查看这条用例最近执行留下的请求 / 响应 / 断言快照，定位失败原因时不用再翻轮次。</p>
+        <el-button :icon="Document" @click="evidenceVisible = true">查看执行证据</el-button>
+      </div>
+
+      <div class="panel panel-pad">
         <AttachmentManager
           owner-type="test_case"
           :owner-id="detail.id"
@@ -107,6 +113,12 @@
     <el-empty v-else description="用例不存在" />
 
     <InterfaceResultDialog v-model="resultVisible" :result="result" />
+
+    <EvidenceDrawer
+      v-model="evidenceVisible"
+      :locator="evidenceLocator"
+      title="用例执行证据"
+    />
   </div>
 </template>
 
@@ -114,20 +126,30 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Back, Refresh, VideoPlay } from '@element-plus/icons-vue'
+import { Back, Document, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import AttachmentManager from '@/components/AttachmentManager.vue'
+import EvidenceDrawer from '@/components/EvidenceDrawer.vue'
 import { caseApi } from '@/api'
 import type { InterfaceExecution, TestCase, TestDataPreview } from '@/api/types'
 import InterfaceResultDialog from '@/components/InterfaceResultDialog.vue'
 import { dateTimeText, caseSourceText, caseTypeText } from '@/utils/format'
+import { useAppStore } from '@/stores/app'
 
 const route = useRoute()
 const router = useRouter()
+const appStore = useAppStore()
 const detail = ref<TestCase | null>(null)
 const loading = ref(true)
 const running = ref(false)
 const result = ref<InterfaceExecution | null>(null)
 const resultVisible = ref(false)
+const evidenceVisible = ref(false)
+/** 证据下钻定位：caseId 必带；有当前项目时一并带上，便于后端做归属校验。 */
+const evidenceLocator = computed<Record<string, string | number>>(() => {
+  const locator: Record<string, string | number> = { caseId: Number(detail.value?.id ?? 0) }
+  if (appStore.currentProjectId) locator.projectId = appStore.currentProjectId
+  return locator
+})
 const caseId = computed(() => {
   const id = Number(route.params.id)
   return Number.isInteger(id) && id > 0 ? id : 0

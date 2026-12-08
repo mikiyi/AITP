@@ -71,7 +71,9 @@
 
       <div class="pager">
         <el-pagination v-model:current-page="page.pageNum" v-model:page-size="page.pageSize"
-                       :total="page.total" layout="total, prev, pager, next" @current-change="load" />
+                       :total="page.total" :page-sizes="[10, 20, 50, 100]"
+                       layout="total, sizes, prev, pager, next" @current-change="load"
+                       @size-change="onPageSizeChange" />
       </div>
     </div>
 
@@ -181,6 +183,11 @@ async function loadMeta(): Promise<void> {
     statusOptions.value = meta.statuses
     driverOptions.value = meta.drivers
   } catch { /* 枚举失败不阻塞列表 */ }
+}
+
+function onPageSizeChange(): void {
+  page.pageNum = 1
+  void load()
 }
 
 async function load(): Promise<void> {

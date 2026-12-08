@@ -30,6 +30,8 @@ export const useAppStore = defineStore('app', () => {
   const projects = ref<Project[]>([])
   const currentProjectId = ref<number | null>(storedProjectId())
   const projectsLoaded = ref(false)
+  /** 项目列表最近一次加载是否失败：页头据此提示重试，而不是误报「还没有项目」。 */
+  const projectLoadFailed = ref(false)
   const sidebarCollapsed = ref(storedSidebarCollapsed())
   const backendOnline = ref<boolean | null>(null)
 
@@ -68,9 +70,12 @@ export const useAppStore = defineStore('app', () => {
       if (!list.length) {
         currentProjectId.value = null
       }
+      projectLoadFailed.value = false
       projectsLoaded.value = true
     } catch {
-      projects.value = []
+      // 失败不清空已有列表、也不再自动重试，避免路由切换时请求风暴；由页头「重试」手动触发
+      projectLoadFailed.value = true
+      projectsLoaded.value = true
     }
   }
 
@@ -92,6 +97,7 @@ export const useAppStore = defineStore('app', () => {
     projects,
     currentProjectId,
     projectsLoaded,
+    projectLoadFailed,
     currentProject,
     sidebarCollapsed,
     backendOnline,

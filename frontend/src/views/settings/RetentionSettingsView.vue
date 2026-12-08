@@ -94,9 +94,15 @@
         <el-table-column label="创建时间" width="165">
           <template #default="scope">{{ dateTimeText(scope.row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="200" fixed="right">
           <template #default="scope">
             <el-button link type="primary" @click="openBundle(scope.row)">浏览</el-button>
+            <el-button
+              v-if="scope.row.action === 'archive'"
+              link
+              type="success"
+              @click="restoreBundle(scope.row)"
+            >还原</el-button>
             <el-button link type="danger" @click="removeBundle(scope.row)">移除</el-button>
           </template>
         </el-table-column>
@@ -321,6 +327,29 @@ async function removeBundle(row: ArchiveBundle): Promise<void> {
     void loadArchives()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '移除失败')
+  }
+}
+
+async function restoreBundle(row: ArchiveBundle): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `把归档「${row.bundleNo}」（${row.itemCount} 条）还原回库？还原后数据会重新出现在业务列表。`,
+      '还原归档',
+      { type: 'warning', confirmButtonText: '确认还原' },
+    )
+  } catch {
+    return
+  }
+  try {
+    const result = await retentionApi.restoreBundle(row.id)
+    ElMessage.success(
+      result.restored
+        ? `已还原 ${result.restored} 条${result.skipped ? `，跳过 ${result.skipped} 条` : ''}`
+        : (result.reason || '没有可还原的数据'),
+    )
+    void loadArchives()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '还原失败')
   }
 }
 

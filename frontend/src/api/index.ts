@@ -431,6 +431,34 @@ export const executionMatrixApi = {
 export const traceabilityApi = {
   get: (query: Record<string, unknown>) =>
     get<TraceabilityResult>('/traceability', query as never),
+  modules: (query: { projectId: number; runId?: number }) =>
+    get<{
+      list: Array<{
+        moduleId: number
+        parentId: number | null
+        name: string
+        nodeType: string
+        modulePath: string
+        requirementCount: number
+        subtreeRequirementCount: number
+        caseCount: number
+        subtreeCaseCount: number
+        passed: number
+        failed: number
+        blocked: number
+        notExecuted: number
+        executedRate: number
+        coverageLabel: string
+      }>
+      total: number
+      runId: number | null
+      summary: {
+        requirementTotal: number
+        caseTotal: number
+        unboundRequirements: number
+        unboundCases: number
+      }
+    }>('/traceability/modules', query as never),
   exportUrl: (query: Record<string, unknown>) => exportUrl('traceability/export', query),
 }
 
@@ -909,6 +937,10 @@ export const reportApi = {
   insertTrend: (id: number, body: { granularity: 'day' | 'week'; periods?: number }) =>
     post<{ reportId: number; items: ReportItem[] }>(`/reports/${id}/trend-item`, body),
   generate: (body: Record<string, unknown>) => post<Report>('/reports/generate', body),
+  templates: () =>
+    get<Array<{ id: number; name: string; sections: string[]; isDefault: boolean }>>(
+      '/reports/templates',
+    ),
   adopt: (body: Record<string, unknown>) => post<Report>('/reports/adopt', body),
   /** GAP-42：当前项目可插入的片段（本项目 + 全局）。 */
   fragments: (projectId: number, scope: 'available' | 'mine' | 'global' = 'available', keyword = '') =>
@@ -1281,6 +1313,11 @@ export const testDataApi = {
     `/api/v1/test-data/samples/${id}/download?projectId=${projectId}&format=${format}`,
   removeSample: (id: number, projectId: number) =>
     del(`/test-data/samples/${id}?projectId=${projectId}`),
+  cleanupPreview: (projectId: number) =>
+    get<{ list: Array<{ id: number; name: string; expiresAt: string }> }>(
+      '/test-data/samples/cleanup-preview',
+      { projectId },
+    ),
   cleanupSamples: (projectId: number) =>
     post<{ removed: Array<{ id: number; name: string }>; count: number }>(
       '/test-data/samples/cleanup',
@@ -1383,6 +1420,11 @@ export const retentionApi = {
   bundle: (id: number) => get<ArchiveBundleDetail>(`/retention/archives/${id}`),
   original: (id: number, refId: number) =>
     get<{ original: Record<string, unknown> }>(`/retention/archives/${id}/items/${refId}`),
+  restoreBundle: (id: number) =>
+    post<{ restored: number; skipped: number; reason: string }>(
+      `/retention/archives/${id}/restore`,
+      {},
+    ),
   removeBundle: (id: number) => del(`/retention/archives/${id}`),
 }
 

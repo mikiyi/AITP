@@ -224,7 +224,8 @@ def import_sample(
 
 
 def list_samples(conn: Any, project_id: int) -> list[dict[str, Any]]:
-    cleanup_expired(conn)
+    # 自动清理到期样本只作用于当前项目，避免打开本项目页面时删掉其他项目的数据
+    cleanup_expired(conn, project_id=project_id)
     return TestDataSampleRepository(conn).list_for_project(project_id)
 
 
@@ -271,12 +272,16 @@ def read_sample(
     )
 
 
-def cleanup_expired(conn: Any, db_path: Path | None = None) -> list[dict[str, Any]]:
-    """到期样本：删脱敏副本、软删记录，返回被清理的样本摘要。"""
+def cleanup_expired(conn: Any, db_path: Path | None = None,
+                    project_id: int | None = None) -> list[dict[str, Any]]:
+    """到期样本：删脱敏副本、软删记录，返回被清理的样本摘要。
+
+    ``project_id`` 非空时只清理本项目样本，避免在项目视图误删其他项目的数据。
+    """
     repo = TestDataSampleRepository(conn)
     removed: list[dict[str, Any]] = []
     root = samples_root(db_path)
-    for row in repo.expired(utcnow_iso()):
+    for row in repo.expired(utcnow_iso(), project_id=project_id):
         sample_id = int(row["id"])
         shutil.rmtree(_sample_dir(root, sample_id), ignore_errors=True)
         conn.execute(
@@ -288,8 +293,8 @@ def cleanup_expired(conn: Any, db_path: Path | None = None) -> list[dict[str, An
     return removed
 
 
-def cleanup_preview(conn: Any) -> list[dict[str, Any]]:
+def cleanup_preview(conn: Any, project_id: int | None = None) -> list[dict[str, Any]]:
     return [
         {"id": int(row["id"]), "name": str(row.get("name") or ""), "expiresAt": row.get("expires_at")}
-        for row in TestDataSampleRepository(conn).expired(utcnow_iso())
+        for row in TestDataSampleRepository(conn).expired(utcnow_iso(), project_id=project_id)
     ]

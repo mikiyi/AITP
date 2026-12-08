@@ -244,6 +244,21 @@ def _build_generated_items(stats: dict[str, Any], project_name: str,
     ]
 
 
+def _apply_template_sections(
+    items: list[dict[str, Any]], sections: list[str],
+) -> list[dict[str, Any]]:
+    """按模板章节过滤并重排；未知章节忽略，全部不匹配时回落默认章节。"""
+    if not sections:
+        return items
+    known = {str(item.get("section")): item for item in items}
+    picked = [known[name] for name in sections if name in known]
+    if not picked:
+        return items
+    for index, item in enumerate(picked):
+        item["sortOrder"] = index
+    return picked
+
+
 # ---------------------------------------------------------------- 失败样本与执行证据（GAP-35）
 
 
@@ -1107,6 +1122,18 @@ def generate_report() -> Response:
     report_type = check_choice(data.get("reportType"), REPORT_TYPE, "reportType", "summary") or "summary"
     project_row = ProjectRepository(conn).get(project_id)
     project_name = str((project_row or {}).get("name") or f"项目 {project_id}")
+    template_id = optional_int(data.get("templateId"), "templateId")
+    template_sections: list[str] = []
+    if template_id:
+        from ..repositories.report_repo import ReportTemplateRepository
+
+        template = ReportTemplateRepository(conn).get(int(template_id))
+        if template is None or not int(template.get("is_active") or 0):
+            raise AppError(ErrorCode.PARAM_ERROR, "报告模板不存在或已停用")
+        template_sections = [
+            str(item) for item in (loads(template.get("sections_json"), []) or [])
+            if isinstance(item, str)
+        ]
     source_type = report_source_service.normalize(data.get("sourceType"))
     source_id = optional_int(data.get("sourceId"), "sourceId")
     source_run_id = optional_int(data.get("sourceRunId"), "sourceRunId")
@@ -1122,7 +1149,8 @@ def generate_report() -> Response:
         stats = source["stats"]
     else:
         stats = _project_stats(conn, project_id)
-    items = _build_generated_items(stats, project_name, source)
+    items = _apply_template_sections(_build_generated_items(stats, project_name, source),
+                                     template_sections)
     default_title = (f"{project_name} {source['sourceLabel']} 测试报告" if source
                      else f"{project_name} 测试报告")
     title = (optional_str(data.get("title"), "title", 500) or default_title)[:500]
@@ -1149,7 +1177,7 @@ def generate_report() -> Response:
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_REPORT, new_id, title,
           {"source": "generate", "sections": len(items),
-           "sourceType": source_type, "sourceId": source_id})
+           "sourceType": source_type, "sourceId": source_id, "templateId": template_id})
     result = _to_public(repo.get_detail(new_id) or {})
     result["items"] = repo.list_items(new_id)
     result["knowledgeRefs"] = _knowledge_refs(conn, new_id)

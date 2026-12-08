@@ -103,11 +103,13 @@
       <el-pagination
         v-if="total > pageSize"
         class="tpl-pager"
-        layout="total, prev, pager, next"
+        layout="total, sizes, prev, pager, next"
         :total="total"
         :page-size="pageSize"
+        :page-sizes="[10, 20, 50, 100]"
         :current-page="pageNum"
         @current-change="onPageChange"
+        @size-change="onSizeChange"
       />
     </div>
 
@@ -227,7 +229,7 @@ const loading = ref(false)
 const rows = ref<DocTemplate[]>([])
 const total = ref(0)
 const pageNum = ref(1)
-const pageSize = 20
+const pageSize = ref(20)
 
 function kindTagType(kind: DocTemplateKind): 'primary' | 'success' | 'warning' {
   if (kind === 'report') return 'success'
@@ -264,7 +266,7 @@ async function load(): Promise<void> {
       kind: filterKind.value || undefined,
       keyword: keyword.value.trim() || undefined,
       pageNum: pageNum.value,
-      pageSize,
+      pageSize: pageSize.value,
     })
     rows.value = result.list
     total.value = result.total
@@ -284,6 +286,12 @@ const scheduleQuery = useAutoQuery(reload)
 
 function onPageChange(page: number): void {
   pageNum.value = page
+  void load()
+}
+
+function onSizeChange(size: number): void {
+  pageSize.value = size
+  pageNum.value = 1
   void load()
 }
 

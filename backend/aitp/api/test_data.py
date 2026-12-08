@@ -318,15 +318,15 @@ def remove_sample(pk: str) -> Response:
 @bp.get("/samples/cleanup-preview")
 def preview_sample_cleanup() -> Response:
     conn = db()
-    _require_project(conn, request.args.get("projectId"))
-    return ok({"list": test_data_sample_service.cleanup_preview(conn)})
+    project_id = _require_project(conn, request.args.get("projectId"))
+    return ok({"list": test_data_sample_service.cleanup_preview(conn, project_id=project_id)})
 
 
 @bp.post("/samples/cleanup")
 def cleanup_samples() -> Response:
     conn = db()
-    _require_project(conn, body().get("projectId"))
-    removed = test_data_sample_service.cleanup_expired(conn)
+    project_id = _require_project(conn, body().get("projectId"))
+    removed = test_data_sample_service.cleanup_expired(conn, project_id=project_id)
     for item in removed:
         audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_TEST_DATA,
               int(item["id"]), str(item["name"]), {"kind": "sample", "reason": "expired"})

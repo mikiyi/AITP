@@ -127,7 +127,9 @@
         <el-table-column label="项目范围" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ scopeLabel(row.projectScope) }}</template>
         </el-table-column>
-        <el-table-column prop="createdAt" label="创建时间" width="180" />
+        <el-table-column label="创建时间" width="180">
+          <template #default="{ row }">{{ dateTimeText(row.createdAt) }}</template>
+        </el-table-column>
         <el-table-column label="最后使用" width="180">
           <template #default="{ row }">{{ row.lastUsedAt || '尚未使用' }}</template>
         </el-table-column>
@@ -355,7 +357,9 @@
         <span class="muted">initialize / tools/list / tools/call 的最近 30 条留痕</span>
       </div>
       <el-table :data="logs" size="small" border>
-        <el-table-column prop="createdAt" label="时间" width="180" />
+        <el-table-column label="时间" width="180">
+          <template #default="{ row }">{{ dateTimeText(row.createdAt) }}</template>
+        </el-table-column>
         <el-table-column prop="method" label="方法" width="140" />
         <el-table-column prop="tool" label="工具" width="180" />
         <el-table-column label="状态" width="100">
@@ -381,6 +385,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back, Refresh } from '@element-plus/icons-vue'
 import { projectApi, settingsApi } from '@/api'
+import { dateTimeText } from '@/utils/format'
 import type {
   McpCallLog,
   McpPromptDefinition,

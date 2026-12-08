@@ -777,3 +777,116 @@ def read_item(conn: sqlite3.Connection, bundle_id: int, ref_id: int) -> dict[str
 def conn_db_dir(conn: sqlite3.Connection) -> Path:
     row = conn.execute("PRAGMA database_list").fetchone()
     return Path(str(row[2])).parent if row and row[2] else Path(".")
+
+
+#: 支持还原的动作/类型：只有「归档」动作把行软删；delete 已物理清理、summary 只留摘要
+_RESTORABLE_ARCHIVE_TYPES = {
+    TYPE_TEST_RUN, TYPE_AUTOMATION_RUN, TYPE_EVIDENCE,
+    TYPE_TODO, TYPE_BUG_SCREENSHOT, TYPE_EVAL_RESULT,
+}
+
+
+def _load_archive_items(
+    conn: sqlite3.Connection, bundle: dict[str, Any],
+) -> tuple[list[dict[str, Any]], Path]:
+    """按包裹索引打开 zip，读出 items.jsonl 的原始行（还原用）。"""
+    target = Path(str(bundle.get("file_path") or ""))
+    root = conn_db_dir(conn).resolve()
+    abs_path = (root / target).resolve()
+    try:
+        abs_path.relative_to(root)
+    except ValueError:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "归档路径不合法") from None
+    if not abs_path.is_file():
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "归档文件已不存在或路径失效")
+    with zipfile.ZipFile(abs_path, "r") as archive:
+        try:
+            content = archive.read("items.jsonl").decode("utf-8")
+        except KeyError:
+            raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "归档包缺少 items.jsonl") from None
+    items: list[dict[str, Any]] = []
+    for line in content.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            items.append(row)
+    return items, abs_path
+
+
+def _extract_screenshot_files(
+    conn: sqlite3.Connection, archive_path: Path, items: list[dict[str, Any]],
+) -> None:
+    """还原截图本体：归档时文件已从磁盘删除，这里按包内 files/ 路径写回。"""
+    root = conn_db_dir(conn).resolve()
+    with zipfile.ZipFile(archive_path, "r") as archive:
+        names = set(archive.namelist())
+        for item in items:
+            bug_no = str(item.get("bug_no") or "")
+            file_name = str(item.get("file_name") or "")
+            member = f"files/{bug_no}/{file_name}"
+            if not bug_no or not file_name or member not in names:
+                continue
+            target = (root / "bug-screenshots" / bug_no / file_name).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.read(member))
+
+
+def restore_bundle(conn: sqlite3.Connection, bundle_id: int) -> dict[str, Any]:
+    """把归档包裹还原回库；不支持的类型明确返回 skipped 与原因，不假装成功。"""
+    bundle = ArchiveBundleRepository(conn).get(int(bundle_id))
+    if bundle is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "归档包裹不存在")
+    action = str(bundle.get("action") or "")
+    data_type = str(bundle.get("data_type") or "")
+    total = int(bundle.get("item_count") or 0)
+    if action != ACTION_ARCHIVE:
+        return {"restored": 0, "skipped": total, "reason": "只有「归档」动作的包裹支持还原"}
+    if data_type not in _RESTORABLE_ARCHIVE_TYPES:
+        return {"restored": 0, "skipped": total,
+                "reason": "该类型归档时已物理清理，无法还原"}
+    items, archive_path = _load_archive_items(conn, dict(bundle))
+    ids = [int(item["id"]) for item in items
+           if str(item.get("id") or "").isdigit() and int(item["id"]) > 0]
+    if not ids:
+        return {"restored": 0, "skipped": total, "reason": "归档包内没有可还原的记录"}
+    marks = ",".join("?" for _ in ids)
+    if data_type == TYPE_TEST_RUN:
+        conn.execute(f"UPDATE biz_test_run SET is_deleted = 0 WHERE id IN ({marks})", ids)
+        conn.execute(
+            f"UPDATE biz_test_run_case SET is_deleted = 0 WHERE run_id IN ({marks})", ids,
+        )
+    elif data_type == TYPE_AUTOMATION_RUN:
+        conn.execute(f"UPDATE biz_automation_run SET is_deleted = 0 WHERE id IN ({marks})", ids)
+    elif data_type == TYPE_EVIDENCE:
+        conn.execute(
+            f"UPDATE biz_execution_evidence SET is_deleted = 0, purge_reason = ''"
+            f" WHERE id IN ({marks})", ids,
+        )
+    elif data_type == TYPE_TODO:
+        conn.execute(f"UPDATE biz_todo SET is_deleted = 0 WHERE id IN ({marks})", ids)
+    elif data_type == TYPE_BUG_SCREENSHOT:
+        conn.execute(f"UPDATE biz_bug_screenshot SET is_deleted = 0 WHERE id IN ({marks})", ids)
+        _extract_screenshot_files(conn, archive_path, items)
+    elif data_type == TYPE_EVAL_RESULT:
+        for item in items:
+            if not str(item.get("id") or "").isdigit():
+                continue
+            conn.execute(
+                "UPDATE biz_eval_result SET output_text = ?, tool_trace = ?,"
+                " retrieved_json = ?, end_state = ?, judge_json = ? WHERE id = ?",
+                (
+                    str(item.get("output_text") or ""),
+                    str(item.get("tool_trace") or "[]"),
+                    str(item.get("retrieved_json") or "[]"),
+                    str(item.get("end_state") or "{}"),
+                    str(item.get("judge_json") or "{}"),
+                    int(item["id"]),
+                ),
+            )
+    return {"restored": len(ids), "skipped": max(0, total - len(ids)), "reason": ""}

@@ -443,6 +443,24 @@ async function removeSample(sample: TestDataSample): Promise<void> {
 
 async function cleanup(): Promise<void> {
   if (!projectId.value) return
+  // 先预览再确认：清理会删脱敏副本且不可恢复，必须让用户看清影响面
+  const preview = await testDataApi.cleanupPreview(projectId.value)
+  const list = preview.list ?? []
+  if (!list.length) {
+    ElMessage.success('没有过期样本')
+    return
+  }
+  const names = list.slice(0, 5).map((item) => item.name).join('、')
+  try {
+    await ElMessageBox.confirm(
+      `本项目有 ${list.length} 个过期样本（${names}${list.length > 5 ? ' 等' : ''}），`
+      + '清理后脱敏副本一并删除且不可恢复。',
+      '清理过期样本',
+      { type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
   const result = await testDataApi.cleanupSamples(projectId.value)
   ElMessage.success(result.count ? `已清理 ${result.count} 个过期样本` : '没有过期样本')
   await reload()

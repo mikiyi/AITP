@@ -91,6 +91,15 @@
         </span>
       </div>
 
+      <el-alert
+        v-if="rowTotal > rows.length"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="`仅展示最近 100 条事件（共 ${rowTotal} 条），可用状态/来源筛选缩小范围`"
+        style="margin-bottom: 8px"
+      />
+
       <el-table
         ref="tableRef"
         v-loading="loading"
@@ -101,7 +110,9 @@
         @selection-change="onSelectionChange"
       >
         <el-table-column type="selection" width="42" :selectable="openFor" />
-        <el-table-column prop="createdAt" label="时间" width="170" />
+        <el-table-column label="时间" width="170">
+          <template #default="{ row }">{{ dateTimeText(row.createdAt) }}</template>
+        </el-table-column>
         <el-table-column label="来源" width="110">
           <template #default="{ row }">
             <el-tag size="small" :type="row.sourceType === 'script' ? 'info' : 'success'" effect="plain">
@@ -261,6 +272,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { useAppStore } from '@/stores/app'
+import { dateTimeText } from '@/utils/format'
 import {
   batchConfirmUiHeal,
   batchRejectUiHeal,
@@ -283,6 +295,7 @@ const loading = ref(false)
 const acting = ref(false)
 const modeSaving = ref(false)
 const rows = ref<UiHealEvent[]>([])
+const rowTotal = ref(0)
 const counts = ref<Record<string, number>>({})
 const statusOptions = ref<Array<{ value: string; label: string }>>([])
 const sourceOptions = ref<Array<{ value: string; label: string }>>([])
@@ -399,6 +412,7 @@ async function load(): Promise<void> {
       ...(source.value ? { source: source.value } : {}),
     })
     rows.value = payload.list
+    rowTotal.value = Number(payload.total ?? payload.list.length)
     counts.value = payload.counts
     statusOptions.value = payload.statusOptions
     sourceOptions.value = payload.sourceOptions ?? []

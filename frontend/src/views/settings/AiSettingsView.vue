@@ -465,7 +465,12 @@
       </el-tab-pane>
     </el-tabs>
 
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑 AI 档案' : '新增 AI 档案'" width="720px">
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editing ? '编辑 AI 档案' : '新增 AI 档案'"
+      width="720px"
+      :before-close="(done: () => void) => requestClose(done)"
+    >
       <el-form :model="form" label-width="110px">
         <el-form-item label="名称" required>
           <el-input v-model="form.name" placeholder="例如：通义千问" />
@@ -638,7 +643,7 @@
             测试大模型配置是否连通
           </el-button>
           <span class="dialog-footer__actions">
-            <el-button @click="dialogVisible = false">取消</el-button>
+            <el-button @click="requestClose()">取消</el-button>
             <el-button type="primary" :loading="saving" @click="save">保存</el-button>
           </span>
         </div>
@@ -708,6 +713,7 @@
 
 <script setup lang="ts">
 import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, InfoFilled, Plus, Refresh } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -929,6 +935,26 @@ const form = reactive({
 const newApiKey = ref('')
 /** 高级设置是否展开 */
 const showAdvanced = ref(false)
+
+/** 弹窗打开时的快照：表单 + 待保存 Key 都算未保存输入。 */
+const formBaseline = ref('')
+function formSnapshot(): string {
+  return JSON.stringify({
+    form: { ...form },
+    apiKey: newApiKey.value,
+    advanced: showAdvanced.value,
+  })
+}
+const { confirmDiscard } = useDirtyGuard(() => formSnapshot() !== formBaseline.value)
+
+async function requestClose(done?: () => void): Promise<void> {
+  if (!(await confirmDiscard())) return
+  if (done) {
+    done()
+  } else {
+    dialogVisible.value = false
+  }
+}
 
 /** 行内启用开关的加载态 */
 const activeBusyId = ref<number | null>(null)
@@ -1402,6 +1428,7 @@ function openCreate(): void {
   newApiKey.value = ''
   showAdvanced.value = false
   modelOptions.value = []
+  formBaseline.value = formSnapshot()
   dialogVisible.value = true
 }
 
@@ -1435,6 +1462,7 @@ function openEdit(row: AiProfile): void {
   newApiKey.value = ''
   showAdvanced.value = false
   modelOptions.value = []
+  formBaseline.value = formSnapshot()
   dialogVisible.value = true
 }
 
