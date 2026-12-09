@@ -435,6 +435,32 @@ def check_cancel_channel(conn: sqlite3.Connection, db_path: pathlib.Path) -> Non
     check("取消-任务队列取消透传到流水线",
           result.get("status") == "cancelled", str(result))
 
+    # 顺序执行同样按任务号取消：队列信号在第一/每步边界生效，不再走全局取消
+    from aitp.services import composite_jobs
+
+    task_control.register(key)
+    task_control.cancel(key)
+    try:
+        with prompt_app.app_context():
+            composite_result = composite_jobs.run_composite_job(
+                conn, {"id": task_id},
+                {"steps": [{
+                    "order": 1,
+                    "capability": "requirement_confirm",
+                    "name": "需求评审",
+                    "variables": {"requirement": "取消门禁需求", "projectName": "门禁项目"},
+                }]},
+                db_path,
+            )
+    finally:
+        task_control.release(key)
+    check("取消-任务队列取消透传到顺序执行",
+          composite_result.get("status") == "cancelled", str(composite_result))
+    check("取消-顺序执行未跑步骤标为跳过",
+          bool(composite_result.get("steps"))
+          and composite_result["steps"][0].get("status") == "skipped",
+          str(composite_result.get("steps"))[:200])
+
 
 def check_attachment_builder(conn: sqlite3.Connection) -> None:
     """需求附件 → 提示词文本：文档抽文本、图片降级留痕、不支持格式跳过。"""

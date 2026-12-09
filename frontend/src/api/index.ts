@@ -1034,6 +1034,8 @@ export const labApi = {
     moduleId?: number | null
     projectId?: number | null
     topK?: number
+    /** 接力执行：第二步起由「上一步产出」填充白名单变量，不再报这些字段缺失 */
+    chain?: boolean
   }) => post<PreflightResult>('/lab/preflight', body),
   /** 多入口顺序执行：父任务 + 子任务 + 步骤轨迹。 */
   compositeRun: (body: {
@@ -1046,9 +1048,23 @@ export const labApi = {
     title?: string
     sessionId?: number | null
     profileId?: number | null
+    projectId?: number | null
     moduleId?: number | null
     continueOnError?: boolean
-  }) => postLong<PipelineResult>('/lab/composite/run', body),
+    /** 接力执行：第二步起用上一步产出填白名单变量（手填优先） */
+    chain?: boolean
+    /** 只重跑失败步：复用该父任务里已成功步骤的产出，只执行失败/跳过的步骤 */
+    retryOf?: number
+    /** 长任务范式：true 时入队并返回任务号，前端轮询任务详情拿进度与结果 */
+    async?: boolean
+    /** 路由出处：落进执行记录，产物页能回答「这一步是谁选的（模型/兜底/手选）」 */
+    route?: Array<{
+      capability: string
+      score?: number
+      reason?: string
+      source?: 'ai' | 'fallback' | 'manual' | ''
+    }>
+  }) => postLong<PipelineResult | { queued: boolean; task: QueueTask }>('/lab/composite/run', body),
   /** 停止本机正在跑的顺序执行；当前步骤结束后生效。 */
   compositeCancel: (body: { sessionId?: number | null } = {}) =>
     post<{ cancelled: number }>('/lab/composite/cancel', body),

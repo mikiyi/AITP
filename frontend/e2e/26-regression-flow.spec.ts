@@ -69,11 +69,21 @@ function itemRow(page: Page, title: string): Locator {
 
 /** 行内「结果」下拉：改完即存，不需要任何提交按钮。 */
 async function setResult(page: Page, row: Locator, text: string): Promise<void> {
-  await row.locator('.el-select').first().click()
-  await page
-    .locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: text })
-    .last()
-    .click()
+  const popper = page.locator('.el-select__popper:visible')
+  const option = popper.locator('.el-select-dropdown__item', { hasText: text }).first()
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await row.locator('.el-select').first().click()
+    try {
+      // 上一个下拉收起动画期间会同时存在两个可见浮层，等收敛到唯一一个再点
+      await expect(popper).toHaveCount(1, { timeout: 3_000 })
+      await option.click({ timeout: 3_000 })
+      return
+    } catch {
+      // 列表刷新会把浮层连带关掉，重开一次即可
+      await page.keyboard.press('Escape')
+    }
+  }
+  throw new Error(`行内结果下拉没有选中「${text}」`)
 }
 
 function resultSelect(row: Locator): Locator {

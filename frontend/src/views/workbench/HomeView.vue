@@ -481,6 +481,7 @@ import { ElMessage } from 'element-plus'
 import { Grid, Promotion, Refresh } from '@element-plus/icons-vue'
 import type { EChartsOption } from 'echarts'
 import { dateTimeText } from '@/utils/format'
+import { saveRequirementDraft } from '@/utils/requirementDraft'
 import { textareaHint } from '@/utils/inputHints'
 import MetricCard from '@/components/MetricCard.vue'
 import MetricSparkline from '@/components/MetricSparkline.vue'
@@ -528,7 +529,9 @@ function startSmartTask(): void {
     ElMessage.warning('先描述你要推进的测试工作')
     return
   }
-  void router.push({ path: '/lab', query: { text, auto: '1' } })
+  // 原文不放进 URL：只带短 token，能力总览页用 resolveRequirementText 取回
+  const textToken = saveRequirementDraft(text)
+  void router.push({ path: '/lab', query: textToken ? { textToken, auto: '1' } : { auto: '1' } })
 }
 const overview = ref<WorkbenchOverview | null>(null)
 const moduleTree = ref<ModuleNode[]>([])

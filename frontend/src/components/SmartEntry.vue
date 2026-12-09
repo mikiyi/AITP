@@ -39,9 +39,13 @@
           <li v-for="(note, index) in result.input.notes" :key="index">{{ note }}</li>
         </ul>
       </div>
+      <div v-if="routeUsageText" class="muted smart-entry__route-usage">{{ routeUsageText }}</div>
       <el-collapse class="smart-entry__advanced">
         <el-collapse-item name="manual">
-          <template #title>高级：手动选择单个能力</template>
+          <template #title>高级：只执行其中一个能力（会离开当前计划）</template>
+          <p class="muted smart-entry__advanced-hint">
+            点击任一能力会直接进入该能力页单独执行；只想在计划里去掉某一步，请用下方「执行顺序」的勾选。
+          </p>
           <div class="smart-entry__cards">
             <button
               v-for="item in result.capabilityRoutes"
@@ -52,45 +56,115 @@
             >
               <span class="smart-entry__card-title">{{ item.label }}</span>
               <span class="smart-entry__card-reason">{{ item.reason }}</span>
-              <span class="smart-entry__card-score">{{ Math.round(item.score * 100) }} 分</span>
+              <span class="smart-entry__card-score">
+                {{ Math.round(item.score * 100) }} 分 · 去执行 →
+              </span>
             </button>
             <span v-if="!result.capabilityRoutes.length" class="muted">未匹配到能力候选</span>
           </div>
         </el-collapse-item>
       </el-collapse>
 
-      <div v-if="preflight" class="smart-entry__plan">
+      <div v-if="preflight?.zeroHit" class="smart-entry__plan smart-entry__plan--empty">
         <div>
-          <div class="smart-entry__group-title">已识别任务计划</div>
+          <div class="smart-entry__group-title">没匹配到合适的能力</div>
+          <span class="muted">{{ zeroHitHint }}</span>
+        </div>
+        <div class="smart-entry__plan-actions">
+          <el-button :icon="Search" @click="route">换个说法再试</el-button>
+        </div>
+      </div>
+
+      <div v-if="preflight && !preflight.zeroHit" class="smart-entry__plan">
+        <div>
+          <div class="smart-entry__group-title">
+            已识别任务计划
+            <el-tag size="small" :type="sourceTag.type" effect="plain">{{ sourceTag.text }}</el-tag>
+          </div>
           <strong>{{ primaryLabel }}</strong>
           <span class="muted"> · {{ planSummary }}</span>
+          <div v-if="selectedModule" class="muted smart-entry__plan-owner">
+            计划归属：{{ selectedModule.path }}
+          </div>
+          <div v-else class="muted smart-entry__plan-owner">计划归属：不绑定功能点</div>
+          <div v-if="!appStore.currentProjectId" class="muted smart-entry__plan-owner">
+            未选择项目，本次未做功能点匹配
+          </div>
         </div>
-        <el-button
-          type="primary"
-          :icon="Promotion"
-          :disabled="!selectedTasks.length || !selectedReady"
-          @click="runPlan"
-        >
-          按计划执行
-        </el-button>
+        <div class="smart-entry__plan-actions">
+          <el-tooltip
+            :disabled="!blockedReason"
+            :content="blockedReason"
+            placement="top"
+          >
+            <span class="smart-entry__plan-cta">
+              <el-button
+                type="primary"
+                :icon="Promotion"
+                :disabled="!selectedReady"
+                @click="runPlan"
+              >
+                按计划执行
+              </el-button>
+            </span>
+          </el-tooltip>
+          <span v-if="blockedReason" class="smart-entry__plan-blocked">{{ blockedReason }}</span>
+        </div>
       </div>
 
       <div class="smart-entry__group">
-        <div class="smart-entry__group-title">AITP 猜测的归属功能点</div>
+        <div class="smart-entry__group-title">
+          AITP 猜测的归属功能点
+          <span class="muted smart-entry__group-hint">点击选中本次计划归属，不会跳转</span>
+        </div>
         <div class="smart-entry__cards">
           <button
             v-for="item in result.moduleRoutes"
             :key="item.moduleId"
             class="smart-entry__card"
+            :class="{ 'is-active': selectedModuleId === item.moduleId }"
             type="button"
-            @click="openModule(item)"
+            @click="selectModule(item.moduleId)"
           >
-            <span class="smart-entry__card-title">{{ item.path }}</span>
+            <span class="smart-entry__card-title">
+              {{ item.path }}
+              <el-tag
+                v-if="selectedModuleId === item.moduleId"
+                size="small"
+                type="success"
+                effect="plain"
+              >
+                计划归属
+              </el-tag>
+            </span>
             <span class="smart-entry__card-reason">{{ item.reason }}</span>
             <span class="smart-entry__card-score">{{ Math.round(item.score * 100) }} 分</span>
           </button>
-          <span v-if="!result.moduleRoutes.length" class="muted">未匹配到功能点候选</span>
+          <button
+            class="smart-entry__card"
+            :class="{ 'is-active': selectedModuleId === null }"
+            type="button"
+            @click="selectModule(null)"
+          >
+            <span class="smart-entry__card-title">
+              不绑定功能点
+              <el-tag v-if="selectedModuleId === null" size="small" type="success" effect="plain">
+                计划归属
+              </el-tag>
+            </span>
+            <span class="smart-entry__card-reason">只按能力执行，产物不带功能点归属</span>
+          </button>
+          <span v-if="!result.moduleRoutes.length" class="muted">{{ moduleEmptyHint }}</span>
         </div>
+        <el-button
+          v-if="selectedModule"
+          link
+          type="primary"
+          class="smart-entry__module-link"
+          @click="openModule(selectedModule)"
+        >
+          去该功能点配置能力 →
+        </el-button>
       </div>
 
       <div class="smart-entry__group">
@@ -98,7 +172,18 @@
           执行前预检
           <el-tag size="small" :type="preflightTag.type" effect="plain">{{ preflightTag.text }}</el-tag>
         </div>
-        <div v-if="preflight" class="preflight">
+        <el-alert
+          v-if="preflightError"
+          type="error"
+          :closable="false"
+          show-icon
+          class="smart-entry__preflight-error"
+          title="执行前预检失败"
+        >
+          <p class="smart-entry__preflight-error-text">{{ preflightError }}</p>
+          <el-button size="small" :loading="preflightLoading" @click="retryPreflight">重试预检</el-button>
+        </el-alert>
+        <div v-else-if="preflight && !preflight.zeroHit" class="preflight">
           <div class="preflight__bar">
             <span class="muted">整体完整度</span>
             <el-progress
@@ -111,29 +196,29 @@
             />
             <div v-else class="preflight__empty">
               <el-icon><WarningFilled /></el-icon>
-              <span>请勾选计划完成的任务项</span>
+              <span>请勾选要执行的计划步骤</span>
             </div>
-            <el-tag size="small" :type="preflight.modelReady ? 'success' : 'danger'" effect="plain">
-              {{ preflight.modelReady ? '模型可用' : '无可用模型' }}
+            <el-tag
+              size="small"
+              :type="preflight.modelReady ? 'success' : 'danger'"
+              effect="plain"
+              :title="preflight.modelLabel || ''"
+            >
+              {{ preflight.modelReady ? modelTagText : '无可用模型' }}
             </el-tag>
           </div>
 
-          <div class="preflight__order">
-            <span class="muted">执行顺序</span>
-            <template v-for="(code, index) in preflight.order" :key="code">
-              <el-checkbox
-                :model-value="isSelected(code)"
-                :class="{ 'order-off': !isSelected(code) }"
-                @change="(value: string | number | boolean) => toggleTask(code, Boolean(value))"
-              >
-                {{ index + 1 }}. {{ labelOf(code) }}
-              </el-checkbox>
-              <span v-if="index < preflight.order.length - 1" class="arrow">→</span>
-            </template>
-            <span v-if="!preflight.order.length" class="muted">无</span>
-          </div>
-
           <el-table :data="preflight.tasks" size="small" border :row-class-name="rowClass">
+            <el-table-column width="56" align="center">
+              <template #heading>
+                <span class="muted">步骤</span>
+              </template>
+              <template #default="scope">
+                <span :class="{ muted: !orderOf(scope.row.capability) }">
+                  {{ orderOf(scope.row.capability) || '—' }}
+                </span>
+              </template>
+            </el-table-column>
             <el-table-column width="44" align="center">
               <template #heading>
                 <span class="muted">选</span>
@@ -142,6 +227,26 @@
                 <el-checkbox
                   :model-value="isSelected(scope.row.capability)"
                   @change="(value: string | number | boolean) => toggleTask(scope.row.capability, Boolean(value))"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="排序" width="78" align="center">
+              <template #default="scope">
+                <el-button
+                  text
+                  size="small"
+                  :icon="Top"
+                  :disabled="!canMove(scope.row.capability, -1)"
+                  title="提前执行"
+                  @click="moveTask(scope.row.capability, -1)"
+                />
+                <el-button
+                  text
+                  size="small"
+                  :icon="Bottom"
+                  :disabled="!canMove(scope.row.capability, 1)"
+                  title="延后执行"
+                  @click="moveTask(scope.row.capability, 1)"
                 />
               </template>
             </el-table-column>
@@ -187,6 +292,7 @@
             </li>
           </ul>
         </div>
+        <span v-else-if="preflight?.zeroHit" class="muted">{{ zeroHitHint }}</span>
         <span v-else class="muted">暂未获取到缺项与执行顺序，可重新分析</span>
       </div>
     </div>
@@ -230,11 +336,17 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Promotion, Search, View, WarningFilled } from '@element-plus/icons-vue'
+import { Bottom, Promotion, Search, Top, View, WarningFilled } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { labApi } from '@/api'
-import type { ModuleRouteResult, PreflightResult, RouteResponse, RouteResult } from '@/api/types'
+import type {
+  ModuleRouteResult,
+  PreflightResult,
+  PreflightTask,
+  RouteResponse,
+  RouteResult,
+} from '@/api/types'
 import { useAppStore } from '@/stores/app'
 import { percentText } from '@/utils/format'
 import { textareaHint } from '@/utils/inputHints'
@@ -242,7 +354,8 @@ import { buildPreflightVariables, variableLabel } from '@/views/lab/capabilityFo
 import { useAiGuardStore } from '@/stores/aiGuard'
 import AiAttachmentInput from '@/components/AiAttachmentInput.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
-import { readLabSnapshot, writeLabSnapshot } from '@/utils/labSnapshot'
+import { clearLabSnapshot, readLabSnapshot, writeLabSnapshot } from '@/utils/labSnapshot'
+import { saveRequirementDraft } from '@/utils/requirementDraft'
 
 const router = useRouter()
 const aiGuard = useAiGuardStore()
@@ -255,9 +368,14 @@ const props = withDefaults(
 
 const text = ref(props.initialText)
 const loading = ref(false)
+/** 预检单独一个状态：失败要就地说明原因并可重试，不能表现成「没勾选步骤」 */
+const preflightLoading = ref(false)
+const preflightError = ref('')
 const result = ref<RouteResponse | null>(null)
 const preflight = ref<PreflightResult | null>(null)
 const attachmentIds = ref<string[]>([])
+/** 本次计划归属的功能点：默认取路由首位，用户可在卡片里改；null 表示不绑定。 */
+const selectedModuleId = ref<number | null>(null)
 const transcriptDialogVisible = ref(false)
 const transcriptEditing = ref(false)
 const transcriptSaving = ref(false)
@@ -273,6 +391,18 @@ const hasAttachmentInput = computed(() => {
 /** 进入能力页时优先带转写后的完整文本，纯文本输入则等价于原文本。 */
 function navText(): string {
   return (result.value?.effectiveText || text.value).trim()
+}
+
+/** 当前计划归属的功能点候选（null 表示不绑定）。 */
+const selectedModule = computed(
+  () => (result.value?.moduleRoutes ?? []).find((item) => item.moduleId === selectedModuleId.value) ?? null,
+)
+
+/** 点卡片只切换归属，不跳转：跳转会让人以为「选好了」，实际计划归属没变。 */
+function selectModule(moduleId: number | null): void {
+  selectedModuleId.value = moduleId
+  if (preflight.value) void loadPreflight(navText())
+  saveSnapshot()
 }
 
 /**
@@ -321,9 +451,18 @@ async function route(): Promise<void> {
       projectId: appStore.currentProjectId ?? undefined,
       topK: 3,
     })
-    await loadPreflight(navText())
+    // 新一轮匹配换了功能点候选：归属回到首位候选，避免沿用上一轮的 id
+    selectedModuleId.value = result.value?.moduleRoutes?.[0]?.moduleId ?? null
+    // 只带附件却没转出任何文本：预检只会报「缺需求原文」，这里先点明原因
+    if (ids.length && !navText()) {
+      ElMessage.warning('附件没有转出可用文本：请补充需求描述，或在「识别文本」里手写后再分析')
+    }
+    // 刚在上一步确认过外发，这里不再重复弹窗
+    await loadPreflight(navText(), { skipGuard: true })
     saveSnapshot()
   } catch (err) {
+    // 路由失败不能留着上一轮的计划：预检已清空，旧计划卡会变成「看得见却执行不了」
+    resetAnalysis()
     ElMessage.error(err instanceof Error ? err.message : '匹配失败')
   } finally {
     loading.value = false
@@ -351,17 +490,31 @@ function restoreSnapshot(): boolean {
   attachmentIds.value = snapshot.attachmentIds
   result.value = snapshot.result
   preflight.value = snapshot.preflight
+  selectedModuleId.value = snapshot.result.moduleRoutes?.[0]?.moduleId ?? null
   selected.value = snapshot.selected.length
     ? snapshot.selected
     : (snapshot.preflight?.tasks ?? []).map((task) => task.capability)
   return true
 }
 
-/** 预检复用首次路由候选，并把任务原文与当前项目装配进变量。 */
-async function loadPreflight(value: string): Promise<boolean> {
+/** 预检复用首次路由候选，并把任务原文、当前项目与用户选定的功能点归属装配进变量。 */
+async function loadPreflight(
+  value: string,
+  options: { skipGuard?: boolean } = {},
+): Promise<boolean> {
   const previous = new Set(selected.value)
   const capabilities = result.value?.capabilityRoutes.map((item) => item.capability) ?? []
-  const moduleId = result.value?.capabilityRoutes[0]?.targetModuleId
+  // 没带候选能力时后端会自己调模型路由：这同样是一次外发，必须先确认；
+  // 紧跟在 route() 之后的那次已经在 route() 里确认过，跳过避免连弹两次。
+  if (!capabilities.length && !options.skipGuard && !(await aiGuard.ensureExternalConfirmed())) {
+    preflight.value = null
+    selected.value = []
+    return false
+  }
+  // 归属以用户点选为准：路由首位只是默认值，改归属后必须按新功能点重算阻断项
+  const moduleId = selectedModuleId.value
+  preflightError.value = ''
+  preflightLoading.value = true
   try {
     preflight.value = await labApi.preflight({
       text: value,
@@ -376,11 +529,20 @@ async function loadPreflight(value: string): Promise<boolean> {
       ? tasks.filter((task) => previous.has(task.capability)).map((task) => task.capability)
       : tasks.map((task) => task.capability)
     return true
-  } catch {
+  } catch (err) {
     preflight.value = null
     selected.value = []
+    // 失败原因必须露出来：静默清空会让人以为「没匹配到」，只能反复点重新分析
+    preflightError.value = err instanceof Error ? err.message : '预检失败，请重试'
     return false
+  } finally {
+    preflightLoading.value = false
   }
+}
+
+/** 预检失败后的重试：沿用当前原文与归属，不重新跑路由。 */
+function retryPreflight(): void {
+  void loadPreflight(navText())
 }
 
 function openTranscript(): void {
@@ -439,8 +601,27 @@ async function saveTranscript(): Promise<void> {
   }
 }
 
+/**
+ * 跳转参数：原文不放进 URL（会进历史、日志与分享链接），换成短 token。
+ * 路由出处（能力/分数/理由/来源）随草稿一起带过去，流水线执行时落进执行记录，
+ * 产物页才能回答「这一步是谁选的」。
+ */
+function draftQuery(extra: Record<string, string> = {}): Record<string, string> {
+  const query: Record<string, string> = { ...extra }
+  const source: 'ai' | 'fallback' = result.value?.capabilitySource === 'ai' ? 'ai' : 'fallback'
+  const routes = (result.value?.capabilityRoutes ?? []).map((item) => ({
+    capability: item.capability,
+    score: item.score,
+    reason: item.reason,
+    source,
+  }))
+  const token = saveRequirementDraft(navText(), routes.length ? { routes } : undefined)
+  if (token) query.textToken = token
+  return query
+}
+
 function openCapability(item: RouteResult): void {
-  const query: Record<string, string> = { text: navText() }
+  const query = draftQuery()
   if (item.targetModuleId) {
     query.moduleId = String(item.targetModuleId)
   }
@@ -449,7 +630,7 @@ function openCapability(item: RouteResult): void {
 
 function openModule(item: ModuleRouteResult): void {
   const capability = result.value?.capabilityRoutes[0]
-  const query: Record<string, string> = { text: navText(), moduleId: String(item.moduleId) }
+  const query = draftQuery({ moduleId: String(item.moduleId) })
   void router.push({
     path: capability ? `/lab/${capability.capability}` : '/lab',
     query,
@@ -464,8 +645,11 @@ const primaryLabel = computed(() => labelOf(preflight.value?.primary ?? ''))
 
 /** 勾选的任务（capability 集合）：进度、顺序、计划卡、按钮、阻断项都由它派生。 */
 const selected = ref<string[]>([])
+/** 勾选顺序就是执行顺序：选中项按勾选/调序结果参与进度、执行与文案 */
 const selectedTasks = computed(() =>
-  (preflight.value?.tasks ?? []).filter((task) => selected.value.includes(task.capability)),
+  selected.value
+    .map((code) => (preflight.value?.tasks ?? []).find((task) => task.capability === code))
+    .filter((task): task is PreflightTask => Boolean(task)),
 )
 const selectedOverall = computed(() => {
   const list = selectedTasks.value
@@ -480,14 +664,97 @@ const planSummary = computed(() => {
   return count === total ? `${total} 个步骤` : `已选 ${count} / ${total} 个步骤`
 })
 const preflightTag = computed<{ type: 'info' | 'success' | 'warning'; text: string }>(() => {
+  if (preflight.value?.zeroHit) return { type: 'info', text: '未匹配到能力' }
   if (!selectedTasks.value.length) return { type: 'info', text: '未选择' }
   return selectedReady.value ? { type: 'success', text: '可执行' } : { type: 'warning', text: '有阻断项' }
 })
+
+/** 模型标签带上具体档案：只说「模型可用」看不出这次是谁在跑。 */
+const modelTagText = computed(() => {
+  const label = preflight.value?.modelLabel || ''
+  return label ? `模型可用 · ${label}` : '模型可用'
+})
+
+/** 零命中时的指引：后端给文案，前端兜底一份，避免旧接口缺字段时空白。 */
+const zeroHitHint = computed(() =>
+  preflight.value?.zeroHitHint || '没匹配到合适的能力：换个说法再试，或在下方手动选择一个能力执行',
+)
+
+/** 本轮匹配的 token 消耗：只在真调过模型时展示，兜底匹配不虚构成本。 */
+const routeUsageText = computed(() => {
+  const usage = result.value?.usage
+  if (!usage?.calls) return ''
+  const tokens = Number(usage.totalTokens ?? 0)
+  return `匹配消耗 ${tokens} tokens${usage.model ? ` · ${usage.model}` : ''}`
+})
+
+/**
+ * 路由来源：模型判断和关键词兜底的可信度不一样，必须让用户看见。
+ * 手动指定能力时后端回 source=manual，同样如实展示。
+ */
+const sourceTag = computed<{ type: 'info' | 'success' | 'warning'; text: string }>(() => {
+  const source = preflight.value?.source || result.value?.source || ''
+  if (source === 'ai') return { type: 'success', text: '模型判断' }
+  if (source === 'fallback') return { type: 'warning', text: '关键词兜底' }
+  return { type: 'info', text: '手动指定' }
+})
+
+/** 没选项目时不是「没匹配到」，而是「没做匹配」，两种情况不能共用一句话。 */
+const moduleEmptyHint = computed(() =>
+  appStore.currentProjectId ? '未匹配到功能点候选' : '未选择项目，未做功能点匹配',
+)
 const visibleBlockers = computed(() => filterNotes(preflight.value?.blockers ?? []))
 const visibleWarnings = computed(() => filterNotes(preflight.value?.warnings ?? []))
 
+/**
+ * 按钮为什么不能点：disabled 的按钮不触发 click，提示必须提前算好挂在旁边，
+ * 否则用户只看到灰按钮，得滚到预检表底部才知道原因。
+ */
+const blockedReason = computed(() => {
+  if (preflightError.value) return '预检失败，请先点「重试预检」'
+  if (preflight.value?.zeroHit) return zeroHitHint.value
+  if (!selectedTasks.value.length) return '请先勾选至少一个计划步骤'
+  if (selectedReady.value) return ''
+  if (visibleBlockers.value.length) {
+    const notes = visibleBlockers.value.map((item) => localizedNote(item))
+    const shown = notes.slice(0, 3).join('；')
+    const more = notes.length - 3
+    return more > 0 ? `${shown}；另有 ${more} 条阻断项` : shown
+  }
+  const reasons = selectedTasks.value
+    .filter((task) => !task.ready)
+    .map((task) => task.label || task.capability)
+  return reasons.length ? `以下步骤尚未就绪：${reasons.join('、')}` : '所选步骤尚未就绪，请先补全必填输入'
+})
+
 function isSelected(code: string): boolean {
   return selected.value.includes(code)
+}
+
+/** 表格行顺序保持稳定（勾选时不跳行），序号列显示它在计划里的第几步。 */
+function orderOf(code: string): number | '' {
+  const index = selected.value.indexOf(code)
+  return index < 0 ? '' : index + 1
+}
+
+function canMove(code: string, delta: number): boolean {
+  const index = selected.value.indexOf(code)
+  if (index < 0) return false
+  const next = index + delta
+  return next >= 0 && next < selected.value.length
+}
+
+/** 调序只改计划里的先后（流水线按这个顺序执行），不影响是否需要补必填。 */
+function moveTask(code: string, delta: number): void {
+  const index = selected.value.indexOf(code)
+  if (index < 0) return
+  const next = index + delta
+  if (next < 0 || next >= selected.value.length) return
+  const list = [...selected.value]
+  const [moved] = list.splice(index, 1)
+  list.splice(next, 0, moved)
+  selected.value = list
+  saveSnapshot()
 }
 
 function toggleTask(code: string, checked: boolean): void {
@@ -515,22 +782,36 @@ function rowClass({ row }: { row: { capability: string } }): string {
 function runPlan(): void {
   // 有阻断项时不放行：否则会先跳到流水线再在服务端失败，用户得多绕一圈
   if (!selectedReady.value) {
-    const reasons = selectedTasks.value
-      .filter((task) => !task.ready)
-      .map((task) => task.label || task.capability)
-    const blockers = visibleBlockers.value
-    const detail = blockers.length ? blockers.join('；') : reasons.join('、')
-    ElMessage.warning(detail ? `以下步骤尚未就绪：${detail}` : '所选步骤尚未就绪，请先补全必填输入')
+    ElMessage.warning(blockedReason.value || '所选步骤尚未就绪，请先补全必填输入')
     return
   }
-  const query: Record<string, string> = { text: navText(), auto: '1' }
+  const query = draftQuery({ auto: '1' })
   const picked = selectedTasks.value.map((task) => task.capability)
   if (picked.length) query.capabilities = picked.join(',')
-  if (result.value?.capabilityRoutes[0]?.targetModuleId) {
-    query.moduleId = String(result.value.capabilityRoutes[0].targetModuleId)
-  }
+  if (selectedModuleId.value) query.moduleId = String(selectedModuleId.value)
   void router.push({ path: '/lab/pipeline', query })
 }
+
+/** 清空本轮匹配：切项目或换归属后旧结果不再成立，不能继续拿去执行。 */
+function resetAnalysis(): void {
+  result.value = null
+  preflight.value = null
+  selected.value = []
+  selectedModuleId.value = null
+  clearLabSnapshot()
+}
+
+// 切项目后旧计划的功能点归属属于上一个项目：继续执行会落错项目，
+// 所以直接清空并要求重新分析，而不是带着旧归属跳转。
+watch(
+  () => appStore.currentProjectId,
+  (next, prev) => {
+    if (next === prev) return
+    if (!result.value && !preflight.value) return
+    resetAnalysis()
+    ElMessage.info('已切换项目，计划与归属已清空，请重新分析')
+  },
+)
 
 onMounted(() => {
   if (props.autoRun && text.value.trim()) {
@@ -606,8 +887,73 @@ defineExpose({ route, text })
   background: var(--aitp-hover);
 }
 
+/* 零命中不是「计划就绪」，用中性边框，避免看起来像一份可执行计划 */
+.smart-entry__plan--empty {
+  border-color: var(--el-border-color);
+  background: var(--el-fill-color-lighter);
+}
+
+.smart-entry__preflight-error {
+  margin-bottom: 8px;
+}
+
+.smart-entry__preflight-error-text {
+  margin: 4px 0 8px;
+  word-break: break-all;
+}
+
+.smart-entry__route-usage {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
 .smart-entry__plan .smart-entry__group-title {
   margin-bottom: 4px;
+}
+
+.smart-entry__plan-owner {
+  margin-top: 2px;
+  font-size: 12px;
+}
+
+.smart-entry__plan-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 60%;
+}
+
+/* 包一层 span 让 disabled 按钮也能触发 hover，提示才显示得出来 */
+.smart-entry__plan-cta {
+  display: inline-flex;
+}
+
+.smart-entry__plan-blocked {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--el-color-warning);
+  text-align: right;
+}
+
+.smart-entry__advanced-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.smart-entry__group-hint {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.smart-entry__module-link {
+  margin-top: 6px;
+}
+
+.smart-entry__card.is-active {
+  border-color: var(--el-color-primary);
+  box-shadow: inset 0 0 0 1px var(--el-color-primary);
 }
 
 .smart-entry__advanced {
@@ -678,18 +1024,6 @@ defineExpose({ route, text })
   gap: 12px;
 }
 
-.preflight__order {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 13px;
-}
-
-.arrow {
-  color: var(--aitp-text-weak);
-}
-
 .preflight__empty {
   flex: 1;
   display: flex;
@@ -697,10 +1031,6 @@ defineExpose({ route, text })
   gap: 6px;
   color: var(--el-color-warning);
   font-weight: 600;
-}
-
-.order-off {
-  opacity: 0.45;
 }
 
 :deep(.row-off) {

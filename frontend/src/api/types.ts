@@ -960,6 +960,8 @@ export interface CapabilitySpec {
   useCount?: number
   /** 是否可挂到测试节点；提示词优化等工具型能力为 false */
   bindable?: boolean
+  /** 接力执行时可由上一步产出自动填充的变量（白名单，手填优先） */
+  upstreamVariables?: string[]
   /** 提示词库里的标题 */
   promptTitle: string
   /** 提示词库里的说明 */
@@ -977,6 +979,8 @@ export interface RouteResult {
   reason: string
   targetModuleId?: Id
   targetModulePath?: string
+  /** 这条候选怎么来的：ai=模型判断，fallback=关键词兜底，manual=用户手选 */
+  source?: 'ai' | 'fallback' | 'manual'
 }
 
 export interface ModuleRouteResult {
@@ -990,6 +994,10 @@ export interface RouteResponse {
   capabilityRoutes: RouteResult[]
   moduleRoutes: ModuleRouteResult[]
   source: 'ai' | 'fallback'
+  /** 能力路由来源：ai=模型判断，fallback=关键词兜底。 */
+  capabilitySource?: 'ai' | 'fallback'
+  /** 功能点路由来源：none=没做（未选项目或全部低于阈值）。 */
+  moduleSource?: 'ai' | 'fallback' | 'none'
   /** 实际参与匹配的文本：用户文本 + 文档正文 + 图片转写，超长会截断。 */
   effectiveText?: string
   /** 图片转写结果；没有图片或视觉不可用时为空。 */
@@ -1002,6 +1010,15 @@ export interface RouteResponse {
   }
   /** 参与匹配的文本是否因超长被截断。 */
   truncated?: boolean
+  /** 本次匹配的 token 用量：calls=0 表示没调模型（关键词兜底）。 */
+  usage?: {
+    promptTokens?: number
+    completionTokens?: number
+    totalTokens?: number
+    estimated?: boolean
+    calls?: number
+    model?: string
+  }
 }
 
 /** 脑图节点：与后端 xmind_parser / testpoint-generation 的输出结构一致。 */
@@ -1705,7 +1722,12 @@ export interface PreflightResult {
   auxiliary: string[]
   overallCompleteness: number
   modelReady: boolean
+  /** 首选模型的可读标签（档案名优先，其次模型名）：只显示「模型可用」看不出用的是哪个档案 */
+  modelLabel?: string
   ready: boolean
+  /** 路由零命中：没有可执行步骤，界面要给「换说法/手动选能力」的指引 */
+  zeroHit?: boolean
+  zeroHitHint?: string
   blockers: string[]
   warnings: string[]
 }
@@ -1720,6 +1742,10 @@ export interface PipelineStep {
   taskId?: number
   recordId?: number
   model?: string
+  /** 可读模型标签「档案名（模型）」：轨迹里回答「这一步是谁跑的」 */
+  modelLabel?: string
+  /** 只重跑失败步时沿用上一次执行的成功产出，本次没有重新调用模型 */
+  reused?: boolean
   latencyMs?: number
   summary?: string
   errorMessage?: string

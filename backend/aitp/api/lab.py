@@ -38,6 +38,7 @@ from ..prompts.registry import list_templates
 from ..repositories.ai_session_repo import AISessionRepository, AITaskRepository
 from ..repositories.ai_profile_repo import AIProfileRepository
 from ..repositories.bug_repo import BugRepository
+from ..repositories.module_repo import ModuleRepository
 from ..repositories.project_repo import ProjectRepository
 from ..repositories.requirement_repo import RequirementRepository
 from ..repositories.sql_analysis_repo import SqlAnalysisRepository
@@ -103,6 +104,41 @@ def _optional_int(value: Any, field: str) -> int | None:
     if value in (None, ""):
         return None
     return require_int(value, field)
+
+
+#: 路由出处最多落这么多条：再多也只是重复候选，对「为什么选这一步」没有增量信息
+MAX_ROUTE_ITEMS = 10
+
+
+def _normalize_route_items(raw: Any) -> list[dict[str, Any]]:
+    """路由出处只保留可解释字段，不把任意 JSON 原样落库。
+
+    字段口径与执行记录详情「路由命中」表一致：能力、分数、理由、来源
+    （ai=模型判断 / fallback=关键词兜底 / manual=用户手选）。
+    """
+    if not isinstance(raw, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        capability = str(item.get("capability") or "").strip()
+        if not capability:
+            continue
+        try:
+            score = float(item.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0.0
+        source = str(item.get("source") or "").strip()
+        items.append({
+            "capability": capability[:64],
+            "score": round(max(0.0, min(1.0, score)), 3),
+            "reason": str(item.get("reason") or "")[:200],
+            "source": source if source in ("ai", "fallback", "manual") else "",
+        })
+        if len(items) >= MAX_ROUTE_ITEMS:
+            break
+    return items
 
 
 def _context_tier_of(data: dict[str, Any]) -> str | None:
@@ -1440,6 +1476,8 @@ def preflight() -> Response:
     top_k = _optional_int(data.get("topK"), "topK") or 3
     top_k = max(1, min(top_k, 10))
     text = str(data.get("text") or "").strip()
+    # 接力执行：第二步起由「上一步产出」填充白名单变量，这里只用来说明，不改变执行
+    chain = bool(data.get("chain"))
     if not text and not capabilities:
         raise AppError(ErrorCode.PARAM_ERROR, "text 与 capabilities 至少要给一个")
 
@@ -1451,6 +1489,7 @@ def preflight() -> Response:
         module_id=module_id,
         project_id=project_id,
         top_k=top_k,
+        chain=chain,
     )
     return ok(result)
 
@@ -1459,18 +1498,62 @@ def preflight() -> Response:
 
 @bp.post("/composite/run")
 def composite_run() -> Response:
-    """按顺序跑一条能力流水线：父任务 + 子任务 + 步骤轨迹。"""
+    """按顺序跑一条能力流水线：父任务 + 子任务 + 步骤轨迹。
+
+    `async=true` 时只入队并返回任务号：顺序执行最多 12 步、每步都真实调用模型，
+    放在请求线程里会让页面一直转圈且无法按任务取消；前端轮询 `/tasks/<id>`
+    取进度与结果。不传 async 保持同步返回，兼容门禁脚本与接口直调。
+    """
     conn = db()
     data = body()
-    steps = composite_service.normalize_steps(data.get("steps"))
+    # 接力执行：第二步起由「上一步产出」填充白名单变量，校验口径与运行期一致
+    chain = bool(data.get("chain"))
+    steps = composite_service.normalize_steps(data.get("steps"), chain=chain)
     profile_id = _optional_int(data.get("profileId"), "profileId")
     module_id = _optional_int(data.get("moduleId"), "moduleId")
+    project_id = _optional_int(data.get("projectId"), "projectId")
     session_id = _optional_int(data.get("sessionId"), "sessionId")
     title = str(data.get("title") or "").strip()
     continue_on_error = bool(data.get("continueOnError"))
+    # 只重跑失败步：复用上一次执行里成功步骤的产出，只跑失败/跳过的步骤
+    retry_of = _optional_int(data.get("retryOf"), "retryOf")
+    # 功能点必须属于当前项目：预检会挡，直接调接口也要挡，否则产物落进别的项目
+    if module_id is not None and project_id is not None:
+        if ModuleRepository(conn).active_id(module_id, project_id) is None:
+            raise AppError(
+                ErrorCode.ILLEGAL_OPERATION,
+                "计划归属的功能点不属于当前项目，请重新选择计划归属",
+            )
     route = data.get("route")
     if route is not None and not isinstance(route, list):
         raise AppError(ErrorCode.PARAM_ERROR, "参数 route 必须是数组")
+
+    if data.get("async") is True:
+        from ..services import job_queue
+
+        task = job_queue.submit(
+            conn,
+            kind="composite.run",
+            title=title or "多入口顺序执行",
+            payload={
+                "steps": steps,
+                "profileId": profile_id,
+                "moduleId": module_id,
+                "projectId": project_id,
+                "sessionId": session_id,
+                "title": title,
+                "continueOnError": continue_on_error,
+                "route": _normalize_route_items(route),
+                "chain": chain,
+                "retryOf": retry_of,
+            },
+            priority=70,
+        )
+        commit(conn)
+        audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
+              int(task["id"]), title or "多入口顺序执行",
+              {"steps": len(steps), "async": True, "chain": chain, "retryOf": retry_of})
+        return ok({"queued": True, "task": task})
 
     session_id = _ensure_session(conn, session_id, title or "多入口顺序执行", "composite")
     result = composite_service.run_composite(
@@ -1479,9 +1562,12 @@ def composite_run() -> Response:
         session_id=session_id,
         profile_id=profile_id,
         module_id=module_id,
+        project_id=project_id,
         title=title,
-        route=[item for item in (route or []) if isinstance(item, dict)],
+        route=_normalize_route_items(route),
         continue_on_error=continue_on_error,
+        chain=chain,
+        retry_of=retry_of,
     )
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,

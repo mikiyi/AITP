@@ -81,6 +81,8 @@ class CapabilityRun:
     model: str
     prompt_code: str
     latency_ms: int
+    #: 可读模型标签「档案名（模型）」：轨迹与预检展示用，没配档案时退化成模型名
+    model_label: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
     degrade: dict[str, Any] = field(default_factory=dict)
     egress: str = EGRESS_NONE
@@ -107,6 +109,7 @@ class CapabilityRun:
             "output": self.output,
             "raw": self.raw,
             "model": self.model,
+            "modelLabel": self.model_label,
             "promptCode": self.prompt_code,
             "latencyMs": self.latency_ms,
             "usage": self.usage,
@@ -247,6 +250,18 @@ def _egress_of(config: ResolvedAIConfig) -> tuple[str, str]:
     if egress == EGRESS_NONE:
         return egress, ""
     return egress, EGRESS_WARNING
+
+
+def model_label_of(config: ResolvedAIConfig, model: str = "") -> str:
+    """可读模型标签：有档案名时「档案名（模型）」，否则退回模型名。
+
+    执行轨迹与预检标签都要回答「这次到底是谁在跑」，只给模型串看不出用的是哪个档案。
+    """
+    name = str(config.profile_name or "").strip()
+    model_text = str(model or config.model or "").strip()
+    if name and model_text:
+        return f"{name}（{model_text}）"
+    return name or model_text
 
 
 
@@ -793,6 +808,7 @@ def execute_run(
         model=chosen.result.model or outcome.config.model,
         prompt_code=plan.binding.prompt_code,
         latency_ms=sum(item.result.latency_ms for item in outcomes),
+        model_label=model_label_of(chosen.config, chosen.result.model or outcome.config.model),
         usage=merged_usage,
         degrade=outcome.degrade.as_dict(),
         egress=egress,
@@ -1405,15 +1421,15 @@ def normalize_module_routes(raw: list[Any], top_k: int) -> list[dict[str, Any]]:
 # ---------------- 路由输入准备 ----------------
 
 def module_options(conn: sqlite3.Connection, project_id: int | None) -> list[dict[str, Any]]:
-    """项目下的全部节点（模块/子模块/功能），带完整路径，供功能点路由使用。"""
+    """项目下的全部节点（模块/子模块/功能），带完整路径，供功能点路由使用。
+
+    没给项目就返回空：替用户挑一个项目去匹配功能点，等于把产物归到别人项目里。
+    """
+    if project_id is None:
+        return []
     from ..repositories.project_repo import ProjectRepository
 
     module_repo = ModuleRepository(conn)
-    if project_id is None:
-        projects = ProjectRepository(conn).list_all({"status": "active"}, None, limit=200)
-        if not projects:
-            return []
-        project_id = int(projects[0]["id"])
     project = ProjectRepository(conn).get(project_id)
     if not project:
         return []
@@ -1438,11 +1454,50 @@ def _capability_catalog_text(catalog: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+#: 功能点目录送进提示词的字数上限：大项目几千节点会把提示词撑爆，
+#: 截断后显式告知模型「没列全」，让它按名称判断而不是硬选一个目录内的 id
+MAX_MODULE_CATALOG_CHARS = 6000
+
+
 def _module_catalog_text(options: list[dict[str, Any]]) -> str:
-    lines = []
+    lines: list[str] = []
+    used = 0
     for item in options:
-        lines.append(f"- id={item['id']}｜{item['path']}｜类型：{item['nodeType']}")
+        line = f"- id={item['id']}｜{item['path']}｜类型：{item['nodeType']}"
+        if lines and used + len(line) + 1 > MAX_MODULE_CATALOG_CHARS:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    if len(lines) < len(options):
+        lines.append(
+            f"- （目录共 {len(options)} 个节点，受长度限制只列出前 {len(lines)} 个；"
+            "未列出的节点请按名称语义自行判断，不要凭空编造 id）"
+        )
     return "\n".join(lines)
+
+
+#: 能力路由最低分：低于该分的候选对用户是噪音，不进计划（关键词兜底为 0.35 起，不受影响）
+CAPABILITY_ROUTE_MIN_SCORE = 0.2
+#: 功能点路由最低分：要求命中节点名或至少两段路径，避免一个泛词就绑定功能点
+MODULE_ROUTE_MIN_SCORE = 0.4
+
+
+def _canonical_module_routes(
+    routes: list[dict[str, Any]], options: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """只保留目录里真实存在的功能点，路径以库里的完整路径为准。
+
+    模型可能返回目录外的 id（幻觉或别的项目），直接采信会让计划归属到错的功能点，
+    甚至带进别的项目里执行。
+    """
+    by_id = {int(item["id"]): item for item in options}
+    result: list[dict[str, Any]] = []
+    for route in routes:
+        option = by_id.get(int(route.get("moduleId") or 0))
+        if option is None:
+            continue
+        result.append({**route, "path": str(option["path"])})
+    return result
 
 
 def route_text(
@@ -1455,13 +1510,19 @@ def route_text(
     """智能路由：一次给出「用哪个能力」与「归到哪个功能点」。
 
     模型可用时走提示词路由，模型不可用或输出不可解析时按关键词打分兜底，
-    保证没有 API Key 也能给出候选。
+    保证没有 API Key 也能给出候选。`capabilitySource` / `moduleSource` 分开
+    回传，用户在界面上能看出这一步是模型判断还是关键词兜底。
     """
     registry = get_registry()
     catalog = capability_catalog()
-    source = "fallback"
+    capability_source = "fallback"
+    module_source = "none"
     capability_routes: list[dict[str, Any]] = []
     module_routes: list[dict[str, Any]] = []
+    # 路由本身也要花 token：两次模型调用（能力 + 功能点）的用量必须如实回传，
+    # 否则用户只看到「匹配了一下」，不知道这次匹配的成本。
+    usages: list[Any] = []
+    route_models: list[str] = []
 
     try:
         prompt = registry.render("intent-router", {
@@ -1472,17 +1533,24 @@ def route_text(
             available_candidates(None), build_messages(prompt), mask_enabled=cloud_mask_enabled(conn)
         )
         prompt_usage.record(conn, "intent-router")
+        usages.append(outcome.result.usage)
+        route_models.append(outcome.result.model or outcome.config.model)
         payload = parse_route_payload(outcome.result.content or "")
         capability_routes = normalize_capability_routes(payload.get("routes") or [], top_k)
         if capability_routes:
-            source = "ai"
+            capability_source = "ai"
     except Exception:  # noqa: BLE001
         capability_routes = []
     # 关键词命中始终参与排序，避免本地小模型固定回复把真正相关的能力挤掉
     keyword_routes = score_capabilities(text, max(top_k, 6))
     capability_routes = fuse_capability_routes(capability_routes, keyword_routes, top_k)
     if capability_routes and all(item.get("source") == "fallback" for item in capability_routes):
-        source = "fallback"
+        capability_source = "fallback"
+    # 低分候选不展示：0.0x 的「也可能相关」只会让用户多花时间排除
+    capability_routes = [
+        item for item in capability_routes
+        if float(item.get("score") or 0) >= CAPABILITY_ROUTE_MIN_SCORE
+    ]
 
     options = module_options(conn, project_id)
     if options:
@@ -1495,14 +1563,24 @@ def route_text(
                 available_candidates(None), build_messages(prompt), mask_enabled=cloud_mask_enabled(conn)
             )
             prompt_usage.record(conn, "module-router")
+            usages.append(outcome.result.usage)
+            route_models.append(outcome.result.model or outcome.config.model)
             payload = parse_route_payload(outcome.result.content or "")
             module_routes = normalize_module_routes(payload.get("routes") or [], top_k)
+            module_routes = _canonical_module_routes(module_routes, options)
             if module_routes:
-                source = "ai"
+                module_source = "ai"
         except Exception:  # noqa: BLE001
             module_routes = []
         if not module_routes:
             module_routes = score_modules(text, options, top_k)
+            module_source = "fallback" if module_routes else "none"
+        module_routes = [
+            item for item in module_routes
+            if float(item.get("score") or 0) >= MODULE_ROUTE_MIN_SCORE
+        ]
+        if not module_routes:
+            module_source = "none"
 
     # 能力候选带上最匹配的功能点，前端点选后可直接带着归属进入
     best_module = module_routes[0] if module_routes else None
@@ -1517,7 +1595,16 @@ def route_text(
     return {
         "capabilityRoutes": capability_routes,
         "moduleRoutes": module_routes,
-        "source": source,
+        # 兼容旧字段：任一维是模型判断就算 ai
+        "source": "ai" if "ai" in (capability_source, module_source) else "fallback",
+        "capabilitySource": capability_source,
+        "moduleSource": module_source,
+        # 本次匹配的 token 用量（没调模型时 calls=0）：凭空猜的成本比不显示更糟
+        "usage": {
+            **_merge_usages(usages),
+            "calls": len(usages),
+            "model": route_models[0] if route_models else "",
+        },
         "text": text,
     }
 

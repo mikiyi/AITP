@@ -138,6 +138,14 @@ def section_ai_review(api: Api, conn: sqlite3.Connection, a: int, b: int) -> Non
     )["review_status"])
     check("P0-审核-A 项目正常审核通过", status == "approved", status)
 
+    # 详情同样要认归属：换个 id 不能读到别的项目的产出
+    leaked = api.code("GET", f"{V1}/ai-records/{record_id}?projectId={b}")
+    check("P0-详情-B 项目读不到 A 的记录", leaked == ErrorCode.RESOURCE_NOT_FOUND, f"code={leaked}")
+    own = api.code("GET", f"{V1}/ai-records/{record_id}?projectId={a}")
+    check("P0-详情-A 项目能读自己的记录", own == ErrorCode.SUCCESS, f"code={own}")
+    compat = api.code("GET", f"{V1}/ai-records/{record_id}")
+    check("P0-详情-未带 projectId 时保持兼容", compat == ErrorCode.SUCCESS, f"code={compat}")
+
 
 # ---------------------------------------------------------------- 用例执行
 

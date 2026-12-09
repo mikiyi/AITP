@@ -7,6 +7,7 @@
       </h2>
       <div class="toolbar" style="margin: 0">
         <ProjectSwitcher />
+        <el-button v-if="fromPipeline" :icon="Back" @click="router.back()">返回流水线</el-button>
         <el-button :icon="Back" @click="router.push('/lab')">返回实验室</el-button>
       </div>
     </div>
@@ -307,6 +308,14 @@
           </template>
           <template v-else>
             <span class="muted">每次执行的原文都留在这里，可回看、复制、下载</span>
+            <el-switch
+              v-model="historyAllProjects"
+              size="small"
+              active-text="全部项目"
+              inactive-text="本项目"
+              inline-prompt
+              @change="loadHistory(1)"
+            />
             <el-button link :icon="Refresh" :loading="historyLoading" @click="loadHistory(historyPage)">
               刷新
             </el-button>
@@ -462,7 +471,7 @@
             :icon="Odometer"
             :loading="importingScript"
             :disabled="!finished || !output || rejected || isAdopted('automation_script')"
-            @click="importToAutomation('performance')"
+            @click="askImportToAutomation('performance')"
           >
             加入性能测试
           </el-button>
@@ -472,7 +481,7 @@
             :icon="FolderAdd"
             :loading="importingScript"
             :disabled="!finished || !output || rejected || isAdopted('automation_script')"
-            @click="importToAutomation(automationCategory)"
+            @click="askImportToAutomation(automationCategory)"
           >
             添加为{{ automationScriptButtonLabel }}
           </el-button>
@@ -799,6 +808,12 @@
 
     <el-dialog v-model="knowledgeVisible" title="加入知识库" width="560px">
       <el-form label-width="80px">
+        <el-form-item label="项目" required>
+          <!-- 入池前必须确认归属：按项目过滤的知识库和待审池都靠这个字段 -->
+          <el-select v-model="knowledgeForm.projectId" placeholder="选择项目">
+            <el-option v-for="item in appStore.projects" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="标题" required>
           <el-input v-model="knowledgeForm.title" />
         </el-form-item>
@@ -825,6 +840,26 @@
       <template #footer>
         <el-button @click="knowledgeVisible = false">取消</el-button>
         <el-button type="primary" :loading="savingKnowledge" @click="confirmSaveKnowledge">保存</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="scriptProjectVisible" title="确认脚本归属项目" width="480px">
+      <el-form label-width="80px">
+        <el-form-item label="项目" required>
+          <!-- 脚本资产按项目归档：首次入库先确认归属，默认当前项目可改 -->
+          <el-select v-model="scriptProjectId" placeholder="选择项目">
+            <el-option v-for="item in appStore.projects" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="脚本资产按项目归档；默认当前项目，可在这里改成别的项目。"
+      />
+      <template #footer>
+        <el-button @click="scriptProjectVisible = false">取消</el-button>
+        <el-button type="primary" :loading="importingScript" @click="confirmImportToAutomation">入库</el-button>
       </template>
     </el-dialog>
     <el-dialog v-model="adoptVisible" title="采纳为测试用例" width="720px">
@@ -1099,6 +1134,7 @@ import { useBadgeStore } from '@/stores/badges'
 import { DEFAULT_KNOWLEDGE_CATEGORY, useKnowledgeCategoryStore } from '@/stores/knowledgeCategory'
 import { useLabStore } from '@/stores/lab'
 import { textareaHint } from '@/utils/inputHints'
+import { resolveRequirementText } from '@/utils/requirementDraft'
 import { caseTypeText, dateTimeText } from '@/utils/format'
 import { CAPABILITY_FORMS, optionPromptText, primaryFieldOf, visibleFields, visibleOptions } from './capabilityForms'
 import { parseCaseArray, parseStructured, unwrapRecords } from '@/utils/casePayload'
@@ -1162,6 +1198,8 @@ let runSeq = 0
 let historySeq = 0
 const output = ref('')
 const loadedRecordId = ref<number | null>(null)
+/** 从流水线「处理产出」跳进来：页头给「返回流水线」，别让人只能回实验室重找。 */
+const fromPipeline = computed(() => route.query.from === 'pipeline')
 const reasoning = ref('')
 const reasoningVisible = ref(false)
 const model = ref('')
@@ -1575,6 +1613,8 @@ const historyTotal = ref(0)
 const historyPage = ref(1)
 const historyLoading = ref(false)
 const historyDetail = ref<AiRecord | null>(null)
+/** 历史产出默认只看当前项目；用户显式勾选才跨项目回看。 */
+const historyAllProjects = ref(false)
 
 /* ---- 两轮差异对照 ---- */
 /** 对比模式：开启后点历史项是勾选（最多 2 条），而不是打开详情。 */
@@ -1616,12 +1656,17 @@ const prettyHistoryJson = computed(() => {
   }
 })
 
-/** 只按能力过滤，不带项目条件：同一能力在不同项目下的产出都值得回看。 */
+/** 历史产出默认按当前项目过滤；勾「全部项目」才跨项目回看。 */
 async function loadHistory(page = 1): Promise<void> {
   historyLoading.value = true
   try {
     const result = await recordApi.list({
       capability: capability.value,
+      // 默认跟随当前项目：历史产出按项目过滤才是用户视角的「我的产出」；
+      // 显式勾「全部项目」或没选项目时才放开项目边界
+      ...(historyAllProjects.value || !appStore.currentProjectId
+        ? {}
+        : { projectId: appStore.currentProjectId }),
       pageNum: page,
       pageSize: HISTORY_PAGE_SIZE,
     })
@@ -2053,7 +2098,8 @@ function resetValues(): void {
   })
   // 目标类型与框架联动：默认框架若不适用于当前目标类型，落到第一个可用项
   syncFrameworkOptions()
-  const preset = String(route.query.text ?? '')
+  // 原文不在 URL 里：新链接只带短 token，旧链接仍是 ?text=，两种都还原
+  const preset = resolveRequirementText(route.query)
   if (preset && primaryField.value) {
     values[primaryField.value] = preset
   }
@@ -2425,9 +2471,11 @@ function downloadText(text: string, filename: string): void {
 
 const knowledgeVisible = ref(false)
 const savingKnowledge = ref(false)
-const knowledgeForm = reactive({ title: '', category: DEFAULT_KNOWLEDGE_CATEGORY, tags: '' })
+const knowledgeForm = reactive({ projectId: null as number | null, title: '', category: DEFAULT_KNOWLEDGE_CATEGORY, tags: '' })
 
 function saveToKnowledge(): void {
+  // 首次入池必须让用户确认项目归属（默认当前项目，可改）
+  knowledgeForm.projectId = appStore.currentProjectId
   knowledgeForm.title = `${spec.value?.label ?? capability.value} ${new Date().toLocaleString('zh-CN')}`
   knowledgeForm.category = DEFAULT_KNOWLEDGE_CATEGORY
   knowledgeForm.tags = ''
@@ -2435,6 +2483,10 @@ function saveToKnowledge(): void {
 }
 
 async function confirmSaveKnowledge(): Promise<void> {
+  if (!knowledgeForm.projectId) {
+    ElMessage.warning('请选择项目')
+    return
+  }
   if (!knowledgeForm.title.trim()) {
     ElMessage.warning('标题为必填项')
     return
@@ -2448,7 +2500,7 @@ async function confirmSaveKnowledge(): Promise<void> {
       category: knowledgeForm.category,
       tags: knowledgeForm.tags,
       moduleId: moduleId.value,
-      projectId: appStore.currentProjectId ?? undefined,
+      projectId: knowledgeForm.projectId ?? undefined,
       sourceType: 'ai_output',
       producer: capability.value,
       recordId: loadedRecordId.value ?? undefined,
@@ -3068,13 +3120,35 @@ function scriptNameOf(category: AutomationCategory): string {
  * ai=true 时编号走 AI_ 前缀独立序列（AI_AUTO-W / AI_AUTO-A / AI_AUTO-I / AI_PERF），
  * 与人工创建脚本互不干扰。
  */
-async function importToAutomation(category: AutomationCategory): Promise<void> {
+/** 入库前确认脚本归属项目：默认当前项目，允许改（脚本资产按项目归档）。 */
+const scriptProjectVisible = ref(false)
+const scriptProjectId = ref<number | null>(null)
+const pendingScriptCategory = ref<AutomationCategory | null>(null)
+
+function askImportToAutomation(category: AutomationCategory): void {
   if (!output.value.trim()) {
     ElMessage.warning('暂无产出')
     return
   }
-  if (!appStore.currentProjectId) {
-    ElMessage.warning('请先选择项目，再加入自动化脚本')
+  pendingScriptCategory.value = category
+  scriptProjectId.value = appStore.currentProjectId
+  scriptProjectVisible.value = true
+}
+
+async function confirmImportToAutomation(): Promise<void> {
+  const category = pendingScriptCategory.value
+  if (!category) return
+  if (!scriptProjectId.value) {
+    ElMessage.warning('请选择项目')
+    return
+  }
+  scriptProjectVisible.value = false
+  await importToAutomation(category, scriptProjectId.value)
+}
+
+async function importToAutomation(category: AutomationCategory, projectId: number): Promise<void> {
+  if (!output.value.trim()) {
+    ElMessage.warning('暂无产出')
     return
   }
   importingScript.value = true
@@ -3083,8 +3157,9 @@ async function importToAutomation(category: AutomationCategory): Promise<void> {
       output: output.value,
       category,
       name: scriptNameOf(category),
-      projectId: appStore.currentProjectId,
-      moduleId: moduleId.value ?? undefined,
+      projectId,
+      // 功能点只对当前项目有效：改了归属项目就不能再带旧节点
+      moduleId: projectId === appStore.currentProjectId ? moduleId.value ?? undefined : undefined,
       description: values.scenario ?? '',
       framework: category === 'performance' ? 'jmeter' : values.framework ?? '',
       language: category === 'performance' ? 'xml' : 'python',
@@ -3144,13 +3219,13 @@ const pageActive = ref(true)
 let mountedOnce = false
 
 watch(
-  () => route.query.text,
+  () => [route.query.text, route.query.textToken],
   () => {
     // keep-alive 下其他页面的查询变化也会触发，隐藏时不能清掉本页填好的内容
     if (!pageActive.value) {
       return
     }
-    if (route.query.text) {
+    if (route.query.text || route.query.textToken) {
       resetValues()
     }
   },

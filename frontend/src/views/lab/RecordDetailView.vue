@@ -159,6 +159,19 @@
               {{ scope.row.score != null ? Math.round(scope.row.score * 100) : '-' }}
             </template>
           </el-table-column>
+          <el-table-column label="来源" width="110">
+            <template #default="scope">
+              <el-tag
+                v-if="scope.row.source"
+                size="small"
+                effect="plain"
+                :type="scope.row.source === 'ai' ? 'success' : scope.row.source === 'fallback' ? 'warning' : 'info'"
+              >
+                {{ routeSourceText(scope.row.source) }}
+              </el-tag>
+              <span v-else class="muted">-</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="reason" label="理由" min-width="220" />
         </el-table>
         <p v-else class="muted">本次执行没有走智能路由（直接指定的能力）。</p>
@@ -338,6 +351,16 @@ const usageEntries = computed(() =>
     value: typeof value === 'object' ? JSON.stringify(value) : String(value),
   })),
 )
+
+/** 路由出处：模型判断和关键词兜底的可信度不一样，产物页要能看出来。 */
+function routeSourceText(source: string): string {
+  const labels: Record<string, string> = {
+    ai: '模型判断',
+    fallback: '关键词兜底',
+    manual: '手动指定',
+  }
+  return labels[source] || source
+}
 
 function stepStatusText(status: string): string {
   const labels: Record<string, string> = {

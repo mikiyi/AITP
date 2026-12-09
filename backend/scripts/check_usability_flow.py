@@ -217,6 +217,99 @@ def section_backend(api: Api, conn: sqlite3.Connection) -> None:
     api.expect("已完成轮次结果保持冻结", "PUT", f"{V1}/test-runs/{run_id}/cases/{run_case_id}?projectId={pid}",
                ErrorCode.ILLEGAL_OPERATION, {"result": "failed"})
 
+    # 接力执行口径：关掉时第二步按缺必填阻断，打开时该必填由上游产出填充
+    pair = ["testpoint_generation", "case_generation"]
+    plain = api.data("POST", f"{V1}/lab/preflight", {"capabilities": pair})
+    chained = api.data("POST", f"{V1}/lab/preflight", {"capabilities": pair, "chain": True})
+    check("未开接力时第二步按缺必填阻断",
+          "requirement" in plain["tasks"][1]["missing"], str(plain["tasks"][1]["missing"]))
+    second = chained["tasks"][1]
+    check("开启接力后第二步由上游产出填充",
+          "requirement" in second["fromUpstream"]
+          and "requirement" not in second["missing"]
+          and "projectName" in second["missing"],
+          str(second))
+
+    # 功能点路由必须跟着项目走：没选项目就不做匹配，也不替用户挑一个项目
+    no_project = api.data("POST", f"{V1}/lab/route", {
+        "text": "支付回调重复推送导致金额翻倍", "topK": 3,
+    })
+    check("未选项目时不做功能点路由", not no_project.get("moduleRoutes"),
+          str(no_project.get("moduleRoutes"))[:200])
+    check("能力与功能点路由来源分开回传",
+          no_project.get("capabilitySource") == "fallback"
+          and no_project.get("moduleSource") == "none",
+          str({key: no_project.get(key) for key in ("capabilitySource", "moduleSource")}))
+
+    # 跨项目归属：别的项目的功能点不能出现在当前项目的候选里，也不能被带进执行
+    from aitp.repositories.module_repo import (  # noqa: PLC0415
+        ModuleCapabilityRepository,
+        ModuleRepository,
+    )
+
+    other_project = api.data("POST", f"{V1}/projects", {
+        "code": "UF-FOREIGN", "name": "易用性门禁-另一个项目",
+    })
+    foreign_module = int(ModuleRepository(conn).create_node(
+        int(other_project["id"]), "支付回调",
+    ))
+    conn.commit()
+    routed = api.data("POST", f"{V1}/lab/route", {
+        "text": "支付回调重复推送导致金额翻倍", "projectId": pid, "topK": 3,
+    })
+    check("功能点候选只来自当前项目",
+          all(int(item["moduleId"]) != foreign_module for item in routed.get("moduleRoutes") or []),
+          str(routed.get("moduleRoutes"))[:200])
+    cross = api.data("POST", f"{V1}/lab/preflight", {
+        "capabilities": ["bug_analysis"], "moduleId": foreign_module, "projectId": pid,
+    })
+    check("跨项目功能点在预检阶段被阻断",
+          any("不属于当前项目" in item for item in cross.get("blockers") or []),
+          str(cross.get("blockers"))[:220])
+    api.expect("跨项目功能点不能带进顺序执行", "POST", f"{V1}/lab/composite/run",
+               ErrorCode.ILLEGAL_OPERATION, {
+                   "projectId": pid,
+                   "moduleId": foreign_module,
+                   "steps": [{
+                       "capability": "bug_analysis",
+                       "variables": {
+                           "bugTitle": "支付回调重复推送", "bugDescription": "重复入账",
+                           "reproSteps": "重复推送", "expectedResult": "只入账一次",
+                           "actualResult": "入账两次",
+                       },
+                   }],
+               })
+
+    # 辅助任务不因功能点未启用被整条阻断：只降级成提示
+    disabled_module = int(ModuleRepository(conn).create_node(pid, "未开能力的功能点"))
+    ModuleCapabilityRepository(conn).set_binding(disabled_module, "case_generation", enabled=False)
+    ModuleCapabilityRepository(conn).set_binding(disabled_module, "bug_analysis", enabled=False)
+    conn.commit()
+    aux = api.data("POST", f"{V1}/lab/preflight", {
+        "capabilities": ["case_generation", "bug_analysis"],
+        "variables": {
+            "requirement": "支付回调重复推送要保证只入账一次",
+            "projectName": "易用性门禁项目",
+            "bugTitle": "支付回调重复推送导致金额翻倍",
+            "bugDescription": "支付回调收到两次相同推送",
+            "reproSteps": "1. 触发支付回调 2. 重复推送同一条报文",
+            "expectedResult": "只入账一次",
+            "actualResult": "入账两次",
+        },
+        "moduleId": disabled_module,
+        "projectId": pid,
+    })
+    primary_task, aux_task = aux["tasks"][0], aux["tasks"][1]
+    check("功能点未启用能力时主任务被阻断",
+          any("未启用" in item or "已停用" in item for item in primary_task["blockers"]),
+          str(primary_task)[:240])
+    # 「没有可用模型」是全局前提，任何任务都会带，不算这条降级口径的一部分
+    aux_blockers = [item for item in aux_task["blockers"] if "没有可用的 AI 模型" not in item]
+    check("辅助任务只降级为提示不阻断整条计划",
+          not aux_blockers
+          and any("辅助任务仅提示" in item for item in aux_task["warnings"]),
+          str(aux_task)[:240])
+
 
 def section_frontend() -> None:
     def source(relative: str) -> str:
@@ -379,6 +472,27 @@ def section_frontend() -> None:
           "返回按钮必须叫返回AI评测，不能有尖括号图标且必须使用纯色主按钮")
     pipeline = source("views/lab/PipelineView.vue")
     check("流水线重跑前清除旧成功结果", "result.value = null" in pipeline)
+    confirm_at = pipeline.find("重新生成步骤")
+    check("重新生成步骤前先确认覆盖", confirm_at >= 0
+          and pipeline.find("steps.value = []", confirm_at) > confirm_at,
+          "已有步骤时直接 steps=[] 会静默丢掉用户配置，必须先弹确认")
+    smart = source("components/SmartEntry.vue")
+    check("按计划执行禁用时就地说明原因", "smart-entry__plan-blocked" in smart
+          and "blockedReason" in smart and "localizedNote(item)" in smart,
+          "disabled 按钮不触发 click，原因必须挂在按钮旁并换成中文标签")
+    check("功能点归属卡片只切换不跳转", "selectModule(item.moduleId)" in smart
+          and '@click="openModule(item)"' not in smart
+          and "query.moduleId = String(selectedModuleId.value)" in smart,
+          "点归属卡片应改计划归属，跳转会让用户以为已选中")
+    check("切换项目后清空旧计划与归属", "resetAnalysis()" in smart
+          and "currentProjectId" in smart and "clearLabSnapshot" in smart,
+          "切项目后旧功能点归属属于上一个项目，继续执行会落错项目")
+    check("路由来源对用户可见", "模型判断" in smart and "关键词兜底" in smart
+          and "sourceTag" in smart,
+          "模型判断与关键词兜底的可信度不同，用户必须看得出来")
+    check("未选项目时不谎称没匹配到", "moduleEmptyHint" in smart
+          and "未选择项目，未做功能点匹配" in smart,
+          "没做匹配和没匹配到是两件事，不能共用一句话")
     fix = source("views/fix-suggestions/FixSuggestionListView.vue")
     bug_editor = source("views/bugs/BugListView.vue")
     check("修复建议的采纳动作有真实异常处理", "fixSuggestionApi.adopt" in fix

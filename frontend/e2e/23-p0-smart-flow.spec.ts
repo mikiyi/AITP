@@ -42,28 +42,32 @@ test('P0：首页一句话自动识别，按计划执行并处理流水线产出
   test.setTimeout(180_000)
   const health = attachHealth(page)
   await mockAnalysis(page)
-  await page.route('**/lab/composite/run*', (route) => route.fulfill({
-    json: { code: 200000, data: {
-      parentTaskId: 1,
-      sessionId: null,
-      status: 'success',
-      steps: [{
-        order: 1,
-        capability: 'case_generation',
-        label: '用例生成',
-        stepName: '用例生成',
+  let compositeBody: any = null
+  await page.route('**/lab/composite/run*', (route) => {
+    compositeBody = route.request().postDataJSON()
+    return route.fulfill({
+      json: { code: 200000, data: {
+        parentTaskId: 1,
+        sessionId: null,
         status: 'success',
-        recordId: 101,
-        model: 'mock',
-        latencyMs: 10,
-        summary: '已生成需求结论',
-      }],
-      records: [101],
-      parentRecordId: 100,
-      output: '## 需求结论\n支付回调需保证幂等。',
-      errorMessage: '',
-    } },
-  }))
+        steps: [{
+          order: 1,
+          capability: 'case_generation',
+          label: '用例生成',
+          stepName: '用例生成',
+          status: 'success',
+          recordId: 101,
+          model: 'mock',
+          latencyMs: 10,
+          summary: '已生成需求结论',
+        }],
+        records: [101],
+        parentRecordId: 100,
+        output: '## 需求结论\n支付回调需保证幂等。',
+        errorMessage: '',
+      } },
+    })
+  })
   await page.route('**/ai-records/101*', (route) => route.fulfill({
     json: { code: 200000, data: {
       id: 101,
@@ -99,24 +103,42 @@ test('P0：首页一句话自动识别，按计划执行并处理流水线产出
 
   await composer.locator('textarea').fill(DRAFT)
   await composer.getByRole('button', { name: '开始分析' }).click()
-  await expect(page).toHaveURL(/\/lab\?text=/)
+  await expect(page).toHaveURL(/\/lab\?.*textToken=/)
+  // 需求原文不在地址栏：只带短 token，避免原文进历史/日志/分享链接
+  expect(new URL(page.url()).searchParams.get('text')).toBeNull()
   await expect(page.getByText('已识别任务计划')).toBeVisible()
   await expect(page.locator('.smart-entry__plan')).toContainText('用例生成')
-  await expect(page.getByText('高级：手动选择单个能力')).toBeVisible()
+  // 路由来源必须可见：本例后端回 fallback，界面要如实说「关键词兜底」
+  await expect(page.locator('.smart-entry__plan .el-tag').first()).toContainText('关键词兜底')
+  await expect(page.getByText('高级：只执行其中一个能力（会离开当前计划）')).toBeVisible()
   await expect(page.locator('.smart-entry__advanced .smart-entry__card').first()).toBeHidden()
 
+  const routeCalls: string[] = []
+  page.on('request', (request) => {
+    if (request.url().includes('/lab/route')) routeCalls.push(request.url())
+  })
   await page.getByRole('button', { name: '按计划执行' }).click()
-  await expect(page).toHaveURL(/\/lab\/pipeline\?text=/)
+  await expect(page).toHaveURL(/\/lab\/pipeline\?.*textToken=/)
   await expect(page.locator('.step-card')).toHaveCount(1)
   await expect(page.getByRole('textbox', { name: '需求原文' })).toHaveValue(DRAFT)
+  // 能力集已由能力路由定好：流水线页不能再拿原文重跑一次路由
+  expect(routeCalls, '流水线页不应二次调用能力路由').toHaveLength(0)
+  // 路由出处断言放在真正执行之后（见下方「顺序执行」后）
   const projectInput = page.getByRole('textbox', { name: '项目名称' })
   await expect(projectInput).not.toHaveValue('')
   await expect(page.locator('.page-header .project-switcher')).toContainText(await projectInput.inputValue())
   await page.getByRole('button', { name: '顺序执行' }).click()
   await expect(page.getByText('## 需求结论')).toBeVisible()
+  // 执行请求要带路由出处：产物页才能回答「这一步是模型判断还是关键词兜底」
+  expect(compositeBody?.route?.[0], '执行请求应带路由出处').toMatchObject({
+    capability: 'case_generation',
+    source: 'fallback',
+  })
   await page.getByRole('button', { name: '处理产出' }).click()
   await expect(page).toHaveURL(/\/lab\/case_generation\?recordId=101/)
   await expect(page.getByText('流水线产出 · 记录 #101')).toBeVisible()
+  // 从流水线「处理产出」进来：页头要有回程，不用回实验室重找
+  await expect(page.getByRole('button', { name: '返回流水线' })).toBeVisible()
   await expect(page.getByRole('button', { name: '采纳为用例' })).toBeEnabled()
   await expect(page.getByRole('button', { name: '添加缺陷' })).toBeEnabled()
   await expect(page.getByRole('button', { name: '添加回归清单' })).toBeEnabled()
@@ -137,6 +159,49 @@ test('P0：首页一句话自动识别，按计划执行并处理流水线产出
   })
   await expect(page.getByText('流水线产出 · 记录 #102')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '采纳为用例' })).toBeDisabled()
+  assertHealthy(health)
+})
+
+test('P0：页面被缓存后再次按计划执行会重新预检', async ({ page }) => {
+  test.setTimeout(180_000)
+  const health = attachHealth(page)
+  let preflightCalls = 0
+  await page.route('**/lab/route*', (route) => {
+    const body = route.request().postDataJSON() as { text?: string }
+    return route.fulfill({
+      json: {
+        code: 200000,
+        data: {
+          capabilityRoutes: PREFLIGHT.routes,
+          moduleRoutes: [],
+          source: 'fallback',
+          effectiveText: body.text ?? DRAFT,
+        },
+      },
+    })
+  })
+  await page.route('**/lab/preflight*', (route) => {
+    preflightCalls += 1
+    return route.fulfill({ json: { code: 200000, data: PREFLIGHT } })
+  })
+
+  const firstUrl = `/lab/pipeline?text=${encodeURIComponent('第一段需求')}&auto=1&capabilities=case_generation&mode=free`
+  await page.goto(firstUrl, { waitUntil: 'domcontentloaded' })
+  await expect(page.locator('.step-card')).toHaveCount(1, { timeout: 60_000 })
+  await expect(page.getByRole('textbox', { name: '需求原文' })).toHaveValue('第一段需求')
+  const before = preflightCalls
+
+  // 真实用户路径：切到「能力总览」再点一次「按计划执行」，走 router.push 复用同一实例
+  await page.getByRole('menuitem', { name: '能力总览' }).click()
+  await expect(page).toHaveURL(/\/lab$/)
+  const entry = page.locator('.smart-entry')
+  await entry.locator('textarea').first().fill('第二段需求')
+  await entry.getByRole('button', { name: /开始分析|重新分析/ }).click()
+  await expect(page.getByText('已识别任务计划')).toBeVisible()
+  await page.getByRole('button', { name: '按计划执行' }).click()
+  await expect(page).toHaveURL(/\/lab\/pipeline\?.*textToken=/)
+  await expect.poll(() => preflightCalls, { timeout: 15_000 }).toBeGreaterThan(before)
+  await expect(page.getByRole('textbox', { name: '需求原文' })).toHaveValue('第二段需求')
   assertHealthy(health)
 })
 

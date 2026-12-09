@@ -65,9 +65,18 @@ def list_records() -> Response:
 
 @bp.get("/<pk>")
 def get_record(pk: str) -> Response:
+    """执行记录详情。
+
+    带了 projectId 就校验归属：别的项目的产出按「不存在」处理，避免换个 id
+    就能读到别项目的产出。没带 projectId 时保持兼容（深链、未选项目）。
+    """
     conn = db()
+    target = path_int(pk)
+    project_id = scope_arg()
+    if project_id is not None:
+        ai_record_service.check_record_project(conn, target, project_id)
     repo = AIRecordRepository(conn)
-    detail = repo.get_detail(path_int(pk))
+    detail = repo.get_detail(target)
     if not detail:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
     return ok(repo.decorate(detail, full=True))

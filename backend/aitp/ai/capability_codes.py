@@ -203,6 +203,8 @@ class CapabilitySpec:
             "category": self.category,
             "contextKinds": list(self.context_kinds),
             "contextTier": self.context_tier,
+            # 接力执行可由上一步产出填充的变量：前端据此跳过「必然会被补齐」的必填校验
+            "upstreamVariables": list(upstream_variables_of(self.code)),
             "features": features_of(self.code, self),
         }
 
@@ -451,3 +453,30 @@ def label_of(capability: str) -> str:
 
 def spec_of(capability: str) -> CapabilitySpec | None:
     return CAPABILITIES.get(capability)
+
+
+#: 接力执行时「上一步产出可以填进来」的变量白名单（按能力声明）。
+#:
+#: 只列语义上真的能承接上游产出的字段：`bugTitle`、`sqlContent`、`logContent`
+#: 这类短字段或原始输入塞一段结论只会造成语义污染，因此不列。
+UPSTREAM_VARIABLES: dict[str, tuple[str, ...]] = {
+    CAP_TESTPOINT_GENERATION: ("requirement",),
+    CAP_CASE_GENERATION: ("requirement",),
+    CAP_XMIND_TO_CASE: ("xmindOutline",),
+    CAP_CASE_REVIEW: ("requirement", "cases"),
+    CAP_CASE_PATCH: ("casesJson",),
+    CAP_API_TEST_DESIGN: ("apiDescription",),
+    CAP_AUTOMATION_SCRIPT: ("scenario",),
+    CAP_PERFORMANCE_SCRIPT: ("scenario",),
+    CAP_BUG_ANALYSIS: ("bugDescription",),
+    CAP_BUG_CLASSIFICATION: ("bugDescription",),
+    CAP_REGRESSION_GENERATION: ("changeScope",),
+    CAP_RISK_ASSESSMENT: ("changeScope",),
+    CAP_TEST_PLAN: ("requirementSummary",),
+    CAP_REPORT_GENERATION: ("caseSummary", "bugSummary"),
+}
+
+
+def upstream_variables_of(capability: str) -> tuple[str, ...]:
+    """取某能力可被上一步产出填充的变量；未声明返回空元组。"""
+    return UPSTREAM_VARIABLES.get(capability, ())

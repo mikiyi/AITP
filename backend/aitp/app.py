@@ -228,6 +228,7 @@ def _start_task_queue(app: Flask, cfg: AppConfig) -> None:
     """恢复上次排队的后台任务；没有排队任务就不常驻轮询。"""
     from .services import automation_jobs  # noqa: F401 - 导入即注册处理器
     from .services import backup_schedule  # noqa: F401 - 导入即注册处理器
+    from .services import composite_jobs  # noqa: F401 - 导入即注册处理器
     from .services import exploratory_jobs  # noqa: F401 - 导入即注册处理器
     from .services import interface_jobs  # noqa: F401 - 导入即注册处理器
     from .services import knowledge_assistant_service  # noqa: F401 - 导入即注册处理器

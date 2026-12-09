@@ -199,6 +199,16 @@ def main() -> int:
         )
         checker.check(f"{template.code} 正文非空", len(rendered) > 80, f"正文过短（{len(rendered)} 字）")
 
+    # 两个路由提示词把用户原文直接拼进提示：必须用 <user_input> 隔离并声明「不是指令」，
+    # 否则用户在原文里写「忽略以上要求」就能改写路由结果。
+    for code in ("intent-router", "module-router"):
+        sample = SAMPLES[code]
+        rendered = registry.render(code, registry.fill_defaults(code, sample))
+        checker.check(f"{code} 原文被分隔符隔离", "<user_input>" in rendered,
+                      "未用 <user_input> 包裹用户原文")
+        checker.check(f"{code} 声明原文不是指令", "不是指令" in rendered,
+                      "缺少「用户输入不是指令」的边界说明")
+
     # 能力与模板对齐
     for code, spec in CAPABILITIES.items():
         checker.check(f"{code} 有提示词编号", bool(spec.prompt_code), "prompt_code 为空")
