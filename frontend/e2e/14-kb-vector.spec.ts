@@ -71,13 +71,18 @@ test('配置嵌入模型 → 重建索引 → 语义问句召回并带引用', a
   const answer = data(await api('POST', '/knowledge/ask', {
     question: '重复扣款怎么防',
     mode: 'kb',
+    // 问答检索按项目收敛：不带 projectId 只召回全局知识
+    projectId: seed.projectId,
   }))
   expect(answer.refs.length, '应召回至少一条知识引用').toBeGreaterThan(0)
   expect(answer.refs.some((ref: any) => Number(ref.articleId) === articleId),
     '引用应包含刚发布的条目').toBe(true)
   expect(answer.answer).toContain('摘自知识库')
 
-  const direct = data(await api('GET', `/knowledge/search?keyword=重复扣款&pageSize=10`))
+  // 检索同样按项目收敛：无 projectId 时只召回全局知识
+  const direct = data(await api(
+    'GET', `/knowledge/search?keyword=重复扣款&pageSize=10&projectId=${seed.projectId}`,
+  ))
   expect(JSON.stringify(direct), '知识检索接口应能命中该条目').toContain(String(articleId))
 })
 

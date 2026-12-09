@@ -102,6 +102,12 @@ class KnowledgeVersionRepository(BaseRepository):
             raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "版本不存在")
         if snapshot["review_status"] != VERSION_STATUS_PENDING:
             raise AppError(ErrorCode.ILLEGAL_OPERATION, "该版本已审核，无需重复操作")
+        # 撤销是终态：已撤销条目的待审版本不能借审核悄悄复活，必须先显式恢复条目
+        article = self.conn.execute(
+            "SELECT review_status FROM biz_knowledge_article WHERE id = ?", (article_id,)
+        ).fetchone()
+        if article is not None and str(article["review_status"] or "") == "revoked":
+            raise AppError(ErrorCode.ILLEGAL_OPERATION, "条目已撤销，需先恢复条目再发布版本")
 
         now = utcnow_iso()
         self.conn.execute(

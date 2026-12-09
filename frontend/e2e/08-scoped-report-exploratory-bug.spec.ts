@@ -15,6 +15,10 @@ test('探索异常一键登记缺陷：按钮变缺陷链接，接口回写 bugI
   await anomalyRow.waitFor()
   await expect(anomalyRow.getByRole('button', { name: '登记缺陷' })).toBeVisible()
   await anomalyRow.getByRole('button', { name: '登记缺陷' }).click()
+  // 登记会同时通过待审草稿，需二次确认
+  const confirmBox = page.locator('.el-message-box', { hasText: '同时通过该步骤待审的缺陷草稿' })
+  await expect(confirmBox).toBeVisible()
+  await confirmBox.getByRole('button', { name: '登记缺陷' }).click()
 
   await expect(page.locator('.el-message', { hasText: '已登记缺陷 AI_BUG-' })).toBeVisible({ timeout: 10_000 })
   await expect(anomalyRow.locator('button', { hasText: 'AI_BUG-' })).toBeVisible({ timeout: 10_000 })

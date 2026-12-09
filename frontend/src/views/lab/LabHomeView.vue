@@ -25,9 +25,22 @@
         style="width: 260px"
       />
       <el-checkbox v-model="favoriteOnly">只看收藏</el-checkbox>
-      <span class="muted">共 {{ filteredCapabilities.length }} 个能力</span>
+      <span v-if="!labStore.loading && !labStore.error" class="muted">共 {{ filteredCapabilities.length }} 个能力</span>
     </div>
 
+    <el-result
+      v-if="labStore.error"
+      icon="error"
+      title="能力目录加载失败"
+      :sub-title="labStore.error"
+    >
+      <template #extra>
+        <el-button type="primary" :loading="labStore.loading" @click="retryLoad">重试</el-button>
+      </template>
+    </el-result>
+    <div v-else-if="labStore.loading && !capabilities.length" v-loading="true" class="lab-loading" />
+
+    <template v-else>
     <section v-for="group in groups" :key="group.category" class="lab-section">
       <div class="lab-section__head">
         <span class="lab-section__title">{{ group.title }}</span>
@@ -144,6 +157,7 @@
         </button>
       </div>
     </section>
+    </template>
   </div>
 </template>
 
@@ -280,6 +294,10 @@ function open(code: string): void {
   void router.push(`/lab/${code}`)
 }
 
+function retryLoad(): void {
+  void labStore.loadCapabilities(true)
+}
+
 onMounted(() => {
   void labStore.loadCapabilities()
 })
@@ -288,6 +306,10 @@ onMounted(() => {
 <style scoped>
 .lab-entry {
   margin-bottom: 16px;
+}
+
+.lab-loading {
+  min-height: 200px;
 }
 
 .lab-section {

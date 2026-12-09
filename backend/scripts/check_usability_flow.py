@@ -154,7 +154,10 @@ def section_backend(api: Api, conn: sqlite3.Connection) -> None:
                ErrorCode.PARAM_ERROR, {"status": "passed"})
 
     scenario = api.data("POST", f"{V1}/api-scenarios", {
-        "projectId": pid, "name": "停用场景", "scenarioType": "api", "status": "disabled", "steps": [],
+        "projectId": pid, "name": "停用场景", "scenarioType": "api", "status": "disabled",
+        # 场景保存要求至少一步；这里只验证「停用不能执行」，步骤不会跑到
+        "steps": [{"name": "占位", "type": "interface",
+                   "extra": {"请求方式": "GET", "接口URL": "/health"}}],
     })
     api.expect("停用场景不能绕过页面直接执行", "POST",
                f"{V1}/api-scenarios/{int(scenario['id'])}/run?projectId={pid}",
@@ -333,6 +336,21 @@ def section_frontend() -> None:
                  "views/exploratory/ExploratoryListView.vue",
                  "views/settings/DocTemplateSettingsView.vue"):
         check(f"列表分页支持每页条数：{view}", "page-sizes" in source(view))
+
+    # 第五批 P0：Web 场景校验、看板回写主键、入池项目归属
+    scenario_view = source("views/automation/ApiScenarioView.vue")
+    check("Web 场景保存支持浏览器动作",
+          "s.type === 'browser'" in scenario_view
+          and "s.action !== 'type'" in scenario_view
+          and "step.action === 'type'" in scenario_view)
+    plan_overview = source("views/execution/PlanOverviewPanel.vue")
+    check("计划看板拖拽按轮次用例 id 回写",
+          "recordCase(kanbanRunId.value, item.id" in plan_overview)
+    knowledge_view_src = source("views/knowledge/KnowledgeView.vue")
+    add_dialog = source("components/AddToKnowledgeDialog.vue")
+    check("手工录入与通用入池带当前项目",
+          "projectId: appStore.currentProjectId" in knowledge_view_src
+          and "projectId: appStore.currentProjectId" in add_dialog)
 
     eval_view = source("views/eval/EvalView.vue")
     eval_constants = source("constants/eval.ts")

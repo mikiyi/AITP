@@ -11,7 +11,7 @@ from ..repositories.release_gate_repo import ReleaseGateRepository, gate_summary
 from ..services import audit_service, notification_service, release_gate_service
 from .helpers import (
     attach_version_codes, audit, body, commit, db, guard_project_scope, keyword_of,
-    page_args, page_payload, path_int, project_scope, query_filters,
+    page_args, page_payload, path_int, project_scope, query_filters, scope_arg,
 )
 
 bp = Blueprint("release_gates", __name__)
@@ -45,6 +45,7 @@ def get_gate(pk: str) -> Response:
     row = repo.get_detail(path_int(pk))
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "发布准入记录不存在")
+    guard_project_scope(row, scope_arg(), "发布准入记录")
     payload = gate_summary(row)
     return ok(attach_version_codes(conn, [payload])[0])
 

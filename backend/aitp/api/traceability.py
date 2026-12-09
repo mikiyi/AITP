@@ -15,7 +15,9 @@ from ..common.validators import optional_int, require_int
 from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..services import audit_service, tabular_export, traceability_service
-from .helpers import audit, db, download_response, require_project, tabular_format_of
+from .helpers import (
+    audit, db, download_response, require_project, scope_arg, tabular_format_of,
+)
 
 bp = Blueprint("traceability", __name__)
 
@@ -297,6 +299,10 @@ def module_drill(module_id: str) -> Response:
         (target,),
     ).fetchone()
     if node_row is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "功能点不存在或已删除")
+    # 跨项目下钻一律按「不存在」处理；projectId 保持可选，兼容内部直调
+    scope = scope_arg()
+    if scope is not None and int(node_row["project_id"] or 0) != int(scope):
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "功能点不存在或已删除")
     include_subtree = str(request.args.get("includeSubtree") or "1") not in ("0", "false")
     nodes = _module_nodes(conn, int(node_row["project_id"]))

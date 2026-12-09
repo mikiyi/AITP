@@ -85,9 +85,16 @@
           <ReferenceRefs :refs="row.refs" :used="row.referenced" />
         </template>
         <template #status="{ row }">
-          <el-tag :type="row.status === 'ready' ? 'success' : 'info'" size="small" effect="plain">
-            {{ row.status === 'ready' ? '启用' : '停用' }}
-          </el-tag>
+          <el-switch
+            :model-value="row.status === 'ready'"
+            :loading="statusBusy === row.id"
+            :disabled="statusBusy !== null && statusBusy !== row.id"
+            size="small"
+            inline-prompt
+            active-text="启用"
+            inactive-text="停用"
+            @change="(value: string | number | boolean) => toggleStatus(row, Boolean(value))"
+          />
         </template>
         <template #actions="{ row }">
           <el-button link type="primary" @click.stop="openEdit(row)">编辑</el-button>
@@ -879,6 +886,24 @@ async function confirmProdEnv(row: AutomationScript): Promise<boolean> {
 }
 
 const executingId = ref<number | null>(null)
+/** 正在切换启用/停用的脚本；接口是局部更新，只传 status。 */
+const statusBusy = ref<number | null>(null)
+
+async function toggleStatus(row: AutomationScript, enabled: boolean): Promise<void> {
+  if (statusBusy.value !== null) {
+    return
+  }
+  statusBusy.value = row.id
+  try {
+    const updated = await automationApi.update(row.id, { status: enabled ? 'ready' : 'disabled' })
+    row.status = updated.status
+    ElMessage.success(enabled ? '脚本已启用' : '脚本已停用')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '切换脚本状态失败')
+  } finally {
+    statusBusy.value = null
+  }
+}
 
 async function execute(row: AutomationScript): Promise<void> {
   if (executingId.value !== null) {
@@ -917,6 +942,10 @@ async function batchExecute(rows: Record<string, unknown>[]): Promise<void> {
   }
   const scripts = rows as unknown as AutomationScript[]
   if (!scripts.length) {
+    return
+  }
+  if (scripts.length > 20) {
+    ElMessage.warning(`一次最多批量执行 20 个脚本，当前已选 ${scripts.length} 个，请分批执行`)
     return
   }
   const prodCount = scripts.filter(

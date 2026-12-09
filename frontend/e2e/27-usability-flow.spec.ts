@@ -294,7 +294,12 @@ test('停用场景按钮不可点，直接调用执行接口也被后端拒绝',
   const projectName = `E2E 停用场景 ${stamp()}`
   const projectId = await newProject(projectName)
   const scenario = data(await api('POST', '/api-scenarios', {
-    projectId, name: '禁止执行的停用场景', scenarioType: 'api', status: 'disabled', steps: [],
+    projectId,
+    name: '禁止执行的停用场景',
+    scenarioType: 'api',
+    status: 'disabled',
+    // 场景保存要求至少一步；这里用停用状态验证「不可执行」，步骤不会被真正跑到
+    steps: [{ name: '探针请求', type: 'interface', extra: { 请求方式: 'GET', 接口URL: '/health' } }],
   }))
   const rejected = await api('POST', `/api-scenarios/${scenario.id}/run?projectId=${projectId}`, {})
   expect(rejected.code).not.toBe(200000)

@@ -192,6 +192,11 @@ def run_adopt_and_state_checks(
           and str(log[0]["to_status"]) == "approved",
           str([dict(item) for item in log]))
 
+    # 深链/刷新还原已采纳态：详情接口必须回传已完成的采纳目标
+    detail = api.data("GET", f"/api/v1/ai-records/{record_id}")
+    adopted_targets = [str(item.get("target")) for item in detail.get("adoptions") or []]
+    check("详情-回传已采纳目标供深链还原", "case" in adopted_targets, str(adopted_targets))
+
     # 幂等重复提交：同状态不覆盖首次意见
     repeat = api.data("POST", f"/api/v1/ai-records/{record_id}/review",
                       {"projectId": project_id, "status": "approved",

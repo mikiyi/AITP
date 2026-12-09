@@ -3,6 +3,7 @@
     v-model="visible"
     fullscreen
     :show-close="false"
+    :before-close="handleClose"
     destroy-on-close
     class="rw"
   >
@@ -333,7 +334,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, InfoFilled, Plus, RefreshRight } from '@element-plus/icons-vue'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
-import { labApi } from '@/api'
+import { labApi, taskApi } from '@/api'
 import { useBadgeStore } from '@/stores/badges'
 import { CASE_PRIORITY_OPTIONS, CASE_TYPE_OPTIONS } from '@/constants/enums'
 import { useAppStore } from '@/stores/app'
@@ -383,6 +384,8 @@ const questions = ref<PipelineOpenQuestion[]>([])
 const criteria = ref<PipelineCriterion[]>([])
 const drafts = ref<DraftRow[]>([])
 const waiveReason = ref('')
+// 打开弹窗时的内容快照，用来判断逐条判定/澄清/草稿是否有未保存修改
+const baseline = ref('')
 const diff = ref<PipelineRunDiff | null>(null)
 const diffLoading = ref(false)
 const adoptVisible = ref(false)
@@ -457,6 +460,19 @@ const summary = computed(() => {
 const pendingQuestions = computed(() => questions.value.filter(
   (row) => row.status !== 'clarified' && row.status !== 'ignored',
 ).length)
+/** 当前编辑态快照：任一字段变化即视为有未保存修改。 */
+function stateSignature(): string {
+  return JSON.stringify({
+    items: items.value.map((row) => [row.id, row.decision ?? 'pending', row.note ?? '']),
+    questions: questions.value.map((row) => [row.id ?? '', row.question ?? '', row.answer ?? '', row.status ?? '']),
+    criteria: criteria.value.map((row) => [row.id ?? '', row.text ?? '', row.checked ?? false]),
+    drafts: drafts.value.map((row) => [
+      row._baselineTitle ?? '', row.title ?? '', row.caseType ?? '', row.priority ?? '',
+      row.preconditions ?? '', row.stepText ?? '', row.expectedResult ?? '',
+    ]),
+  })
+}
+const hasUnsaved = computed(() => baseline.value !== '' && stateSignature() !== baseline.value)
 const itemGroups = computed(() => {
   const groups: Array<{ dimension: string; items: PipelineReviewItem[] }> = []
   for (const item of plainItems.value) {
@@ -573,6 +589,7 @@ function fillState(detail: PipelineRun): void {
     stepText: stepsToText(draft.steps),
   }))
   diff.value = null
+  baseline.value = stateSignature()
 }
 
 function applyRun(detail: PipelineRun): void {
@@ -874,11 +891,18 @@ async function rerun(): Promise<void> {
   }
   saving.value = true
   try {
-    const detail = await labApi.rerunPipelineRun(run.value.id, requireProjectId(), {
+    const resp = await labApi.rerunPipelineRun(run.value.id, requireProjectId(), {
       reuseRevisions: true,
+      async: true,
     })
+    const detail = 'queued' in resp
+      ? await waitRerunTask(Number(resp.task.id), requireProjectId())
+      : resp
+    if (!detail) {
+      return
+    }
     emit('rerun', detail)
-    close()
+    forceClose()
     ElMessage.success(`已发起第 ${detail.revisionRound ?? 2} 轮`)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '重跑失败')
@@ -887,8 +911,57 @@ async function rerun(): Promise<void> {
   }
 }
 
-function close(): void {
+/** 轮询重跑任务：成功后返回新运行详情，失败/取消提示后返回 null。 */
+async function waitRerunTask(taskId: number, projectId: number): Promise<PipelineRun | null> {
+  for (;;) {
+    const task = await taskApi.get(taskId)
+    if (['success', 'failed', 'cancelled'].includes(task.status)) {
+      if (task.status !== 'success') {
+        ElMessage.error(
+          task.status === 'cancelled' ? '重跑已取消' : (task.errorMessage || '重跑失败'),
+        )
+        return null
+      }
+      const runId = Number((task.result as { runId?: number } | undefined)?.runId || 0)
+      if (!runId) {
+        ElMessage.error('任务完成但没有回传流水线运行号')
+        return null
+      }
+      return labApi.pipelineRun(runId, projectId)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+  }
+}
+
+/** 关闭前拦截：有未保存修改时二次确认，避免逐条判定/澄清/草稿被直接丢弃。 */
+async function handleClose(done: () => void): Promise<void> {
+  if (!hasUnsaved.value) {
+    done()
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      '逐条判定、澄清或用例草稿还有未保存的修改，关闭后这些修改会丢失。',
+      '有未保存的修改',
+      {
+        confirmButtonText: '仍要关闭',
+        cancelButtonText: '继续编辑',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  done()
+}
+
+/** 内部流程已自行处理保存/重跑，直接关闭不再弹确认。 */
+function forceClose(): void {
   visible.value = false
+}
+
+function close(): void {
+  void handleClose(forceClose)
 }
 </script>
 

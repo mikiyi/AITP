@@ -576,11 +576,14 @@ export const apiScenarioApi = {
   update: (id: number, body: Record<string, unknown>) => put<ApiScenario>(`/api-scenarios/${id}`, body),
   remove: (id: number) => del(`/api-scenarios/${id}`),
   copy: (id: number) => post<ApiScenario>(`/api-scenarios/${id}/copy`, {}),
-  /** 执行场景：projectId 走 query（服务端作用域校验只读 query 参数）。 */
+  /** 执行场景：projectId 走 query（服务端作用域校验只读 query 参数）。
+   * 传 async=true 走任务队列，立即返回 task；不传则同步返回完整轨迹。 */
   run: (id: number, body: Record<string, unknown> = {}) => {
     const projectId = getRequestProjectId()
     const suffix = projectId ? `?projectId=${projectId}` : ''
-    return post<ApiScenarioRunResult>(`/api-scenarios/${id}/run${suffix}`, body)
+    return post<ApiScenarioRunResult | { queued: boolean; task: QueueTask }>(
+      `/api-scenarios/${id}/run${suffix}`, body,
+    )
   },
   runs: (id: number, query: Record<string, unknown> = {}) =>
     get<PagePayload<ApiScenarioRunRecord>>(`/api-scenarios/${id}/runs`, query as never),
@@ -817,6 +820,7 @@ export const knowledgeApi = {
     mode: 'kb' | 'llm' | 'hybrid'
     sessionId?: number | null
     attachmentIds?: string[]
+    projectId?: number | null
   }) =>
     postLong<KnowledgeAnswer>('/knowledge/ask', body),
   /** 问答助手历史：默认最近一条会话，页面挂载时回放，换菜单/重启后不丢问答。 */
@@ -869,20 +873,23 @@ export const knowledgeApi = {
   listArticles: (query: Record<string, unknown> = {}) =>
     get<PagePayload<KnowledgeArticle>>('/knowledge/articles', query as never),
   exportArticlesUrl: (query: Record<string, unknown>) => exportUrl('knowledge/articles/export', query),
-  getArticle: (id: number) => get<KnowledgeArticle>(`/knowledge/articles/${id}`),
+  getArticle: (id: number) => get<KnowledgeArticle>(`/knowledge/articles/${id}${projectQuery()}`),
   updateArticle: (id: number, body: Record<string, unknown>) =>
     put<KnowledgeArticle>(`/knowledge/articles/${id}`, body),
   removeArticle: (id: number) => del(`/knowledge/articles/${id}`),
   revokeArticle: (id: number) => post(`/knowledge/articles/${id}/revoke`),
   restoreArticle: (id: number) => post(`/knowledge/articles/${id}/restore`),
-  listVersions: (id: number) => get<KnowledgeVersion[]>(`/knowledge/articles/${id}/versions`),
+  listVersions: (id: number) =>
+    get<KnowledgeVersion[]>(`/knowledge/articles/${id}/versions${projectQuery()}`),
   getVersion: (id: number, version: number) =>
-    get<KnowledgeVersion>(`/knowledge/articles/${id}/versions/${version}`),
+    get<KnowledgeVersion>(`/knowledge/articles/${id}/versions/${version}${projectQuery()}`),
   diffVersions: (id: number, from: number, to: number) =>
-    get(`/knowledge/articles/${id}/diff`, { from, to }),
+    get(`/knowledge/articles/${id}/diff`, {
+      from, to, ...(getRequestProjectId() ? { projectId: getRequestProjectId() } : {}),
+    }),
   reviewVersion: (id: number, version: number, action: 'approve' | 'reject', comment = '') =>
     post(`/knowledge/articles/${id}/versions/${version}/review`, { action, comment }),
-  listRefs: (id: number) => get<KnowledgeRef[]>(`/knowledge/articles/${id}/refs`),
+  listRefs: (id: number) => get<KnowledgeRef[]>(`/knowledge/articles/${id}/refs${projectQuery()}`),
   /** GAP-42：提升为全局知识，保留来源项目。 */
   promoteArticle: (id: number, operator = '') =>
     post(`/knowledge/articles/${id}/promote`, { operator }),
@@ -1057,7 +1064,9 @@ export const labApi = {
     versionId?: number | null
     /** 去重口径：null/缺省跟随功能点配置，mark=仅标记，increment=摘除完全重复。 */
     dedupMode?: 'mark' | 'increment' | null
-  }) => postLong<PipelineRun>('/lab/pipeline/runs', body),
+    /** 长任务范式：true 时入队并返回任务号，前端轮询任务详情 */
+    async?: boolean
+  }) => post<PipelineRun | { queued: boolean; task: QueueTask }>('/lab/pipeline/runs', body),
   /** 按项目列流水线运行。 */
   pipelineRuns: (
     projectId: number,
@@ -1120,8 +1129,11 @@ export const labApi = {
       gateMode?: 'warn' | 'block'
       dedupMode?: 'mark' | 'increment' | null
       profileId?: number | null
+      async?: boolean
     } = {},
-  ) => postLong<PipelineRun>(`/lab/pipeline/runs/${id}/rerun`, { projectId, ...body }),
+  ) => post<PipelineRun | { queued: boolean; task: QueueTask }>(
+    `/lab/pipeline/runs/${id}/rerun`, { projectId, ...body },
+  ),
   /** 两轮运行差异：草稿增改删 + 测试点增删 + 人工介入程度。 */
   pipelineDiff: (id: number, projectId: number, compareTo: number) =>
     get<PipelineRunDiff>(`/lab/pipeline/runs/${id}/diff`, { projectId, compareTo } as never),

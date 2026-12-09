@@ -350,6 +350,13 @@ async function generate(): Promise<void> {
     ElMessage.warning('请选择文件格式')
     return
   }
+  // 功能点必须属于当前项目：切项目后如果没清掉旧功能点，这里直接拦下
+  if (moduleId.value != null && labStore.moduleOptions.length
+    && !labStore.moduleOptions.some((item) => item.id === moduleId.value)) {
+    moduleId.value = null
+    ElMessage.warning('所选功能点不属于当前项目，请重新选择')
+    return
+  }
   const bytes = sizeBytes.value
   if (bytes !== null && bytes <= 0) {
     ElMessage.warning('文件大小必须大于 0')
@@ -423,10 +430,12 @@ watch(
   },
 )
 
-// 项目是全局切换的，批次列表跟着换，否则会看到别的项目的批次
+// 项目是全局切换的，批次列表跟着换，否则会看到别的项目的批次；
+// 功能点也属于项目，不清掉会提交报「功能点不属于项目」
 watch(
   () => appStore.currentProjectId,
   () => {
+    moduleId.value = null
     current.value = null
     tableRef.value?.reload()
   },

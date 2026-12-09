@@ -104,6 +104,21 @@ class AIRecordRepository(BaseRepository):
         row["usage"] = loads(row.pop("usage_json", None), {}) or {}
         row["steps"] = loads(row.pop("steps_json", None), []) or []
         row["mask"] = mask_of(loads(row.pop("mask_json", None), {}))
+        # 已完成的采纳目标：深链/刷新时前端据此还原「已采纳」禁用态。
+        # payload_json = '{}' 是 claim_adoption 的处理中占位，不能算已采纳。
+        adoption_rows = self.conn.execute(
+            "SELECT target, payload_json, updated_at FROM biz_ai_record_adoption"
+            " WHERE record_id = ? AND payload_json != '{}' ORDER BY updated_at, id",
+            (pk,),
+        ).fetchall()
+        row["adoptions"] = [
+            {
+                "target": str(item["target"]),
+                "payload": loads(item["payload_json"], {}) or {},
+                "updatedAt": item["updated_at"],
+            }
+            for item in adoption_rows
+        ]
         return row
 
     def decorate(self, row: RowDict, *, full: bool = False) -> dict[str, Any]:
@@ -143,6 +158,8 @@ class AIRecordRepository(BaseRepository):
             "context": row.get("context") or loads(row.get("context_json"), {}) or {},
             "schema": row.get("schema") or loads(row.get("schema_json"), {}) or {},
             "dedup": row.get("dedup") or loads(row.get("dedup_json"), {}) or {},
+            # 详情接口会先在 get_detail 里补 adoptions；列表复用 decorate 时这里是空数组，不产生额外查询
+            "adoptions": row.get("adoptions") or [],
             "cost": _cost_of(row),
             "createdAt": row.get("created_at"),
             "updatedAt": row.get("updated_at"),

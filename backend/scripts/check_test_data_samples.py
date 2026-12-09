@@ -188,6 +188,7 @@ def main() -> int:
         status, body = api.upload(f"{base}/samples", {
             "projectId": str(project_b_id), "name": "B 项目样本", "schemeId": str(scheme_b["id"]),
         }, "b.csv", b"phone\n13700137000\n")
+        sample_b = body.get("data") or {}
         check("B 项目样本导入成功", status == 200 and body.get("code") == ErrorCode.SUCCESS,
               str(body)[:160])
 
@@ -215,15 +216,20 @@ def main() -> int:
         check("清理不跨项目：B 项目样本保留", kept_b == 1, f"B 项目剩余 {kept_b} 条")
         conn.close()
 
-        cleaned_b = api.ok("POST", f"{base}/samples/cleanup", json={"projectId": project_b_id})
+        # 列表加载自动清理：必须真正提交软删，不能出现「文件已删但记录还在」
+        listed_b = api.ok("GET", f"{base}/samples?projectId={project_b_id}")
         conn = sqlite3.connect(workdir / "sample.db")
         left_b = conn.execute(
             "SELECT COUNT(*) FROM biz_test_data_sample WHERE project_id = ? AND is_deleted = 0",
             (project_b_id,),
         ).fetchone()[0]
         conn.close()
-        check("B 项目清理后样本清空", cleaned_b["count"] == 1 and left_b == 0,
-              str(cleaned_b))
+        check("列表触发自动清理后记录已软删、列表为空",
+              left_b == 0 and listed_b["list"] == [],
+              f"left={left_b} list={listed_b['list']}")
+        check("列表自动清理后副本目录已删",
+              not (workdir / "samples" / str(sample_b.get("id"))).exists(),
+              str(workdir / "samples" / str(sample_b.get("id"))))
 
         api.ok("DELETE", f"{base}/mask-schemes/{scheme_id}?projectId={project_id}")
         check("样本删完后方案可删除", True)

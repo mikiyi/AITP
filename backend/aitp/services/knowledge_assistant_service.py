@@ -153,11 +153,27 @@ def egress_plan(mode: str) -> dict[str, Any]:
     }
 
 
-def _published_assistant(conn: sqlite3.Connection, limit: int = 200) -> list[dict[str, Any]]:
+def _scope_clause(project_id: int | None) -> tuple[str, list[Any]]:
+    """项目作用域条件：None 表示全局条目，否则精确匹配项目。"""
+    if project_id is None:
+        return "project_id IS NULL", []
+    return "project_id = ?", [int(project_id)]
+
+
+def _published_assistant(
+    conn: sqlite3.Connection, limit: int = 200, *,
+    project_id: int | None = None, scoped: bool = False,
+) -> list[dict[str, Any]]:
+    where = ("is_deleted = 0 AND review_status = 'published' AND source_type = ?")
+    params: list[Any] = [SOURCE_ASSISTANT]
+    if scoped:
+        clause, scope_params = _scope_clause(project_id)
+        where += f" AND {clause}"
+        params.extend(scope_params)
     rows = conn.execute(
-        "SELECT * FROM biz_knowledge_article WHERE is_deleted = 0 AND review_status = 'published'"
-        " AND source_type = ? ORDER BY updated_at DESC LIMIT ?",
-        (SOURCE_ASSISTANT, limit),
+        f"SELECT * FROM biz_knowledge_article WHERE {where}"
+        " ORDER BY updated_at DESC LIMIT ?",
+        [*params, limit],
     ).fetchall()
     return [dict(row) for row in rows]
 
@@ -631,16 +647,23 @@ def get_archive_detail(conn: sqlite3.Connection, archive_id: int) -> dict[str, A
 
 # ---------------- 自动整理 ----------------
 
-def _reset_state(conn: sqlite3.Connection, status: str) -> None:
+def _reset_state(conn: sqlite3.Connection, status: str, *,
+                 project_id: int | None = None, scoped: bool = False) -> None:
+    where = "source_type = ? AND is_deleted = 0"
+    params: list[Any] = [status, utcnow_iso(), SOURCE_ASSISTANT]
+    if scoped:
+        clause, scope_params = _scope_clause(project_id)
+        where += f" AND {clause}"
+        params.extend(scope_params)
     conn.execute(
         "UPDATE biz_knowledge_article SET organize_status = ?, organize_task_id = NULL,"
-        " updated_at = ? WHERE source_type = ? AND is_deleted = 0",
-        (status, utcnow_iso(), SOURCE_ASSISTANT),
+        f" updated_at = ? WHERE {where}",
+        params,
     )
 
 
 def submit_organize(conn: sqlite3.Connection, article_id: int) -> dict[str, Any]:
-    """为一篇问答助手条目发起自动整理；实际的整理范围是全部助手来源条目。"""
+    """为一篇问答助手条目发起自动整理；整理范围限定在该条目所属项目（含全局条目）。"""
     article = KnowledgeRepository(conn).get(article_id)
     if not article:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
@@ -648,11 +671,13 @@ def submit_organize(conn: sqlite3.Connection, article_id: int) -> dict[str, Any]
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "只有来源为知识库问答助手的条目才需要自动整理")
     if article.get("review_status") != "published":
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "只有已发布的条目才能自动整理")
+    project_id = int(article["project_id"]) if article.get("project_id") else None
+    clause, scope_params = _scope_clause(project_id)
 
     running = conn.execute(
         "SELECT COUNT(*) FROM biz_knowledge_article WHERE is_deleted = 0 AND source_type = ?"
-        " AND organize_status = ?",
-        (SOURCE_ASSISTANT, ORGANIZE_RUNNING),
+        f" AND organize_status = ? AND {clause}",
+        (SOURCE_ASSISTANT, ORGANIZE_RUNNING, *scope_params),
     ).fetchone()[0]
     if int(running) > 0:
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "已有自动整理任务在后台执行，请等它结束")
@@ -661,14 +686,14 @@ def submit_organize(conn: sqlite3.Connection, article_id: int) -> dict[str, Any]
         conn,
         kind=KIND_ORGANIZE,
         title=ORGANIZE_TASK_TITLE,
-        payload={"articleId": article_id},
+        payload={"articleId": article_id, "projectId": project_id},
         priority=120,
     )
     task_id = int(task.get("id") or 0)
     conn.execute(
         "UPDATE biz_knowledge_article SET organize_status = ?, organize_task_id = ?, updated_at = ?"
-        " WHERE is_deleted = 0 AND source_type = ? AND review_status = 'published'",
-        (ORGANIZE_RUNNING, task_id, utcnow_iso(), SOURCE_ASSISTANT),
+        f" WHERE is_deleted = 0 AND source_type = ? AND review_status = 'published' AND {clause}",
+        (ORGANIZE_RUNNING, task_id, utcnow_iso(), SOURCE_ASSISTANT, *scope_params),
     )
     conn.commit()
     return {"task": task, "taskId": task_id}
@@ -828,8 +853,11 @@ def _apply(conn: sqlite3.Connection, rows: list[dict[str, Any]],
 def run_organize(conn: sqlite3.Connection, task: dict[str, Any],
                  payload: dict[str, Any], db_path: Any) -> dict[str, Any]:
     task_id = int(task["id"])
+    project_id = payload.get("projectId")
+    project_id = int(project_id) if project_id not in (None, "") else None
+    clause, scope_params = _scope_clause(project_id)
     try:
-        rows = _published_assistant(conn)
+        rows = _published_assistant(conn, project_id=project_id, scoped=True)
         if not rows:
             raise AppError(ErrorCode.ILLEGAL_OPERATION, "没有可整理的问答助手条目")
         blocks = [
@@ -854,8 +882,9 @@ def run_organize(conn: sqlite3.Connection, task: dict[str, Any],
         now = utcnow_iso()
         conn.execute(
             "UPDATE biz_knowledge_article SET organize_status = ?, organize_at = ?, updated_at = ?"
-            " WHERE is_deleted = 0 AND source_type = ? AND review_status = 'published'",
-            (ORGANIZE_DONE, now, now, SOURCE_ASSISTANT),
+            " WHERE is_deleted = 0 AND source_type = ? AND review_status = 'published'"
+            f" AND {clause}",
+            (ORGANIZE_DONE, now, now, SOURCE_ASSISTANT, *scope_params),
         )
         conn.commit()
         prompt_usage.record(conn, "knowledge-organize")
@@ -868,7 +897,7 @@ def run_organize(conn: sqlite3.Connection, task: dict[str, Any],
     except Exception:  # noqa: BLE001
         # 整理过程整体事务化；失败要把状态退回「待自动整理」，否则按钮永远卡在执行中
         conn.rollback()
-        _reset_state(conn, ORGANIZE_PENDING)
+        _reset_state(conn, ORGANIZE_PENDING, project_id=project_id, scoped=True)
         conn.commit()
         raise
 

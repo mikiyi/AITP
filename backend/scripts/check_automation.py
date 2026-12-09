@@ -507,6 +507,28 @@ def check_security(api: Api) -> None:
           str(result.get("commandLine") or "").count(" ") >= 1, str(result)[:300])
 
 
+def check_list_pagination(api: Api) -> None:
+    """脚本列表 total 必须是全量口径：不能被当前页条数覆盖，否则无法翻页。"""
+    base = f"/api/v1/automation/scripts?projectId={api.scope_project_id}"
+    all_rows = api.data("GET", f"{base}&pageSize=100")
+    all_items = all_rows.get("list") or []
+    check("脚本列表有足够样本验证分页", len(all_items) >= 2, str(len(all_items)))
+    check("脚本列表 total 等于全量条数",
+          int(all_rows.get("total") or 0) == len(all_items),
+          f"total={all_rows.get('total')} list={len(all_items)}")
+    page1 = api.data("GET", f"{base}&pageSize=1&pageNum=1")
+    check("脚本列表单页 total 仍为全量口径",
+          int(page1.get("total") or 0) == len(all_items),
+          f"total={page1.get('total')} 期望 {len(all_items)}")
+    page2 = api.data("GET", f"{base}&pageSize=1&pageNum=2")
+    check("脚本列表第二页可翻到数据", bool(page2.get("list")), str(page2)[:200])
+    referenced_total = sum(1 for item in all_items if item.get("referenced"))
+    ref_payload = api.data("GET", f"{base}&referenced=true&pageSize=1")
+    check("引用过滤后的 total 为全量命中数",
+          int(ref_payload.get("total") or 0) == referenced_total,
+          f"total={ref_payload.get('total')} 期望 {referenced_total}")
+
+
 def main() -> int:
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="aitp_automation_"))
     try:
@@ -526,6 +548,7 @@ def main() -> int:
         check_runs_list(api)
         check_run_report(api, workdir)
         check_security(api)
+        check_list_pagination(api)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 

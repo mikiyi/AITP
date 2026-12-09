@@ -29,6 +29,8 @@ export interface AssistantChatItem {
   /** 思考过程展示态（瞬态缓存 / opt-in 已保存 / 历史回放） */
   thinking?: AssistantThinking
   submitState?: 'idle' | 'submitting' | 'submitted'
+  /** 流式启动/中断失败：气泡收尾为失败态并提供重试入口 */
+  failed?: boolean
   meta?: {
     mode: AssistantMode
     modeLabel: string

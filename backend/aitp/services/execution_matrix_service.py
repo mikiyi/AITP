@@ -338,7 +338,8 @@ def matrix_summary(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, A
         " SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_cells,"
         " SUM(CASE WHEN status = 'done' AND failed > 0 THEN 1 ELSE 0 END) AS done_failed_cells,"
         " SUM(CASE WHEN status = 'done' AND failed = 0 AND total > 0 AND passed = total"
-        " THEN 1 ELSE 0 END) AS clean_done_cells"
+        " THEN 1 ELSE 0 END) AS clean_done_cells,"
+        " MAX(task_id) AS task_id"
         " FROM biz_execution_matrix_cell WHERE matrix_id = ? AND is_deleted = 0",
         (int(row["id"]),),
     ).fetchone()
@@ -375,6 +376,11 @@ def matrix_summary(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, A
         "qualityLabel": MATRIX_QUALITY_LABELS[quality],
         "cellTotal": cell_total,
         "cellDone": int(row.get("cell_done") or 0),
+        # 最近一次调度的任务号：前端据此轮询/取消，与脚本、场景、流水线保持同一范式
+        "taskId": (
+            int(cell_stats["task_id"])
+            if cell_stats is not None and cell_stats["task_id"] is not None else None
+        ),
         "summary": loads(row.get("summary_json"), {}) or {},
         "prodConfirmedBy": str(row.get("prod_confirmed_by") or ""),
         "prodConfirmedAt": row.get("prod_confirmed_at"),

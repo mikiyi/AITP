@@ -45,6 +45,7 @@ import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { knowledgeApi } from '@/api'
 import { DEFAULT_KNOWLEDGE_CATEGORY, useKnowledgeCategoryStore } from '@/stores/knowledgeCategory'
+import { useAppStore } from '@/stores/app'
 
 /**
  * 通用的「加入知识库」弹框：需求、用例、缺陷、回归、报告、自动化脚本共用。
@@ -77,6 +78,7 @@ const emit = defineEmits<{
 }>()
 
 const categoryStore = useKnowledgeCategoryStore()
+const appStore = useAppStore()
 const saving = ref(false)
 const form = reactive({
   title: '',
@@ -114,6 +116,8 @@ async function submit(): Promise<void> {
       category,
       tags: form.tags,
       moduleId: props.moduleId,
+      // 归属当前项目：避免未选功能点时落成全局条目、项目待审池看不到
+      projectId: appStore.currentProjectId ?? undefined,
       sourceType: 'manual',
       refType: props.refType || undefined,
       refId: props.refId || undefined,

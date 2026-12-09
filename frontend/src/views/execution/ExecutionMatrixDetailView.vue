@@ -1,5 +1,12 @@
 <template>
   <div class="page">
+    <DetailNotFound
+      v-if="loadFailed"
+      title="执行矩阵不存在或不属于当前项目"
+      @back="router.push({ name: 'execution-matrices' })"
+      @retry="refreshAll"
+    />
+    <template v-else>
     <div class="page-header">
       <h2 class="page-title">
         <el-button link :icon="Back" title="返回列表" @click="router.push({ name: 'execution-matrices' })">返回列表</el-button>
@@ -16,6 +23,13 @@
           :disabled="!detail || ['queued', 'running'].includes(detail.matrix.status)"
           @click="dispatch"
         >一次调度</el-button>
+        <el-button
+          v-if="detail && ['queued', 'running'].includes(detail.matrix.status) && detail.matrix.taskId"
+          type="danger"
+          plain
+          :loading="cancelling"
+          @click="cancelRun"
+        >取消执行（任务 #{{ detail.matrix.taskId }}）</el-button>
         <el-tooltip :content="compareTip" :disabled="!compareTip" placement="top">
           <span class="tip-wrap">
             <el-button
@@ -157,6 +171,7 @@
     </div>
 
     <ProdConfirmDialog ref="prodDialog" />
+    </template>
   </div>
 </template>
 
@@ -165,7 +180,9 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } fro
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back, Document, Refresh } from '@element-plus/icons-vue'
-import { executionMatrixApi, reportApi } from '@/api'
+import { executionMatrixApi, reportApi, taskApi } from '@/api'
+import { ApiError, ErrorCode } from '@/api/request'
+import DetailNotFound from '@/components/DetailNotFound.vue'
 import ProdConfirmDialog from '@/components/ProdConfirmDialog.vue'
 import { dateTimeText } from '@/utils/format'
 import type { ExecutionMatrix, MatrixCell, MatrixCompare, MatrixDetail } from '@/api/types'
@@ -178,8 +195,10 @@ const loading = ref(false)
 const compareLoading = ref(false)
 const detail = ref<MatrixDetail | null>(null)
 const compare = ref<MatrixCompare | null>(null)
+const loadFailed = ref(false)
 const creatingBugs = ref(false)
 const reporting = ref(false)
+const cancelling = ref(false)
 let poller: ReturnType<typeof setInterval> | null = null
 
 /** 对比按钮的禁用原因：disabled 按钮不触发 hover，用外层 span + tooltip 说明。 */
@@ -261,12 +280,23 @@ function verdictText(result: string | undefined): string {
   return '未执行'
 }
 
-async function loadDetail(): Promise<void> {
+async function loadDetail(): Promise<boolean> {
   loading.value = true
   try {
     detail.value = await executionMatrixApi.get(matrixId.value)
+    loadFailed.value = false
+    return true
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载矩阵失败')
+    if (err instanceof ApiError && err.code === ErrorCode.RESOURCE_NOT_FOUND) {
+      // 404/跨项目：整页空态比 toast 更有引导性，同时停掉轮询避免反复请求
+      detail.value = null
+      compare.value = null
+      loadFailed.value = true
+      stopPoller()
+    } else {
+      ElMessage.error(err instanceof Error ? err.message : '加载矩阵失败')
+    }
+    return false
   } finally {
     loading.value = false
   }
@@ -284,7 +314,12 @@ async function loadCompare(): Promise<void> {
 }
 
 async function refreshAll(): Promise<void> {
-  await Promise.all([loadDetail(), loadCompare()])
+  const ok = await loadDetail()
+  // 详情已经 404 就不要再打对比接口，否则会再弹一次错误
+  if (!ok || loadFailed.value) {
+    return
+  }
+  await loadCompare()
   const status = detail.value?.matrix.status
   if (status === 'queued' || status === 'running') {
     ensurePoller()
@@ -342,6 +377,22 @@ async function dispatchConfirmed(): Promise<void> {
     void loadDetail()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '调度失败')
+  }
+}
+
+/** 取消矩阵任务：与脚本/场景/流水线统一走任务队列的取消入口。 */
+async function cancelRun(): Promise<void> {
+  const taskId = detail.value?.matrix.taskId
+  if (!taskId) return
+  cancelling.value = true
+  try {
+    await taskApi.cancel(Number(taskId))
+    ElMessage.success('已请求取消，等待任务收尾')
+    ensurePoller()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '取消失败')
+  } finally {
+    cancelling.value = false
   }
 }
 

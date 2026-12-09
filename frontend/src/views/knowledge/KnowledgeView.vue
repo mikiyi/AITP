@@ -149,7 +149,26 @@
                 <el-option label="全部" value="all" />
                 <el-option label="已撤销（可恢复）" value="revoked" />
               </el-select>
+              <span class="muted scope-hint">{{ articleScopeHint }}</span>
               <BaseExportMenu :resolve-url="resolveArticleExportUrl" />
+            </template>
+            <template #empty="{ hasActiveFilters }">
+              <el-empty
+                :image-size="58"
+                :description="hasActiveFilters ? '没有符合当前筛选的记录' : articleEmptyText"
+              >
+                <ProjectSwitcher v-if="!appStore.currentProjectId" />
+                <el-button
+                  v-else-if="articleScope === 'global'"
+                  size="small"
+                  @click="articleScope = 'available'; reloadArticles()"
+                >
+                  查看本项目可复用知识
+                </el-button>
+                <el-button v-else size="small" @click="articleScope = 'global'; reloadArticles()">
+                  去全局知识库找找
+                </el-button>
+              </el-empty>
             </template>
             <template #ownership="{ row }">
               <div class="ownership">
@@ -245,7 +264,7 @@
               >
                 撤销
               </el-button>
-              <el-button v-else-if="!isGlobal(row)" link type="success" @click.stop="restore(row)">
+              <el-button v-else-if="row.reviewStatus === 'revoked'" link type="success" @click.stop="restore(row)">
                 恢复
               </el-button>
             </template>
@@ -439,6 +458,39 @@ function reviewStatusText(status: string): string {
 
 const articleScope = ref<'available' | 'project' | 'global' | 'all' | 'revoked'>('available')
 const keyword = ref('')
+
+/** 范围下拉旁边的说明：让「全局 / 本项目」的差异一眼可见，避免切了范围不知道在看什么。 */
+const articleScopeHint = computed(() => {
+  if (!appStore.currentProjectId) {
+    return '未选择项目：只能浏览全局知识，选择项目后可查看本项目知识'
+  }
+  switch (articleScope.value) {
+    case 'project':
+      return '仅显示归属当前项目的知识'
+    case 'global':
+      return '所有项目提升为全局的知识，可引用到本项目'
+    case 'all':
+      return '本项目与全局知识混排，按归属列区分'
+    case 'revoked':
+      return '已撤销的知识，可由本项目恢复'
+    default:
+      return '本项目自有知识 + 已引用到本项目的全局知识'
+  }
+})
+
+/** 空态文案按范围区分，避免统一显示「暂无数据」让人不知道下一步做什么。 */
+const articleEmptyText = computed(() => {
+  if (!appStore.currentProjectId) {
+    return '未选择项目：请先在顶部选择项目，或切到「全局（可复用）」浏览共享知识'
+  }
+  if (articleScope.value === 'global') {
+    return '当前没有可复用的全局知识；可切到「本项目 + 已引用」查看本项目知识'
+  }
+  if (articleScope.value === 'revoked') {
+    return '当前没有已撤销的知识'
+  }
+  return '当前范围没有知识；可切到「全局（可复用）」查找其他项目共享的知识'
+})
 const pendingCount = ref(0)
 const storageInfo = ref<KnowledgeStorage | null>(null)
 const tagCount = ref(0)
@@ -578,8 +630,10 @@ async function promoteToGlobal(row: KnowledgeArticle): Promise<void> {
   }
   try {
     await knowledgeApi.promoteArticle(row.id)
-    ElMessage.success('已提升为全局知识，来源项目已保留')
-    articleTableRef.value?.reload()
+    ElMessage.success('已提升为全局知识，已移到「全局知识」范围')
+    // 提升后条目归属变为全局，默认「本项目+已引用」列表会查不到，主动切到全局范围避免用户以为丢失
+    articleScope.value = 'global'
+    reloadArticles()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '提升失败')
   }
@@ -985,7 +1039,11 @@ async function save(): Promise<void> {
     if (category && !categoryStore.names.includes(category)) {
       await categoryStore.create(category)
     }
-    await knowledgeApi.createDraft({ ...form, category, sourceType: 'manual' })
+    await knowledgeApi.createDraft({
+      ...form, category, sourceType: 'manual',
+      // 归属当前项目：否则未选功能点时会落全局，项目待审池看不到也无法审核转正
+      projectId: appStore.currentProjectId ?? undefined,
+    })
     ElMessage.success('已进入待审核池，审核通过后才计入数字资产')
     dialogVisible.value = false
     draftTableRef.value?.reload()
@@ -1104,6 +1162,11 @@ onMounted(() => {
 
 .reuse-hint {
   margin-bottom: 10px;
+}
+
+.scope-hint {
+  margin-left: 8px;
+  font-size: 12px;
 }
 
 .ownership {

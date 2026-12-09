@@ -1626,6 +1626,8 @@ export interface AiRecord {
   latencyMs: number | null
   /** 本次调用的外发脱敏结果；没有记录时表示未脱敏。 */
   mask: MaskInfo
+  /** 已完成的采纳目标：详情接口回传，用于深链/刷新还原「已采纳」禁用态。 */
+  adoptions?: Array<{ target: string; payload: Record<string, unknown>; updatedAt: string }>
   createdAt: string
   updatedAt: string
 }
@@ -2647,7 +2649,13 @@ export interface ApiScenarioRunRecord {
   recordCount: number
   durationMs: number
   createdAt: string
-  summary: { runs: ApiScenarioRun[]; failedRecords?: unknown[] }
+  summary: {
+    runs: ApiScenarioRun[]
+    failedRecords?: unknown[]
+    /** 异步执行失败自动转缺陷时的 id / 待审草稿 id。 */
+    autoBugId?: number | null
+    autoBugDraftId?: number | null
+  }
 }
 
 export interface ApiScenarioRunResult {
@@ -3653,6 +3661,8 @@ export interface ExecutionMatrix {
   statusLabel: string
   cellTotal: number
   cellDone: number
+  /** 最近一次调度的任务号（用于轮询与取消）。 */
+  taskId: number | null
   summary: Record<string, unknown>
   prodConfirmedBy: string
   prodConfirmedAt: string | null

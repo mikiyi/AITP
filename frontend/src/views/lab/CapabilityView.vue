@@ -1449,6 +1449,27 @@ const ASSET_LABEL: Record<AssetTarget, string> = {
   sql: 'SQL 分析',
 }
 
+/** 后端采纳目标 →「已采纳：xxx」摘要；sql 在 lab.py 里会落库成 sql_analysis。 */
+const ADOPTED_TARGET_SUMMARY: Record<string, string> = {
+  requirement: '需求',
+  bug: '缺陷',
+  regression: '回归清单',
+  sql_analysis: 'SQL 分析',
+  case: '用例',
+  report: '报告草稿',
+  sql_script: '数据库脚本',
+  automation_script: '自动化脚本',
+  knowledge: '知识库待审草稿',
+}
+
+function adoptedSummaryOf(target: string, payload?: Record<string, unknown>): string {
+  if (target === 'case') {
+    const count = Number(payload?.count ?? 0)
+    return count > 0 ? `用例 × ${count}` : '用例'
+  }
+  return ADOPTED_TARGET_SUMMARY[target] ?? ''
+}
+
 const adoptAssetVisible = ref(false)
 const adoptAssetTarget = ref<AssetTarget>('requirement')
 const adoptingAsset = ref(false)
@@ -1531,7 +1552,9 @@ async function confirmAdoptAsset(): Promise<void> {
       recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success(`已添加到${ASSET_LABEL[adoptAssetTarget.value]}：${result.title}`)
-    markAdopted(adoptAssetTarget.value, ASSET_LABEL[adoptAssetTarget.value])
+    // 后端把 sql 落库成 sql_analysis，按钮禁用判断也用这个 key
+    const adoptedKey = adoptAssetTarget.value === 'sql' ? 'sql_analysis' : adoptAssetTarget.value
+    markAdopted(adoptedKey, ASSET_LABEL[adoptAssetTarget.value])
     adoptAssetVisible.value = false
     await badgeStore.load()
   } catch (err) {
@@ -3220,6 +3243,9 @@ async function loadPipelineRecord(): Promise<void> {
     reviewRequired.value = record.reviewRequired
     // 深链/刷新打开历史记录时按记录真实状态还原：驳回是终态，采纳入口必须保持禁用
     rejected.value = record.reviewStatus === 'rejected'
+    for (const item of record.adoptions ?? []) {
+      markAdopted(item.target, adoptedSummaryOf(item.target, item.payload))
+    }
     loadedRecordId.value = record.id
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载流水线产出失败')

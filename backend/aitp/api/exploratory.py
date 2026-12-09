@@ -150,7 +150,13 @@ def session_to_script(pk: str) -> Response:
         elif action == "click" and selector:
             lines.append(f"    page.click({selector!r})")
         elif action == "type" and selector:
-            lines.append(f"    page.fill({selector!r}, {str(s.get('input_masked') or '')!r})")
+            masked = str(s.get("input_masked") or "")
+            if masked == "[输入已脱敏]":
+                # 脱敏占位不能当真实值回放：留注释 + 环境变量占位，避免回放必失败
+                lines.append(f"    # {selector} 输入已脱敏，请手工补值")
+                lines.append(f"    page.fill({selector!r}, os.environ.get('AITP_SECRET_INPUT', ''))")
+            else:
+                lines.append(f"    page.fill({selector!r}, {masked!r})")
         else:
             lines.append("    page.wait_for_timeout(500)")
     lines.append("    browser.close()")

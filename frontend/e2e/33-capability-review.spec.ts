@@ -125,6 +125,14 @@ test('生成→驳回带意见→重新生成→采纳→重复采纳不重复�
   await expect(page.getByText(/已采纳 \d+ 条用例/)).toBeVisible({ timeout: 30_000 })
   await expect(page.getByRole('button', { name: '采纳为用例' }), '采纳后按钮应禁用').toBeDisabled()
 
+  // 5.1) 采纳后深链刷新：按记录真实状态还原，采纳入口不复活
+  await page.goto(`/lab/case_generation?recordId=${secondRecordId}`)
+  await expect(page.getByText(`流水线产出 · 记录 #${secondRecordId}`)).toBeVisible({ timeout: 30_000 })
+  await expect(
+    page.getByRole('button', { name: '采纳为用例', exact: true }),
+    '采纳后重新打开记录时采纳入口不应复活',
+  ).toBeDisabled()
+
   // 6) 幂等：带同一 recordId 重复采纳，不再多建资产
   const firstAdopt = data(await api('POST', '/test-cases/adopt', {
     projectId,

@@ -257,6 +257,12 @@ def create_run_from_plan(pk: str) -> Response:
     if isinstance(case_ids, list) and case_ids:
         ids = [require_int(item, "caseIds[]") for item in case_ids]
     elif preset:
+        # 预设圈选与显式筛选是两套口径：同时传会让实际入轮数量与用户筛选结果不一致
+        if _scope_filters(data.get("scope")):
+            raise AppError(
+                ErrorCode.PARAM_ERROR,
+                "筛选条件与范围预设不能同时使用，请二选一后再发起轮次",
+            )
         ids = test_round_service.resolve_scope(
             conn, project_id, version_id, preset,
             optional_int(data.get("prevRunId"), "prevRunId"),

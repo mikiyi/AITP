@@ -83,9 +83,9 @@
           <template #default="scope">{{ actionLabel(scope.row.action) }}</template>
         </el-table-column>
         <el-table-column prop="itemCount" label="条数" width="70" />
-        <el-table-column label="时间跨度" min-width="150">
+        <el-table-column label="时间跨度" min-width="330">
           <template #default="scope">
-            <span class="muted">{{ shortDate(scope.row.periodFrom) }} ~ {{ shortDate(scope.row.periodTo) }}</span>
+            <span class="muted">{{ dateTimeText(scope.row.periodFrom) }} ~ {{ dateTimeText(scope.row.periodTo) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="大小" width="90">
@@ -179,10 +179,6 @@ function typeLabel(value: string): string {
 
 function actionLabel(value: string): string {
   return ACTION_LABELS[value] || value
-}
-
-function shortDate(value: string): string {
-  return value ? value.slice(0, 10) : '-'
 }
 
 function fileSizeText(size: number): string {

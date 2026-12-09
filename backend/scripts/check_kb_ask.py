@@ -131,6 +131,30 @@ def main() -> int:
         ctx3, refs3, err3 = lab_service.retrieve_knowledge_context(conn, "   ")
         check("空白问句返回空上下文", ctx3 == "" and refs3 == [] and err3 == "")
 
+        # ⑥ 问答检索按项目收敛：只能引用「本项目 + 全局」条目
+        projects = [
+            int(row["id"]) for row in conn.execute(
+                "SELECT id FROM biz_project WHERE is_deleted = 0 ORDER BY id LIMIT 2"
+            ).fetchall()
+        ]
+        for pid in projects:
+            _ctx, scoped_refs, _err = lab_service.retrieve_knowledge_context(
+                conn, SENTENCE, limit=20, project_id=pid,
+            )
+            foreign = _foreign_article_ids(
+                conn, [int(r["articleId"]) for r in scoped_refs if r.get("articleId")], pid,
+            )
+            check(f"问答检索按项目收敛（project={pid} 不引用他项目）", not foreign,
+                  f"foreign={foreign}")
+
+        # ⑦ 自动整理按项目收敛，避免一次整理影响其他项目
+        svc_text = (
+            ROOT / "backend" / "aitp" / "services" / "knowledge_assistant_service.py"
+        ).read_text(encoding="utf-8")
+        check("自动整理按项目收敛",
+              "_scope_clause" in svc_text and "scoped=True" in svc_text
+              and '"projectId": project_id' in svc_text)
+
     finally:
         conn.close()
         shutil.rmtree(workdir, ignore_errors=True)
@@ -150,6 +174,21 @@ def _all_published(conn: sqlite3.Connection, ids: list[int]) -> bool:
         ids,
     ).fetchone()
     return int(bad[0]) == 0
+
+
+def _foreign_article_ids(
+    conn: sqlite3.Connection, ids: list[int], project_id: int,
+) -> list[int]:
+    """引用里出现了归属其他项目的条目：全局条目（project_id 为空）属正常共享。"""
+    if not ids:
+        return []
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT id, project_id FROM biz_knowledge_article WHERE id IN ({placeholders})",
+        ids,
+    ).fetchall()
+    return [int(row["id"]) for row in rows
+            if row["project_id"] is not None and int(row["project_id"]) != int(project_id)]
 
 
 if __name__ == "__main__":

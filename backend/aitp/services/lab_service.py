@@ -1567,7 +1567,8 @@ def route_input(
 # ---------------- 知识库检索上下文（问答助手用） ----------------
 
 def retrieve_knowledge_context(
-    conn: sqlite3.Connection, question: str, limit: int = 5
+    conn: sqlite3.Connection, question: str, limit: int = 5,
+    project_id: int | None = None,
 ) -> tuple[str, list[dict[str, Any]], str]:
     """从正式知识库检索上下文，返回 (带 [K1] 标记的正文, 引用清单, 失败原因)。
 
@@ -1579,7 +1580,8 @@ def retrieve_knowledge_context(
     if not question.strip():
         return "", [], ""
     try:
-        result = _search_kb_for_ask(conn, question, KnowledgeRepository, limit)
+        result = _search_kb_for_ask(conn, question, KnowledgeRepository, limit,
+                                    project_id=project_id)
     except Exception as exc:  # noqa: BLE001 - 检索失败要显式回传，不能伪装成空结果
         logger.warning("知识库检索失败: %s", exc)
         return "", [], f"知识库检索失败（{type(exc).__name__}），本次回答没有引用任何知识条目"
@@ -1604,7 +1606,8 @@ def retrieve_knowledge_context(
 
 
 def _search_kb_for_ask(
-    conn: sqlite3.Connection, question: str, repo_cls: type[Any], limit: int
+    conn: sqlite3.Connection, question: str, repo_cls: type[Any], limit: int,
+    project_id: int | None = None,
 ) -> dict[str, Any]:
     """问答链路专用检索：复用正式库的表 / 列 / published 过滤，额外开启兜底切词。
 
@@ -1617,14 +1620,23 @@ def _search_kb_for_ask(
     from ..db.fts import hybrid_search
     from .knowledge_embedding_service import fuse_with_literal
 
+    # 项目内问答只召回「本项目 + 全局」知识，避免把其他项目私有条目作为引用；
+    # 没有项目上下文时只召回全局知识，绝不能退化成全库检索
+    where = "review_status = 'published'"
+    where_params: list[Any] = []
+    if project_id is not None:
+        where += " AND (project_id IS NULL OR project_id = ?)"
+        where_params.append(int(project_id))
+    else:
+        where += " AND project_id IS NULL"
     result = hybrid_search(
         conn,
         fts_table=str(repo_cls.FTS_TABLE),
         content_table=str(repo_cls.table),
         keyword=question,
         columns=list(repo_cls.FTS_COLUMNS),
-        extra_where="review_status = 'published'",
-        extra_params=(),
+        extra_where=where,
+        extra_params=tuple(where_params),
         page_num=1,
         page_size=max(1, int(limit)),
         fallback_on_empty=True,
@@ -1633,7 +1645,7 @@ def _search_kb_for_ask(
     rows = result.get("list") or []
     # 四期专项 B：有嵌入模型时把向量召回一起融进问答引用；无模型时保持原样。
     fused, used_vector = fuse_with_literal(
-        conn, question, [dict(row) for row in rows], project_id=None,
+        conn, question, [dict(row) for row in rows], project_id=project_id,
         limit=max(1, int(limit)),
     )
     if used_vector:

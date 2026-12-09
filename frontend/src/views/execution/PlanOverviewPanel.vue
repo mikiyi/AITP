@@ -685,7 +685,7 @@ async function onDrop(target: string): Promise<void> {
   dragCase.value = null
   if (!item || !kanbanRunId.value || item.result === target) return
   try {
-    await testRunApi.recordCase(kanbanRunId.value, item.caseId, { result: target })
+    await testRunApi.recordCase(kanbanRunId.value, item.id, { result: target })
     ElMessage.success(`已将 ${item.caseNo} 标记为${kanbanColumns.find((c) => c.value === target)?.label}`)
     await loadKanbanCases()
     await load()

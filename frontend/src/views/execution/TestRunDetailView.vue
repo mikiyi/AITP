@@ -37,6 +37,21 @@
       </div>
     </div>
 
+    <el-alert
+      v-if="pendingTaskIds.length"
+      type="info"
+      :closable="false"
+      show-icon
+      class="task-queue-alert"
+    >
+      <template #title>
+        已投递 {{ pendingTaskIds.length }} 个后台任务，正在自动刷新回写结果；
+        <el-button link type="primary" @click="openTaskQueue">
+          查看任务 {{ pendingTaskIds.map((id) => `#${id}`).join('、') }}
+        </el-button>
+      </template>
+    </el-alert>
+
     <div v-if="run" class="panel panel-pad summary">
       <div class="summary-grid">
         <button
@@ -635,7 +650,7 @@
           <el-input-number v-model="automationTimeout" :min="1" :max="7200" />
         </el-form-item>
         <el-alert
-          title="执行会投递到任务队列，可在「任务队列」查看进度；完成后回到本页刷新即可看到回写结果。"
+          title="执行会投递到任务队列，本页会自动刷新回写结果；也可点投递后的任务号去「任务队列」查看进度。"
           type="info"
           :closable="false"
           show-icon
@@ -731,12 +746,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { TableInstance } from 'element-plus'
 import { Aim, ArrowLeft, CircleCheck, Cpu, DataAnalysis, Document, Download, Finished, Refresh, VideoPlay } from '@element-plus/icons-vue'
-import { automationApi, caseApi, fixSuggestionApi, reportApi, testEnvApi, testRunApi } from '@/api'
+import { automationApi, caseApi, fixSuggestionApi, reportApi, taskApi, testEnvApi, testRunApi } from '@/api'
 import { ApiError, ErrorCode } from '@/api/request'
 import type {
   AutomationRun,
@@ -804,6 +819,77 @@ const interfaceRetry = ref(0)
 const interfaceWorkers = ref(1)
 const interfaceResult = ref<InterfaceExecution | null>(null)
 const fixGenerating = ref(false)
+
+// 批量接口 / 自动化投递后进入队列：用任务号做可见入口，并轮询到终态自动刷新回写
+const pendingTaskIds = ref<number[]>([])
+let taskPoller: ReturnType<typeof setInterval> | null = null
+let taskPollTicks = 0
+const TERMINAL_TASK_STATUSES = new Set(['success', 'failed', 'cancelled'])
+
+function startTaskPolling(ids: number[]): void {
+  const merged = new Set([
+    ...pendingTaskIds.value,
+    ...ids.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0),
+  ])
+  pendingTaskIds.value = [...merged]
+  taskPollTicks = 0
+  if (taskPoller) return
+  taskPoller = setInterval(() => {
+    void pollPendingTasks()
+  }, 3000)
+}
+
+async function pollPendingTasks(): Promise<void> {
+  if (!pendingTaskIds.value.length) {
+    stopTaskPolling()
+    return
+  }
+  taskPollTicks += 1
+  const remaining: number[] = []
+  for (const id of pendingTaskIds.value) {
+    try {
+      const task = await taskApi.get(id)
+      if (!TERMINAL_TASK_STATUSES.has(task.status)) {
+        remaining.push(id)
+      }
+    } catch {
+      // 任务被删除或无权查看：从轮询里剔除，避免提示条永久停留
+    }
+  }
+  pendingTaskIds.value = remaining
+  if (!remaining.length) {
+    stopTaskPolling()
+    await refreshAfterTasks()
+    return
+  }
+  if (taskPollTicks >= 120) {
+    // 约 6 分钟仍未结束，停止轮询，避免无限请求
+    stopTaskPolling()
+    ElMessage.info('后台任务仍在执行，可稍后手动刷新或到任务队列查看进度')
+  }
+}
+
+async function refreshAfterTasks(): Promise<void> {
+  if (dirtyIds.value.length) {
+    // 有未保存编辑时不能整页重载，否则会把用户改的结果冲掉
+    ElMessage.info('后台任务已完成；当前有未保存修改，保存或放弃后再刷新即可看到回写')
+    return
+  }
+  await load()
+  ElMessage.success('后台任务完成，已刷新回写结果')
+}
+
+function stopTaskPolling(): void {
+  if (taskPoller) {
+    clearInterval(taskPoller)
+    taskPoller = null
+  }
+}
+
+function openTaskQueue(): void {
+  const first = pendingTaskIds.value[0]
+  void router.push(first ? `/tasks?taskId=${first}` : '/tasks')
+}
 
 interface PrecheckItem {
   key: string
@@ -1254,7 +1340,8 @@ async function runInterfaceConfirm(): Promise<void> {
         )
         await load()
       } else {
-        ElMessage.success(`已投递任务队列（任务 #${payload.task.id}），完成后刷新即可看到结果`)
+        startTaskPolling([payload.task.id])
+        ElMessage.success(`已投递后台任务 #${payload.task.id}，完成后会自动刷新回写结果`)
       }
       interfaceDialogVisible.value = false
     }
@@ -1319,7 +1406,8 @@ async function runAutomationConfirm(): Promise<void> {
       timeoutSeconds: automationTimeout.value,
     })
     if ('queued' in payload) {
-      ElMessage.success(`已投递 ${automationSelected.value.length} 个执行任务，完成后刷新查看回写`)
+      startTaskPolling(payload.tasks.map((task) => Number(task.id)))
+      ElMessage.success(`已投递 ${payload.tasks.length} 个后台任务，完成后会自动刷新回写`)
     } else {
       ElMessage.success(`执行完成，共 ${payload.total} 个脚本，结果已回写`)
     }
@@ -1569,6 +1657,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', beforeUnload)
+  stopTaskPolling()
 })
 
 onBeforeRouteLeave(async () => await confirmDiscardDirty())
@@ -1579,14 +1668,24 @@ function beforeUnload(event: BeforeUnloadEvent): void {
   event.returnValue = ''
 }
 
+onDeactivated(stopTaskPolling)
+
 onActivated(() => {
   if (route.name === 'test-run-detail' && loadedRunId.value !== runId.value && loadingRunId !== runId.value) {
     void load()
+  }
+  // 切回本页时恢复未结束的任务轮询，提示条不会永久停在那里
+  if (pendingTaskIds.value.length && !taskPoller) {
+    startTaskPolling([])
   }
 })
 </script>
 
 <style scoped>
+.task-queue-alert {
+  margin-bottom: 12px;
+}
+
 .run-case-detail__head {
   display: flex;
   align-items: flex-start;

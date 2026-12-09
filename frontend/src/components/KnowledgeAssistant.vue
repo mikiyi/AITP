@@ -112,6 +112,11 @@
               <span class="assistant__pending-dots" aria-hidden="true"><i /><i /><i /></span>
               正在思考…
             </div>
+            <div v-if="item.role === 'assistant' && item.failed" class="assistant__retry">
+              <el-button link type="primary" size="small" :loading="sending" @click.stop="retryAnswer(item)">
+                重试
+              </el-button>
+            </div>
             <div
               v-if="item.role === 'assistant' && item.meta && item.answeredAt && item.meta.mode !== 'kb' && !item.thinking"
               class="muted assistant__thinking-note"
@@ -378,6 +383,8 @@ const question = ref('')
 const attachmentIds = ref<string[]>([])
 const attachmentInput = ref<InstanceType<typeof AiAttachmentInput> | null>(null)
 const sending = ref(false)
+/** 在途流式请求的取消句柄：切项目或重试时先中止旧流。 */
+let streamAbort: AbortController | null = null
 // 对话与会话 id 都在 store 上：换菜单把组件挤掉、或首页卡片与问答页并存，看到的都是同一条线
 const {
   messages, archiveCount, archiveList, archiveListLoading,
@@ -405,6 +412,13 @@ onMounted(async () => {
   if (messages.value.length) {
     await scrollToBottom()
   }
+})
+
+// 切项目后旧会话属于上一个项目：中止在途流并另起线程，不能继续回放并续用 A 的上下文
+watch(() => appStore.currentProjectId, () => {
+  streamAbort?.abort()
+  streamAbort = null
+  assistantStore.resetThread()
 })
 
 /** 对话区被手动拖拽后的高度；null 表示沿用 CSS 默认上限 */
@@ -492,6 +506,46 @@ function clearChat(): void {
   // 另起一条会话：清掉当前线程，问过的内容仍在库里，去「会话记录」按「知识库问答」可查
   assistantStore.resetThread()
   messagesHeight.value = null
+}
+
+/** 流式失败收尾：让气泡离开「正在思考」，给出失败文案与重试入口。 */
+function markStreamFailure(item: ChatItem): void {
+  if (item.answeredAt) return
+  if (item.thinking) {
+    item.thinking.done = true
+    item.thinking.interrupted = true
+  }
+  item.failed = true
+  if (!item.content) {
+    item.content = '问答流启动失败，请检查模型配置后重试。'
+  }
+}
+
+/** 失败气泡重试：移除失败气泡后按原问题、原模式重发。 */
+async function retryAnswer(item: ChatItem): Promise<void> {
+  const text = String(item.question || '').trim()
+  const retryMode = item.meta?.mode ?? mode.value
+  if (!text || sending.value) {
+    return
+  }
+  if (!(await confirmExternal(retryMode, text))) {
+    return
+  }
+  sending.value = true
+  messages.value = messages.value.filter((row) => row !== item)
+  try {
+    await sendStream(text, retryMode, [])
+  } catch (err) {
+    const last = messages.value[messages.value.length - 1]
+    if (last && last.role === 'assistant' && last.question === text && !last.answeredAt) {
+      markStreamFailure(last)
+    }
+    if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      ElMessage.error(err instanceof Error ? err.message : '问答失败')
+    }
+  } finally {
+    sending.value = false
+  }
 }
 
 // ---------------- 历史对话归档 ----------------
@@ -594,6 +648,14 @@ async function send(): Promise<void> {
       await sendStream(promptText, mode.value, ids)
     }
   } catch (err) {
+    // 启动即失败时气泡不能停在「正在思考」，先收尾成失败态
+    const last = messages.value[messages.value.length - 1]
+    if (last && last.role === 'assistant' && last.question === promptText && !last.answeredAt) {
+      markStreamFailure(last)
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return
+    }
     ElMessage.error(err instanceof Error ? err.message : '问答失败')
   } finally {
     sending.value = false
@@ -606,6 +668,8 @@ async function send(): Promise<void> {
 async function sendKb(text: string, attachmentIds: string[] = []): Promise<void> {
   const result = await knowledgeApi.ask({
     question: text, mode: 'kb', sessionId: assistantStore.sessionId, attachmentIds,
+    // 检索按当前项目收敛：只召回本项目 + 全局知识，避免跨项目引用
+    projectId: appStore.currentProjectId ?? undefined,
   })
   assistantStore.sessionId = result.sessionId ?? null
   messages.value = [
@@ -645,11 +709,16 @@ async function sendStream(text: string, m: Mode, attachmentIds: string[] = []): 
     meta: { mode: m, modeLabel: MODE_LABELS[m], model: '', latencyMs: 0, reviewRequired: false },
   }
   messages.value = [...messages.value, item]
+  streamAbort?.abort()
+  const controller = new AbortController()
+  streamAbort = controller
   const resp = await fetch('/api/v1/knowledge/assistant/ask-stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: controller.signal,
     body: JSON.stringify({
       question: text, mode: m, sessionId: assistantStore.sessionId, attachmentIds,
+      projectId: appStore.currentProjectId ?? undefined,
     }),
   })
   if (!resp.ok || !resp.body) {
@@ -696,6 +765,9 @@ async function sendStream(text: string, m: Mode, attachmentIds: string[] = []): 
         errored = String(payload.message || '模型调用失败')
       }
     }
+  }
+  if (streamAbort === controller) {
+    streamAbort = null
   }
   const th = item.thinking
   if (errored) {

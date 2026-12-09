@@ -135,6 +135,8 @@ def main() -> int:
         private_id = seed_article(db_path, a_id, "仅 A 项目内部约定", "这条不提升，B 不能直接引用。")
 
         # ---------- 1. 提升为全局 ----------
+        # 刚创建项目 B 时 scope 被切到 B；读 A 的条目要显式回到 A，读接口按项目校验归属
+        client.scope_project_id = a_id
         body = call(client, "GET", f"{V1}/knowledge/articles/{article_id}")
         check("提升前归属 A 项目", body["data"]["projectId"] == a_id, str(body.get("data", {}).get("projectId")))
         promoted = call(client, "POST", f"{V1}/knowledge/articles/{article_id}/promote",

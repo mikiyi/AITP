@@ -192,7 +192,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
 import { exploratoryApi } from '@/api'
 import AttachmentManager from '@/components/AttachmentManager.vue'
@@ -207,6 +207,8 @@ const detail = ref<ExplorationSessionDetail | null>(null)
 const meta = ref<{ drivers: ExploratoryOption[]; statuses: ExploratoryOption[]; anomalyTypes: ExploratoryOption[] } | null>(null)
 const polling = ref(false)
 let timer: ReturnType<typeof setTimeout> | null = null
+/** 请求序号：只接受最新一次拉取的结果，避免旧响应覆盖新状态。 */
+let loadSeq = 0
 
 const evidenceVisible = ref(false)
 const evidence = ref<ExecutionEvidence | null>(null)
@@ -276,11 +278,17 @@ function statusTagType(status: string): 'info' | 'warning' | 'success' | 'danger
 async function load(): Promise<void> {
   const id = Number(router.currentRoute.value.params.id)
   if (!id) return
+  // 每次加载先清掉上一轮轮询，避免刷新/切回时叠加多个定时器
+  stopPoll()
+  const seq = ++loadSeq
   notFound.value = false
   try {
-    detail.value = await exploratoryApi.session(id)
+    const detailData = await exploratoryApi.session(id)
+    if (seq !== loadSeq) return
+    detail.value = detailData
     schedulePoll()
   } catch (err) {
+    if (seq !== loadSeq) return
     if (err instanceof ApiError && err.code === ErrorCode.RESOURCE_NOT_FOUND) {
       detail.value = null
       notFound.value = true
@@ -291,6 +299,7 @@ async function load(): Promise<void> {
 }
 
 function schedulePoll(): void {
+  stopPoll()
   const status = detail.value?.session?.status
   if (status === 'queued' || status === 'running') {
     polling.value = true
@@ -318,6 +327,16 @@ async function showEvidence(row: { id: number }): Promise<void> {
 async function registerBug(row: ExplorationStep): Promise<void> {
   const sessionId = detail.value?.session.id
   if (!sessionId) return
+  // 登记缺陷会同时通过该步骤待审的缺陷草稿，属于会改数据的动作，先二次确认
+  try {
+    await ElMessageBox.confirm(
+      '登记后会同时通过该步骤待审的缺陷草稿并生成正式缺陷，是否继续？',
+      '登记缺陷',
+      { type: 'warning', confirmButtonText: '登记缺陷', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
   registeringBugId.value = row.id
   try {
     const result = await exploratoryApi.stepToBug(sessionId, row.id)
@@ -354,6 +373,7 @@ onMounted(() => {
 })
 // keep-alive：进入/切回都按当前 id 重新拉；切走停轮询；同组件换 id 也要重载
 onActivated(() => {
+  stopPoll()
   void load()
 })
 onDeactivated(stopPoll)

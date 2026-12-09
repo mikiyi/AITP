@@ -19,14 +19,19 @@ export const useLabStore = defineStore('lab', () => {
   const currentSessionId = ref<number | null>(null)
   const currentModuleId = ref<number | null>(null)
   const loading = ref(false)
+  /** 能力目录加载失败原因；非空时页面展示错误态并允许重试。 */
+  const error = ref<string | null>(null)
 
-  async function loadCapabilities(): Promise<void> {
-    if (capabilities.value.length) {
+  async function loadCapabilities(force = false): Promise<void> {
+    if (capabilities.value.length && !force) {
       return
     }
     loading.value = true
+    error.value = null
     try {
       capabilities.value = await labApi.mainCapabilities()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : '能力目录加载失败'
     } finally {
       loading.value = false
     }
@@ -73,6 +78,7 @@ export const useLabStore = defineStore('lab', () => {
     currentSessionId,
     currentModuleId,
     loading,
+    error,
     loadCapabilities,
     loadAllCapabilities,
     loadModuleOptions,

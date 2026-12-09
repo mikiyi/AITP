@@ -809,6 +809,11 @@ async function openLaunch(row: TestPlan): Promise<void> {
 async function loadCandidates(): Promise<void> {
   const plan = launchPlan.value
   if (!plan) return
+  // 手动筛选与范围预设是两套圈选口径：筛选后必须清掉预设与旧勾选，
+  // 否则提交时仍按预设圈选，实际入轮数量与表格里看到的不一致
+  launchForm.scopePreset = ''
+  selectedCaseIds.value = []
+  caseTableRef.value?.clearSelection()
   caseLoading.value = true
   try {
     candidates.value = await fetchAllPages((pageNum, pageSize) => caseApi.list({
@@ -839,7 +844,14 @@ async function launchRun(): Promise<void> {
     ElMessage.warning('轮次名称不能为空')
     return
   }
-  if (!selectedCaseIds.value.length && !launchForm.scopePreset) {
+  // 手动筛选后即使一条没勾，也按当前筛选结果落库，不能悄悄退回预设圈选
+  const hasFilter = Boolean(
+    launchFilter.requirementId || launchFilter.caseType || launchFilter.priority,
+  )
+  const caseIds = selectedCaseIds.value.length
+    ? [...selectedCaseIds.value]
+    : (hasFilter ? candidates.value.map((row) => Number(row.id)) : [])
+  if (!caseIds.length && !launchForm.scopePreset) {
     ElMessage.warning('请先勾选要执行的用例，或选择范围预设后按预设圈选')
     return
   }
@@ -856,10 +868,10 @@ async function launchRun(): Promise<void> {
     const run = await testPlanApi.createRun(launchPlan.value.id, {
       name: launchForm.name,
       envId: launchForm.envId,
-      caseIds: selectedCaseIds.value,
+      caseIds,
       roundType: launchForm.roundType || undefined,
       goal: launchForm.goal || undefined,
-      scopePreset: launchForm.scopePreset || undefined,
+      scopePreset: caseIds.length ? undefined : (launchForm.scopePreset || undefined),
       plannedStart: launchForm.plannedRange?.[0] || undefined,
       plannedEnd: launchForm.plannedRange?.[1] || undefined,
     })

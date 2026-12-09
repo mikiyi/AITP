@@ -99,7 +99,7 @@
             <p class="base-pro-table__error-text">{{ loadError }}</p>
             <el-button size="small" :icon="Refresh" @click="load">重试</el-button>
           </div>
-          <slot v-else name="empty">
+          <slot v-else name="empty" :has-active-filters="hasActiveFilters">
             <el-empty :image-size="58" :description="hasActiveFilters ? '没有符合当前筛选的记录' : '暂无数据'">
               <el-button v-if="hasActiveFilters" size="small" @click="reset">重置筛选</el-button>
               <el-button v-else size="small" :icon="Refresh" @click="load">刷新</el-button>

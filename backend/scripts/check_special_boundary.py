@@ -405,7 +405,10 @@ def case_reference_guard(api: Api, project_id: int, conn: sqlite3.Connection) ->
                    {"name": "被引用环境", "code": "spcb-env", "projectId": project_id})
     api.data("POST", f"{V1}/api-scenarios",
              {"name": "引用环境的接口场景", "scenarioType": "api", "projectId": project_id,
-              "envId": int(env["id"]), "steps": []})
+              "envId": int(env["id"]),
+              # 场景保存要求至少一步；只为占住环境引用，不会真正执行
+              "steps": [{"name": "占位", "type": "interface",
+                         "extra": {"请求方式": "GET", "接口URL": "/health"}}]})
     blocked_env = api.call("DELETE", f"{V1}/test-envs/{env['id']}")[1]
     check("TC-SPC-24 被接口场景引用的环境禁删 140104",
           blocked_env.get("code") == ErrorCode.RESOURCE_REFERENCED,

@@ -281,6 +281,11 @@ def upload_sample() -> Response:
 def list_sample_rows() -> Response:
     conn = db()
     project_id = _require_project(conn, request.args.get("projectId"))
+    # 列表加载时顺带清到期样本：先提交软删，再删副本，避免半完成状态
+    expired = test_data_sample_service.cleanup_expired(conn, project_id=project_id)
+    if expired:
+        commit(conn)
+        test_data_sample_service.purge_expired_copies([item["id"] for item in expired])
     return ok({"list": test_data_sample_service.list_samples(conn, project_id)})
 
 
@@ -331,4 +336,5 @@ def cleanup_samples() -> Response:
         audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_TEST_DATA,
               int(item["id"]), str(item["name"]), {"kind": "sample", "reason": "expired"})
     commit(conn)
+    test_data_sample_service.purge_expired_copies([item["id"] for item in removed])
     return ok({"removed": removed, "count": len(removed)})

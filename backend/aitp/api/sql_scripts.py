@@ -143,12 +143,26 @@ def list_scripts() -> Any:
     items = [_public(row) for row in page.list]
     # referenced 是计算字段，从请求串里直接读，不走 FILTERS
     ref_param = str(request.args.get("referenced") or "").strip().lower()
-    if ref_param in ("true", "false"):
-        want = ref_param == "true"
-        items = [item for item in items if bool(item["referenced"]) == want]
     payload = page_payload(page)
-    payload["list"] = items
-    payload["total"] = len(items)
+    if ref_param in ("true", "false"):
+        # 引用过滤无法下推 SQL：有序列出全量后过滤，再按页切片，保证 total 与翻页正确
+        want = ref_param == "true"
+        matched = [
+            item
+            for batch in repo.iter_rows(filters, keyword_of() or None)
+            for row in batch
+            for item in [_public(row)]
+            if bool(item["referenced"]) == want
+        ]
+        size = int(payload.get("pageSize") or page_size)
+        offset = (max(1, page_num) - 1) * size
+        payload["list"] = matched[offset:offset + size]
+        # total / pages 统一用「筛选后命中总数」，与 list() 同口径，翻页按同一分母计算
+        payload["total"] = len(matched)
+        payload["pages"] = (len(matched) + size - 1) // size
+    else:
+        payload["list"] = items
+        payload["total"] = page.total
     payload["totalCount"] = repo.count_by_project(filters.get("project_id"))
     return ok(payload)
 

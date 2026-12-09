@@ -427,6 +427,10 @@ def start_requirement_pipeline(
     )
     conn.commit()
 
+    # 未显式传入取消检查时，默认按库里的运行状态判断：取消接口改状态后，下一步即停
+    if cancel_check is None:
+        cancel_check = lambda: _cancel_requested(conn, run_id)  # noqa: E731
+
     file_count = len(attachment_summary["files"])
     image_count = len(attachment_summary["images"])
     if file_count or image_count:
@@ -534,7 +538,9 @@ def start_requirement_pipeline(
                          step_order=len(steps) + 2, step_name="覆盖门禁")
     conn.commit()
 
-    if mode == GATE_BLOCK and not audit["passed"]:
+    if cancel_check is not None and cancel_check():
+        run_repo.transition(run_id, PIPELINE_CANCELLED, error_message="用户取消")
+    elif mode == GATE_BLOCK and not audit["passed"]:
         run_repo.transition(
             run_id, PIPELINE_FAILED,
             error_message="覆盖门禁阻断：" + "；".join(audit["critical"]),
@@ -549,6 +555,14 @@ def start_requirement_pipeline(
         run_repo.transition(run_id, PIPELINE_AWAITING_REVIEW, review_status=REVIEW_PENDING)
     conn.commit()
     return get_run_detail(conn, run_id)
+
+
+def _cancel_requested(conn: sqlite3.Connection, run_id: int) -> bool:
+    """运行是否已被取消：取消接口写库后，流水线在步骤间按此提前收尾。"""
+    row = conn.execute(
+        "SELECT status FROM biz_ai_pipeline_run WHERE id = ?", (run_id,),
+    ).fetchone()
+    return bool(row and str(row[0]) == PIPELINE_CANCELLED)
 
 
 # ---------------- 读取 ----------------
@@ -1445,6 +1459,7 @@ def rerun_run(
     profile_id: int | None = None,
     reuse_revisions: bool = True,
     dedup_mode: str | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """基于同一需求再跑一轮，新运行挂在原运行下面形成轮次谱系。
 
@@ -1481,6 +1496,7 @@ def rerun_run(
         dedup_mode=dedup_mode or str(payload.get("dedupMode") or "") or None,
         parent_run_id=run_id,
         reuse_revisions=reuse_revisions,
+        cancel_check=cancel_check,
     )
     log_event(
         logger, "pipeline_rerun_started", runId=detail.get("id"), parentRunId=run_id,

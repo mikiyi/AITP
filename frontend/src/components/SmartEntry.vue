@@ -65,7 +65,12 @@
           <strong>{{ primaryLabel }}</strong>
           <span class="muted"> · {{ planSummary }}</span>
         </div>
-        <el-button type="primary" :icon="Promotion" :disabled="!selectedTasks.length" @click="runPlan">
+        <el-button
+          type="primary"
+          :icon="Promotion"
+          :disabled="!selectedTasks.length || !selectedReady"
+          @click="runPlan"
+        >
           按计划执行
         </el-button>
       </div>
@@ -508,6 +513,16 @@ function rowClass({ row }: { row: { capability: string } }): string {
 }
 
 function runPlan(): void {
+  // 有阻断项时不放行：否则会先跳到流水线再在服务端失败，用户得多绕一圈
+  if (!selectedReady.value) {
+    const reasons = selectedTasks.value
+      .filter((task) => !task.ready)
+      .map((task) => task.label || task.capability)
+    const blockers = visibleBlockers.value
+    const detail = blockers.length ? blockers.join('；') : reasons.join('、')
+    ElMessage.warning(detail ? `以下步骤尚未就绪：${detail}` : '所选步骤尚未就绪，请先补全必填输入')
+    return
+  }
   const query: Record<string, string> = { text: navText(), auto: '1' }
   const picked = selectedTasks.value.map((task) => task.capability)
   if (picked.length) query.capabilities = picked.join(',')

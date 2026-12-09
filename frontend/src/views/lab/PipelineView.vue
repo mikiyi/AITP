@@ -477,6 +477,13 @@
                 >
                   开始生成
                 </el-button>
+                <el-button
+                  v-if="starting && pipelineTaskId"
+                  type="danger"
+                  plain
+                  :loading="cancellingPipeline"
+                  @click="cancelPipelineTask"
+                >取消执行（任务 #{{ pipelineTaskId }}）</el-button>
               </el-form-item>
             </el-form>
             <p class="muted req-tip">
@@ -1020,7 +1027,7 @@ import {
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import PipelineReviewWorkbench from './PipelineReviewWorkbench.vue'
-import { attachmentApi, labApi, requirementApi, workbenchApi } from '@/api'
+import { attachmentApi, labApi, requirementApi, taskApi, workbenchApi } from '@/api'
 import { useBadgeStore } from '@/stores/badges'
 import { useProjectVersionOptions } from '@/composables/useProjectOptions'
 import { caseTypeText, dateTimeText, percentText } from '@/utils/format'
@@ -1163,6 +1170,9 @@ const dedupMode = ref<'' | 'mark' | 'increment'>('')
 const caseTypes = ref<string[]>(['functional', 'exception', 'boundary', 'interface', 'security', 'ui'])
 const caseCount = ref(10)
 const starting = ref(false)
+/** 当前流水线后台任务号：执行中可取消，与脚本/场景/矩阵保持同一范式。 */
+const pipelineTaskId = ref<number | null>(null)
+const cancellingPipeline = ref(false)
 
 const runs = ref<PipelineRun[]>([])
 const runsLoading = ref(false)
@@ -1439,7 +1449,7 @@ async function startRequirementPipeline(): Promise<void> {
   }
   starting.value = true
   try {
-    const run = await labApi.startPipeline({
+    const resp = await labApi.startPipeline({
       projectId: pid,
       requirementId: selectedRequirementId.value,
       gateMode: gateMode.value,
@@ -1447,7 +1457,16 @@ async function startRequirementPipeline(): Promise<void> {
       count: caseCount.value,
       versionId: selectedVersionId.value,
       dedupMode: dedupMode.value || null,
+      async: true,
     })
+    // 长任务统一范式：后端入队返回任务号，这里轮询到完成后再打开运行
+    if ('queued' in resp) {
+      pipelineTaskId.value = Number(resp.task.id)
+    }
+    const run = 'queued' in resp ? await waitPipelineTask(Number(resp.task.id), pid) : resp
+    if (!run) {
+      return
+    }
     if (run.status === 'awaiting_review') {
       ElMessage.success('流水线执行完成，等待人工审核')
     } else if (run.status === 'failed') {
@@ -1462,6 +1481,47 @@ async function startRequirementPipeline(): Promise<void> {
     ElMessage.error(err instanceof Error ? err.message : '启动流水线失败')
   } finally {
     starting.value = false
+    pipelineTaskId.value = null
+    cancellingPipeline.value = false
+  }
+}
+
+/** 取消执行中的流水线任务：后端按任务取消信号逐步停止，已产出的产物保留。 */
+async function cancelPipelineTask(): Promise<void> {
+  const taskId = pipelineTaskId.value
+  if (!taskId) return
+  cancellingPipeline.value = true
+  try {
+    await taskApi.cancel(taskId)
+    ElMessage.success('已请求取消，等待任务收尾')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '取消失败')
+  } finally {
+    cancellingPipeline.value = false
+  }
+}
+
+/** 轮询流水线任务：成功返回执行详情，失败/取消给出提示并返回 null。 */
+async function waitPipelineTask(taskId: number, projectId: number): Promise<PipelineRun | null> {
+  for (;;) {
+    const task = await taskApi.get(taskId)
+    if (['success', 'failed', 'cancelled'].includes(task.status)) {
+      if (task.status === 'cancelled') {
+        ElMessage.info('流水线已取消')
+        return null
+      }
+      if (task.status !== 'success') {
+        ElMessage.error(task.errorMessage || '流水线执行失败')
+        return null
+      }
+      const runId = Number((task.result as { runId?: number } | undefined)?.runId || 0)
+      if (!runId) {
+        ElMessage.error('任务完成但没有回传流水线运行号')
+        return null
+      }
+      return labApi.pipelineRun(runId, projectId)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500))
   }
 }
 
@@ -1469,17 +1529,22 @@ async function reviewCurrent(decision: 'approved' | 'rejected'): Promise<void> {
   const run = selectedRun.value
   if (!run) return
   let comment = ''
+  const rejecting = decision === 'rejected'
   try {
     const result = await ElMessageBox.prompt(
-      decision === 'approved'
-        ? '确认评审通过？通过后可采纳为正式资产。'
-        : '请填写驳回原因（可选）',
-      decision === 'approved' ? '评审通过' : '评审驳回',
+      rejecting
+        ? '请填写驳回意见（必填，写清要改什么）'
+        : '确认评审通过？通过后可采纳为正式资产。',
+      rejecting ? '评审驳回' : '评审通过',
       {
-        confirmButtonText: decision === 'approved' ? '通过' : '驳回',
+        confirmButtonText: rejecting ? '驳回' : '通过',
         cancelButtonText: '取消',
         inputType: 'textarea',
-        inputPlaceholder: '评审意见（可选）',
+        inputPlaceholder: rejecting ? '例如：缺少边界与异常用例' : '评审意见（可选）',
+        // 驳回意见与全屏审阅保持同一口径：必填
+        inputValidator: rejecting
+          ? (text: string) => (text.trim() ? true : '请填写驳回意见')
+          : undefined,
       },
     )
     comment = (result.value || '').trim()

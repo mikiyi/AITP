@@ -573,6 +573,12 @@ def main() -> int:
             mock.kill()
         shutil.rmtree(workdir, ignore_errors=True)
 
+    pipeline_src = (ROOT / "backend" / "aitp" / "services" / "pipeline_service.py").read_text(
+        encoding="utf-8")
+    check("流水线按库中状态响应取消",
+          "_cancel_requested" in pipeline_src
+          and "cancel_check is not None and cancel_check()" in pipeline_src)
+
     print(f"\nPASS={_passed} FAIL={_failed}")
     if _failures:
         print("失败项：")

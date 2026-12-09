@@ -258,6 +258,8 @@ def stream_with_fallback(
                 "reason": attempts[-1]["reason"],
                 "fromConfig": attempts[-1]["config"],
                 "toConfig": _label(config),
+                # 实际接手的模型可能改成本地：外发判断以此为准，不能只看首选模型
+                "egress": config.egress,
                 "message": (
                     f"首选模型不可用（{attempts[-1]['reason']}），"
                     f"已按优先级自动降级到 {_label(config)}。"

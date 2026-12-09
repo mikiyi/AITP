@@ -597,10 +597,12 @@ def run_automation_for_run(pk: str) -> Response:
     raw_ids = data.get("scriptIds")
     if not isinstance(raw_ids, list) or not raw_ids:
         raise AppError(ErrorCode.PARAM_ERROR, "请至少选择一个自动化脚本")
+    if len(raw_ids) > 20:
+        raise AppError(ErrorCode.PARAM_ERROR, "一次最多批量执行 20 个脚本，请分批投递")
 
     repo = AutomationScriptRepository(conn)
     scripts: list[dict[str, Any]] = []
-    for raw in raw_ids[:20]:
+    for raw in raw_ids:
         script_id = optional_int(raw, "scriptIds")
         row = repo.get(script_id) if script_id else None
         if row is None:
@@ -626,7 +628,10 @@ def run_automation_for_run(pk: str) -> Response:
         db_path = current_app.config["AITP_DB_PATH"]
         results = [
             automation_run_summary(
-                automation_service.execute_script(conn, script, db_path, timeout, target)
+                automation_service.execute_script(
+                    conn, script, db_path, timeout, target,
+                    env_id=int(script["env_id"]) if script.get("env_id") else None,
+                )
             )
             for script in scripts
         ]

@@ -1564,6 +1564,33 @@ def start_requirement_pipeline() -> Response:
         )
     else:
         version_arg = pipeline_service.FOLLOW_REQUIREMENT_VERSION
+    if data.get("async") is True:
+        # 长任务统一范式：入队返回任务号，前端轮询任务详情（可取消），不在请求线程里跑模型
+        from ..services import job_queue
+
+        task = job_queue.submit(
+            conn,
+            kind="pipeline.run",
+            title=f"需求流水线 {requirement_id}",
+            payload={
+                "projectId": project_id,
+                "requirementId": requirement_id,
+                "gateMode": gate_mode,
+                "caseTypes": case_types,
+                "count": _optional_int(data.get("count"), "count"),
+                "profileId": _optional_int(data.get("profileId"), "profileId"),
+                "sessionId": _optional_int(data.get("sessionId"), "sessionId"),
+                # 哨兵对象不能进 JSON：只有显式传了 versionId 才写入任务载荷
+                **({"versionId": version_arg} if "versionId" in data else {}),
+                "dedupMode": str(data.get("dedupMode") or "").strip() or None,
+            },
+            priority=60,
+        )
+        commit(conn)
+        audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
+              int(task["id"]), f"需求流水线 {requirement_id}",
+              {"taskId": task.get("id"), "requirementId": requirement_id, "async": True})
+        return ok({"queued": True, "task": task})
     run = pipeline_service.start_requirement_pipeline(
         conn,
         project_id=project_id,
@@ -1794,6 +1821,28 @@ def rerun_pipeline_run(pk: str) -> Response:
     gate_mode = str(data.get("gateMode") or "").strip()
     if gate_mode and gate_mode not in (pipeline_service.GATE_WARN, pipeline_service.GATE_BLOCK):
         raise AppError(ErrorCode.PARAM_ERROR, "gateMode 只能是 warn 或 block")
+    if data.get("async") is True:
+        # 重跑同样走任务队列：返回任务号，前端轮询后再打开新运行
+        from ..services import job_queue
+
+        task = job_queue.submit(
+            conn,
+            kind="pipeline.run",
+            title=f"需求流水线重跑 #{run_id}",
+            payload={
+                "runId": run_id,
+                "gateMode": gate_mode,
+                "profileId": _optional_int(data.get("profileId"), "profileId"),
+                "reuseRevisions": bool(data.get("reuseRevisions", True)),
+                "dedupMode": str(data.get("dedupMode") or "").strip() or None,
+            },
+            priority=60,
+        )
+        commit(conn)
+        audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
+              int(task["id"]), f"需求流水线重跑 #{run_id}",
+              {"taskId": task.get("id"), "runId": run_id, "async": True})
+        return ok({"queued": True, "task": task})
     run = pipeline_service.rerun_run(
         conn, run_id,
         gate_mode=gate_mode,

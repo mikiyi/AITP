@@ -427,8 +427,8 @@ def check_cancel_channel(conn: sqlite3.Connection, db_path: pathlib.Path) -> Non
     try:
         with prompt_app.app_context():
             result = pipeline_jobs.run_pipeline_job(
-                conn, {"projectId": 1, "requirementId": requirement_id},
-                {"id": task_id}, db_path,
+                conn, {"id": task_id}, {"projectId": 1, "requirementId": requirement_id},
+                db_path,
             )
     finally:
         task_control.release(key)
