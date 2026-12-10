@@ -136,6 +136,14 @@ def _load_env(conn: Any, script_row: dict[str, Any]) -> dict[str, Any] | None:
 @bp.get("/sql-scripts")
 def list_scripts() -> Any:
     conn = db()
+    # 候选列表必须显式声明作用域：带 projectId 只看本项目（含无归属的全局脚本），
+    # 跨项目总览必须显式 scope=all，避免漏传参数时把别的项目资产当成本项目候选。
+    scope = str(request.args.get("scope") or "").strip().lower()
+    if not str(request.args.get("projectId") or "").strip() and scope != "all":
+        raise AppError(
+            ErrorCode.PARAM_ERROR,
+            "缺少 projectId；如需跨项目查看全部脚本，请显式传 scope=all",
+        )
     page_num, page_size = page_args()
     repo = SqlScriptRepository(conn)
     filters = query_filters(FILTERS)

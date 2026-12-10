@@ -96,6 +96,7 @@
         <el-form-item>
           <el-button type="primary" :loading="saving" :disabled="!projectId" @click="saveConfig">保存配置</el-button>
           <el-button :loading="previewing" :disabled="!projectId" @click="doPreview">测试预览</el-button>
+          <el-button :disabled="!projectId" @click="resetConnectForm">恢复默认</el-button>
           <el-button v-if="config" type="danger" plain :disabled="!projectId" @click="removeConfig">删除配置</el-button>
         </el-form-item>
       </el-form>
@@ -104,6 +105,7 @@
     <div class="panel panel-pad ext-block">
       <div class="ext-head">
         <h3>导入</h3>
+        <el-button size="small" @click="resetImportParams">恢复默认</el-button>
       </div>
       <el-form label-width="120px" class="ext-form" @submit.prevent>
         <el-form-item label="导入内容">
@@ -233,6 +235,7 @@
         </el-form-item>
         <el-form-item label="设为默认">
           <el-switch v-model="mappingDialog.isDefault" />
+          <el-button link size="small" @click="mappingDialog.isDefault = false">恢复默认</el-button>
         </el-form-item>
         <el-form-item label="映射 JSON">
           <el-input v-model="mappingDialog.json" type="textarea" :rows="14" spellcheck="false" class="ext-json" />
@@ -417,6 +420,22 @@ function errorText(errors: Record<string, string[]>): string {
   const entries = Object.entries(errors ?? {})
   if (!entries.length) return '无'
   return entries.map(([key, list]) => `${kindLabel(key)}：\n${list.join('\n')}`).join('\n\n')
+}
+
+/** 连接配置恢复默认：只回填当前表单草稿，需再点「保存配置」才落库。 */
+function resetConnectForm(): void {
+  fillForm(null)
+  ElMessage.info('已回填默认连接配置，点「保存配置」后生效')
+}
+
+/** 导入参数恢复默认：导入内容按平台可选类型全选、映射模板走默认、每类上限 200。 */
+function resetImportParams(): void {
+  selectedKinds.value = platformKinds.value.length
+    ? [...platformKinds.value]
+    : ['requirements', 'cases', 'bugs']
+  mappingId.value = null
+  maxResults.value = 200
+  ElMessage.info('已回填默认导入参数')
 }
 
 function fillForm(cfg: ExternalImportConfig | null): void {

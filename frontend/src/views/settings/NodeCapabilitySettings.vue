@@ -3,6 +3,7 @@
     <div class="toolbar node-cap-toolbar">
       <el-button @click="goTree">前往测试节点层级</el-button>
       <el-button :icon="Refresh" :loading="loading" @click="load">刷新角色</el-button>
+      <el-button :loading="restoring" :disabled="loading" @click="restore">恢复默认</el-button>
       <el-button type="primary" :loading="saving" @click="save">保存全局能力</el-button>
     </div>
 
@@ -39,6 +40,7 @@ import { ElMessage } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import { labApi, moduleApi } from '@/api'
 import type { CapabilitySpec } from '@/api/types'
+import { useRestoreDefaults } from '@/composables/useRestoreDefaults'
 
 interface RoleRow {
   role: string
@@ -81,6 +83,13 @@ async function load(): Promise<void> {
     loading.value = false
   }
 }
+
+/** 角色×能力矩阵整页恢复默认：删掉全局配置键，读取时回落「全部可绑定能力开启」。 */
+const { restoring, restore } = useRestoreDefaults(
+  'node-capability',
+  load,
+  '层级角色全局能力（恢复后每个角色都开启全部可绑定能力）',
+)
 
 async function save(): Promise<void> {
   saving.value = true

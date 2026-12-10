@@ -69,3 +69,23 @@ export async function open(page: Page, route: string): Promise<Health> {
   await page.locator('.page, .el-table, .page-header').first().waitFor({ state: 'visible', timeout: 60_000 })
   return h
 }
+
+/**
+ * 点击侧边栏某个菜单项，必要时先展开它所在的分组。
+ *
+ * 侧栏是手风琴（`unique-opened`）：一次只允许一个分组展开，
+ * 「先把所有分组都点开再点某个子项」的做法在开第二个分组时就把第一个关掉了，
+ * 后面那个子项永远是隐藏状态。所以这里按目标项反查分组，展开后立刻点。
+ */
+export async function clickMenuItem(page: Page, label: string | RegExp): Promise<void> {
+  const item = page.locator('.aitp-menu .el-menu-item').filter({ hasText: label }).first()
+  if (!(await item.isVisible().catch(() => false))) {
+    const group = page
+      .locator('.aitp-menu > li.el-sub-menu')
+      .filter({ has: page.locator('.el-menu-item', { hasText: label }) })
+      .first()
+    await group.locator('> .el-sub-menu__title').click()
+    await group.locator('> ul.el-menu').waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {})
+  }
+  await item.click()
+}

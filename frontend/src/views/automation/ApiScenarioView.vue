@@ -290,6 +290,7 @@
       </p>
       <template #footer>
         <el-button @click="appDriverVisible = false">取消</el-button>
+        <el-button @click="resetAppDriver">恢复默认</el-button>
         <el-button type="primary" :loading="appDriverSaving" @click="saveAppDriver">保存</el-button>
       </template>
     </el-dialog>
@@ -584,8 +585,9 @@ async function reload(): Promise<void> {
     rows.value = all.filter((s) => (s.scenarioType ?? 'api') === activeTab.value)
     const envs = await testEnvApi.list()
     envOptions.value = (envs.list ?? []).map((e) => ({ id: e.id as number, name: e.name }))
-    const sqls = await sqlScriptApi.list({ projectId: appStore.currentProjectId, pageSize: 500 })
-    sqlScriptOptions.value = (sqls.list ?? []) as SqlScript[]
+    const sqls = await fetchAllPages((pageNum, pageSize) =>
+      sqlScriptApi.list({ projectId: appStore.currentProjectId, pageNum, pageSize }))
+    sqlScriptOptions.value = sqls as SqlScript[]
     const autos = await fetchAllPages((pageNum, pageSize) =>
       automationApi.list({ projectId: appStore.currentProjectId, pageNum, pageSize, status: 'ready' }))
     automationScriptOptions.value = autos as AutomationScript[]
@@ -819,6 +821,15 @@ async function probeAppDriver(): Promise<void> {
   } finally {
     appProbing.value = false
   }
+}
+
+/** App 执行配置恢复默认：只回填当前弹窗草稿（adb / 空设备 / 20 秒），保存后才落库。 */
+function resetAppDriver(): void {
+  appDriver.adbCommand = 'adb'
+  appDriver.deviceSerial = ''
+  appDriver.commandTimeout = 20
+  appProbe.value = null
+  ElMessage.info('已回填默认 App 执行配置，点「保存」后生效')
 }
 
 async function saveAppDriver(): Promise<void> {

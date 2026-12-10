@@ -109,7 +109,12 @@ def get_plan(pk: str) -> Response:
         (target,),
     ).fetchall()
     payload["runs"] = attach_version_codes(conn, [run_summary(dict(r)) for r in runs])
-    payload["runCount"] = len(runs)
+    # runCount 是统计口径：必须取聚合总数，不能用展示列表（LIMIT 50）的长度
+    payload["runCount"] = int(conn.execute(
+        "SELECT COUNT(*) FROM biz_test_run WHERE plan_id = ? AND is_deleted = 0",
+        (target,),
+    ).fetchone()[0])
+    payload["runsTruncated"] = len(runs) < int(payload["runCount"])
     return ok(payload)
 
 

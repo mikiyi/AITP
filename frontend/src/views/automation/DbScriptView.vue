@@ -240,6 +240,8 @@ const fetcher = async (params: Record<string, unknown>) => {
     pageSize: Number(params.pageSize ?? 20),
   }
   if (appStore.currentProjectId) query.projectId = appStore.currentProjectId
+  // 未选项目时显式声明「跨项目总览」，避免漏传 projectId 被当成默认全库
+  else query.scope = 'all'
   const keyword = String(params.keyword ?? '').trim()
   if (keyword) query.keyword = keyword
   const refFilter = String(params.referenced ?? '').trim()

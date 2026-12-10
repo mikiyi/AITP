@@ -582,7 +582,7 @@ def section_frontend() -> None:
           and "function isOverdue" in badge_store,
           "待办是实时状态，不能走进入页面清零的未读累加")
     check("任务中心同时覆盖折叠分组与展开子项角标",
-          "appStore.sidebarCollapsed && groupBadgeCount(node)" in layout
+          "!appStore.isSidebarExpanded && groupBadgeCount(node)" in layout
           and 'data-badge-section="todos"' in layout
           and "badgeStore.countOf(child.path)" in layout
           and "menu-badge--group" in layout,

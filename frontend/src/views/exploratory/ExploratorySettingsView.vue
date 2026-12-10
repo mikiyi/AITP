@@ -74,6 +74,7 @@
       <div class="settings-block__head" style="margin-top: 8px">
         <h3>日志来源（最多 5 个）</h3>
         <div class="settings-block__actions">
+          <el-button size="small" @click="resetLogSources">恢复默认</el-button>
           <el-button size="small" :disabled="form.logSources.length >= 5" @click="addSource">添加来源</el-button>
         </div>
       </div>
@@ -182,6 +183,12 @@ async function reset(): Promise<void> {
 
 function addSource(): void {
   form.logSources.push({ name: '', path: '', source: 'file' })
+}
+
+/** 日志来源组恢复默认：清空列表（默认无日志来源），只改草稿，需点保存生效。 */
+function resetLogSources(): void {
+  form.logSources.splice(0, form.logSources.length)
+  ElMessage.info('已清空日志来源，点「保存配置」后生效')
 }
 
 onMounted(load)

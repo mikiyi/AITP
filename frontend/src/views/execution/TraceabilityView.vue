@@ -180,6 +180,7 @@
             <el-button :icon="Search" :disabled="!gateRunId" :loading="previewing" @click="previewGate">
               预览结论
             </el-button>
+            <el-button :loading="resettingThresholds" @click="restoreThresholds">恢复默认</el-button>
             <el-button
               type="primary"
               :icon="CircleCheck"
@@ -430,6 +431,22 @@ const thresholds = reactive({
   maxOpenP1: 3,
   minCoverageRate: 80,
 })
+
+const resettingThresholds = ref(false)
+
+/** 六项准入阈值恢复默认：默认值以后端接口为准，前端不另存一份常量。 */
+async function restoreThresholds(): Promise<void> {
+  resettingThresholds.value = true
+  try {
+    const defaults = await releaseGateApi.thresholdDefaults()
+    Object.assign(thresholds, defaults)
+    ElMessage.success('已恢复默认准入阈值，点「预览结论」后生效')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '读取默认准入阈值失败')
+  } finally {
+    resettingThresholds.value = false
+  }
+}
 
 const currentGateContext = computed(() => JSON.stringify({
   projectId: appStore.currentProjectId,

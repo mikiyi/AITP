@@ -38,6 +38,10 @@ API_KEY_KEY = "ai.embedding.apiKey"
 PROTOCOL_OLLAMA = "ollama_native"
 PROTOCOL_OPENAI = "openai_compat"
 
+#: 本机 Ollama 默认地址：只作为「恢复默认后表单回填」的建议值，
+#: 不参与 usable() 判定，也不写库——避免把「建议值」当成「已配置」。
+DEFAULT_BASE_URL = "http://127.0.0.1:11434"
+
 DEFAULT_TIMEOUT = 30
 #: 一次最多送多少段文本，避免单请求体过大
 MAX_BATCH = 16
@@ -95,7 +99,8 @@ def describe(settings_map: dict[str, Any]) -> dict[str, Any]:
             not str(settings_map.get("model") or "").strip():
         reason = "未配置嵌入模型，语义检索关闭（关键词检索照常）"
     else:
-        reason = "云端嵌入默认关闭，请在「设置 → AI 设置 → 嵌入模型（语义检索）」开启「云端开启」"
+        # 不写死页签/面板名：面板名会随「大模型设置」重构调整，写死必然漂移
+        reason = "云端嵌入默认关闭，请在「设置 → AI 设置」的嵌入模型配置里打开「云端开启」后重试"
     return {
         "usable": usable_now,
         "enabled": bool(settings_map.get("enabled")),
@@ -104,6 +109,8 @@ def describe(settings_map: dict[str, Any]) -> dict[str, Any]:
         "model": str(settings_map.get("model") or ""),
         "local": is_local(str(settings_map.get("baseUrl") or "")),
         "reason": reason,
+        # 表单回填用：恢复默认删掉 baseUrl 后，前端仍能一键拉取本机模型
+        "defaultBaseUrl": DEFAULT_BASE_URL,
     }
 
 

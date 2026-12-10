@@ -284,7 +284,7 @@
               <li>报告与轮次里失败样本的「查看证据」打开同一个抽屉：逐条看断言通过明细与附件快照；没有执行证据快照的样本通常是手工判定失败且没留痕，会明确提示而不是留空白。</li>
               <li>改过提示词正文后到「验证沙箱」跑一次全量验证，用夹具案例确认行为没漂移。</li>
               <li>批量执行、脚本、备份这类长耗时操作丢进「任务队列」，重启后排队任务继续、遗留的执行中状态会自动对账。</li>
-              <li>顶栏调色盘有 10 套主题，深色三套适合长时间盯屏；主题与首页卡片布局记在浏览器本地，换机器需重设。</li>
+              <li>顶栏调色盘有 13 套主题，深色五套适合长时间盯屏；主题与首页卡片布局记在浏览器本地，换机器需重设。</li>
             </ul>
           </div>
         </el-tab-pane>
@@ -352,7 +352,7 @@
               <el-descriptions-item label="数据位置">
                 库 <code class="text-mono">data/aitp.db</code> · 知识 <code class="text-mono">knowledge/</code> · 备份 <code class="text-mono">data/backups/</code> · 密钥存操作系统密钥库
               </el-descriptions-item>
-              <el-descriptions-item label="皮肤">内置 10 套主题（含黑 / 科技 / 工业 3 套深色），入口在顶栏</el-descriptions-item>
+              <el-descriptions-item label="皮肤">内置 13 套主题（含黑 / 科技 / 工业 / 赛博朋克 / 紫气东来 5 套深色），入口在顶栏</el-descriptions-item>
               <el-descriptions-item label="开源共建">
                 欢迎开源社区的各位热心开发者——包括但不限于软件产品老师、软件开发老师、软件测试老师、软件运维老师——
                 一起来找出产品缺陷与待改进之处，一起维护、补强产品功能，让

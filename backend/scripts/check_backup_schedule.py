@@ -127,7 +127,8 @@ def set_next_run_past(db_path: pathlib.Path) -> None:
     set_config(db_path, backup_schedule.CONFIG_NEXT_RUN, past)
 
 
-def wait_task(api: Api, task_id: int, timeout: float = 20.0) -> JsonDict:
+def wait_task(api: Api, task_id: int, timeout: float = 60.0) -> JsonDict:
+    """轮询任务到终态；整包备份在门禁并发跑时 IO 较慢，留足 60 秒。"""
     deadline = time.time() + timeout
     task: JsonDict = {}
     while time.time() < deadline:
@@ -389,6 +390,34 @@ def check_manual_trigger(api: Api, db_path: pathlib.Path) -> None:
           str([p.name for p in auto_files(backup_dir)]))
 
 
+def check_submit_idempotent(db_path: pathlib.Path) -> None:
+    """R39：已有排队/执行中的整包备份时，重复提交必须复用同一任务，不并行打包。"""
+    conn = get_standalone_conn(db_path)
+    try:
+        stamp = "2026-01-01T00:00:00Z"
+        cur = conn.execute(
+            "INSERT INTO sys_task (kind, title, status, priority, payload_json, attempts,"
+            " max_attempts, created_at, updated_at)"
+            " VALUES ('backup.auto', '进行中的整包备份', 'running', 110, '{}', 1, 1, ?, ?)",
+            (stamp, stamp),
+        )
+        fake_id = int(cur.lastrowid or 0)
+        conn.commit()
+        first = backup_schedule.submit_now(conn)
+        second = backup_schedule.submit_now(conn)
+        check("R39-已有执行中任务时提交复用同一任务",
+              int(first.get("id") or 0) == fake_id and first.get("reused") is True, str(first))
+        check("R39-重复提交返回同一任务号", int(second.get("id") or 0) == fake_id, str(second))
+        queued = int(conn.execute(
+            "SELECT COUNT(*) FROM sys_task WHERE kind = 'backup.auto' AND status = 'queued'"
+        ).fetchone()[0])
+        check("R39-重复提交不新增排队任务", queued == 0, f"queued={queued}")
+        conn.execute("DELETE FROM sys_task WHERE id = ?", (fake_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def check_scheduler_singleton(db_path: pathlib.Path) -> None:
     backup_schedule.stop_scheduler(db_path)
     backup_schedule.start_scheduler(db_path)
@@ -415,6 +444,7 @@ def main() -> int:
         check_retention(api, db_path)
         check_disk_guard(api, db_path)
         check_manual_trigger(api, db_path)
+        check_submit_idempotent(db_path)
         check_scheduler_singleton(db_path)
     finally:
         backup_schedule.stop_scheduler(db_path)

@@ -38,6 +38,12 @@ def list_gates() -> Response:
     return ok(payload)
 
 
+@bp.get("/threshold-defaults")
+def threshold_defaults() -> Response:
+    """发布准入六项阈值的后端默认值，供「恢复默认」读取，避免前端另存一份常量。"""
+    return ok(release_gate_service.DEFAULT_THRESHOLDS)
+
+
 @bp.get("/<pk>")
 def get_gate(pk: str) -> Response:
     conn = db()

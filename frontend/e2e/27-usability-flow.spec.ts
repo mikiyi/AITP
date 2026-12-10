@@ -1,6 +1,6 @@
 /** 全站易用性收口：保存语义、未保存保护、停用场景与详情深链。 */
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { api, assertHealthy, attachHealth, data } from './helpers'
+import { api, assertHealthy, attachHealth, clickMenuItem, data } from './helpers'
 
 const button = (scope: Page | Locator, name: string | RegExp, exact = false) =>
   scope.getByRole('button', { name, exact }).first()
@@ -26,19 +26,6 @@ async function openPage(page: Page, route: string): Promise<ReturnType<typeof at
   await page.goto(route, { waitUntil: 'commit', timeout: 60_000 })
   await expect(page.locator('.page')).toBeVisible({ timeout: 90_000 })
   return health
-}
-
-/** 侧边菜单默认按业务域折叠，子项要点开分组才可见（SPA 跳转必须走菜单点击）。 */
-async function expandMenuGroups(page: Page): Promise<void> {
-  const groups = page.locator('.aitp-menu > li.el-sub-menu')
-  const count = await groups.count()
-  for (let index = 0; index < count; index++) {
-    const group = groups.nth(index)
-    const panel = group.locator('> ul.el-menu')
-    if (await panel.isVisible().catch(() => false)) continue
-    await group.locator('> .el-sub-menu__title').click()
-    await panel.waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {})
-  }
 }
 
 test('轮次用例详情支持手工执行保存且首次加载不重复请求', async ({ page }) => {
@@ -446,8 +433,7 @@ test('别处新增的需求在返回 AI 流水线时自动进入需求下拉，�
   await expect(reqSelect).toContainText('登录页支持手机验证码')
 
   // 走侧边菜单跳转（SPA，不重载文档），keep-alive 缓存才会真正生效
-  await expandMenuGroups(page)
-  await page.locator('.aitp-menu .el-menu-item').filter({ hasText: /^\s*需求\s*$/ }).first().click()
+  await clickMenuItem(page, /^\s*需求\s*$/)
   await expect(page).toHaveURL(/\/requirements$/)
   await button(page, '新建需求').click()
   const dialog = visibleDialog(page)
@@ -455,8 +441,7 @@ test('别处新增的需求在返回 AI 流水线时自动进入需求下拉，�
   await button(dialog, '保存').click()
   await expect(dialog).toHaveCount(0)
 
-  await expandMenuGroups(page)
-  await page.locator('.aitp-menu .el-menu-item', { hasText: 'AI 流水线' }).first().click()
+  await clickMenuItem(page, 'AI 流水线')
   await expect(page).toHaveURL(/\/lab\/pipeline$/)
   await expect(reqSelect, '返回时的增量刷新不能把用户已选的需求清掉').toContainText('登录页支持手机验证码')
   await reqSelect.click()

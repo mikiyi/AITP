@@ -466,16 +466,22 @@ def _run_case_ids_of(raw: Any) -> list[int] | None:
 
 def _failure_samples(
     conn: Any, report_row: dict[str, Any], run_case_ids: list[int] | None = None, *,
-    strict: bool = False,
+    strict: bool = False, sample_limit: int = FAILURE_SAMPLE_LIMIT,
 ) -> dict[str, Any]:
     """报告维度的失败样本快照：范围统计 + 所选子集 + 每条的证据摘要。
 
     ``strict=True``（保存选择时）越界的样本 id 直接报错；读取侧保持宽容——
     报告的版本 / 区间改了、或选中的轮次用例被删，都回落到全量口径，
     不能让「详情打不开」或「导出悄悄丢证据」发生。
+
+    ``sample_limit`` 允许调用方覆盖默认的 50 条展示上限（max 500）。不传时行为完全不变。
+    返回体里的 ``truncated`` 标记本函数是否因 LIMIT 截断了行集——便于前端在 UI 上提示
+    「仅显示前 N 条」，不把截断样本当成"全量"。
     """
     scope = _report_scope(report_row)
-    all_rows, total = _failed_run_case_rows(conn, scope)
+    limit = min(max(1, sample_limit), 500)
+    all_rows, total = _failed_run_case_rows(conn, scope, limit=limit)
+    truncated = (len(all_rows) < total)
     selected = run_case_ids if run_case_ids is not None else _selected_ids(conn, int(report_row["id"] or 0))
     chosen_rows = all_rows
     if selected:
@@ -497,6 +503,7 @@ def _failure_samples(
     return {
         "scope": scope,
         "total": total,
+        "truncated": truncated,
         "selected": sorted(int(row["run_case_id"]) for row in chosen_rows) if selected else [],
         "list": samples,
         "hint": "" if samples else report_exporter.FAILURE_EMPTY_TEXT,
@@ -534,6 +541,7 @@ def get_report(pk: str) -> Response:
     payload["failureTotal"] = failure["total"]
     payload["failureSamples"] = failure["list"]
     payload["failureSelected"] = failure["selected"]
+    payload["failureSampleTruncated"] = failure["truncated"]
     payload["evidenceHint"] = failure["hint"]
     payload["evidenceSection"] = report_exporter.failure_markdown_section(failure["list"])
     return ok(payload)
@@ -552,11 +560,16 @@ def list_failure_samples(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "报告不存在")
     guard_project_scope(row, scope_arg(), "报告")
-    failure = _failure_samples(conn, row, _run_case_ids_of(request.args.get("runCaseIds")))
+    sample_limit = require_int(request.args.get("sampleLimit"), "sampleLimit", FAILURE_SAMPLE_LIMIT)
+    failure = _failure_samples(
+        conn, row, _run_case_ids_of(request.args.get("runCaseIds")),
+        sample_limit=sample_limit,
+    )
     return ok({
         "reportId": target,
         "scope": failure["scope"],
         "total": failure["total"],
+        "truncated": failure["truncated"],
         "selected": failure["selected"],
         "list": failure["list"],
         "evidenceCount": sum(1 for item in failure["list"] if item["hasEvidence"]),

@@ -1,10 +1,10 @@
 /*
- * 十套皮肤。
+ * 十三套皮肤。
  *
- * 结构：main.css 的 :root 是默认（白色）皮肤，这里只放另外九套的覆盖规则；
+ * 结构：main.css 的 :root 是默认（白色）皮肤，这里只放另外十二套的覆盖规则；
  * 皮肤编号写在 <html data-theme="..."> 上，由 stores/theme.ts 维护并记到 localStorage。
  *
- * 排列顺序：浅色皮肤（蓝/红/粉/橙/海洋/植物）在前，深色皮肤（黑/科技/工业）在后，
+ * 排列顺序：浅色皮肤（蓝/红/粉/橙/海洋/植物/初音）在前，深色皮肤（黑/科技/工业/赛博朋克/AI）在后，
  * 深色皮肤后面跟着两段「所有深色皮肤共用」的规则（Element Plus 中性色映射、表格与滚动条补丁）。
  *
  * 每套皮肤都要给足对比度：底色、卡片色、正文色、描边色四者互不接近，
@@ -13,8 +13,7 @@
  *
  * 浅色皮肤只需要覆盖 --aitp-* 加主色梯度，Element Plus 的中性色本来就是浅色版。
  * 深色皮肤还要给出一组 --aitp-* 色阶变量（见下面每套深色皮肤的注释），
- * 由 html[data-theme='black'], html[data-theme='tech'], html[data-theme='industry']
- * 那条共用规则统一映射到 --el-*；新增深色皮肤时把 key 加进那组选择器即可，不必重抄 --el-*。
+ * 由文件末尾那条共用规则统一映射到 --el-*；新增深色皮肤时把 key 加进那组选择器即可，不必重抄 --el-*。
  */
 
 html[data-theme='blue'] {
@@ -22,8 +21,10 @@ html[data-theme='blue'] {
   --aitp-panel: #ffffff;
   --aitp-border: #d5dff5;
   --aitp-text: #1f2937;
-  --aitp-text-weak: #6b7a99;
+  --aitp-text-weak: #5a6883;
   --aitp-primary: #1a56db;
+  --aitp-primary-strong: #1a56db;
+  --aitp-primary-strong-hover: #1444b0;
   --aitp-subtle: #f2f6fe;
   --aitp-primary-soft: #e4ecfd;
   --aitp-hover: #eaf1fd;
@@ -42,6 +43,8 @@ html[data-theme='red'] {
   --aitp-text: #2b2020;
   --aitp-text-weak: #96666a;
   --aitp-primary: #d9363e;
+  --aitp-primary-strong: #c92a32;
+  --aitp-primary-strong-hover: #a8232a;
   --aitp-subtle: #fdf4f4;
   --aitp-primary-soft: #fdeaea;
   --aitp-hover: #fdecec;
@@ -60,6 +63,8 @@ html[data-theme='pink'] {
   --aitp-text: #2c2129;
   --aitp-text-weak: #96687c;
   --aitp-primary: #d63384;
+  --aitp-primary-strong: #c02673;
+  --aitp-primary-strong-hover: #a01f60;
   --aitp-subtle: #fdf5f9;
   --aitp-primary-soft: #fce9f2;
   --aitp-hover: #fcebf3;
@@ -76,8 +81,11 @@ html[data-theme='orange'] {
   --aitp-panel: #ffffff;
   --aitp-border: #f5ddc2;
   --aitp-text: #2f2620;
-  --aitp-text-weak: #96795c;
+  --aitp-text-weak: #7d6349;
   --aitp-primary: #e0761b;
+  /* 橙色原色压白字只有 3.10:1，按钮专用色压深到 4.7:1 以上 */
+  --aitp-primary-strong: #b25b10;
+  --aitp-primary-strong-hover: #96490d;
   --aitp-subtle: #fff8f0;
   --aitp-primary-soft: #fdeedd;
   --aitp-hover: #fdf0e0;
@@ -97,6 +105,8 @@ html[data-theme='ocean'] {
   --aitp-text: #14333d;
   --aitp-text-weak: #47707c;
   --aitp-primary: #0f7b8c;
+  --aitp-primary-strong: #0f7b8c;
+  --aitp-primary-strong-hover: #0b6272;
   --aitp-subtle: #f1f8fa;
   --aitp-primary-soft: #dbeef2;
   --aitp-hover: #e4f1f5;
@@ -116,6 +126,8 @@ html[data-theme='plant'] {
   --aitp-text: #22301f;
   --aitp-text-weak: #567349;
   --aitp-primary: #2e7d32;
+  --aitp-primary-strong: #2e7d32;
+  --aitp-primary-strong-hover: #246428;
   --aitp-subtle: #f3f8f2;
   --aitp-primary-soft: #e1f0e1;
   --aitp-hover: #e8f3e7;
@@ -136,28 +148,33 @@ html[data-theme='black'] {
   --aitp-panel: #1d2026;
   --aitp-border: #32363f;
   --aitp-text: #e8eaed;
-  --aitp-text-weak: #9aa0a8;
-  --aitp-primary: #4d8bff;
+  --aitp-text-weak: #aab1ba;
+  /* 深色下主色还要当文字色用，必须提亮（对面板 ≥6:1）；
+     按钮实底另用 primary-strong 压深，保证白字 ≥4.5:1 */
+  --aitp-primary: #6f9fff;
+  --aitp-primary-strong: #3568d4;
+  --aitp-primary-strong-hover: #2a55b5;
   --aitp-subtle: #23262d;
-  --aitp-primary-soft: rgba(77, 139, 255, 0.16);
+  --aitp-primary-soft: rgba(111, 159, 255, 0.16);
   --aitp-hover: #242830;
   --aitp-scrollbar: #454b57;
   --aitp-scrollbar-hover: #565d6b;
   --aitp-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 6px 18px rgba(0, 0, 0, 0.45);
 
-  --el-color-primary-light-3: #3f79e6;
-  --el-color-primary-light-5: #6b9bec;
-  --el-color-primary-light-7: #9bbcf4;
-  --el-color-primary-light-8: #b3cdf7;
-  --el-color-primary-light-9: #ccdffa;
-  --el-color-primary-dark-2: #3a75e6;
+  /* 深色皮肤的主色梯度往底色方向混，浅色皮肤那套往白混会让标签和 hover 糊成一片 */
+  --el-color-primary-light-3: #2b4f8f;
+  --el-color-primary-light-5: #203a66;
+  --el-color-primary-light-7: #17223a;
+  --el-color-primary-light-8: #1a2744;
+  --el-color-primary-light-9: #1d2b4d;
+  --el-color-primary-dark-2: #5a8ae8;
 
   /* 深色皮肤专用的中性色阶，供下面的共用映射规则取用 */
-  --aitp-overlay: #23262d;
+  --aitp-overlay: #2b3039;
   --aitp-text-regular: #c9cdd4;
-  --aitp-text-placeholder: #6b727c;
+  --aitp-text-placeholder: #8b929c;
   --aitp-text-disabled: #5b616b;
-  --aitp-border-light: #2c3038;
+  --aitp-border-light: #39404b;
   --aitp-border-lighter: #262a31;
   --aitp-border-extra-light: #212429;
   --aitp-border-dark: #3d434e;
@@ -178,10 +195,12 @@ html[data-theme='tech'] {
   --aitp-panel: #0d1520;
   --aitp-border: #1e2b3e;
   --aitp-text: #dbe6f5;
-  --aitp-text-weak: #8ea6c2;
-  --aitp-primary: #0d92d6;
+  --aitp-text-weak: #9fb6d0;
+  --aitp-primary: #1a9fe0;
+  --aitp-primary-strong: #0a6fa5;
+  --aitp-primary-strong-hover: #085a86;
   --aitp-subtle: #111a26;
-  --aitp-primary-soft: rgba(13, 146, 214, 0.18);
+  --aitp-primary-soft: rgba(26, 159, 224, 0.18);
   --aitp-hover: #16212f;
   --aitp-scrollbar: #2a3c53;
   --aitp-scrollbar-hover: #385073;
@@ -195,11 +214,11 @@ html[data-theme='tech'] {
   --el-color-primary-light-9: #0a1e32;
   --el-color-primary-dark-2: #0a75ab;
 
-  --aitp-overlay: #131d2a;
+  --aitp-overlay: #1b2b3c;
   --aitp-text-regular: #b8c8dd;
-  --aitp-text-placeholder: #64798f;
+  --aitp-text-placeholder: #728aa4;
   --aitp-text-disabled: #55677c;
-  --aitp-border-light: #1a2636;
+  --aitp-border-light: #2e4460;
   --aitp-border-lighter: #16202e;
   --aitp-border-extra-light: #111a26;
   --aitp-border-dark: #26364c;
@@ -220,10 +239,12 @@ html[data-theme='industry'] {
   --aitp-panel: #232528;
   --aitp-border: #3c4046;
   --aitp-text: #eceae4;
-  --aitp-text-weak: #a6a9a6;
-  --aitp-primary: #cf7d18;
+  --aitp-text-weak: #b6b9b6;
+  --aitp-primary: #e89a30;
+  --aitp-primary-strong: #a05f10;
+  --aitp-primary-strong-hover: #854e0c;
   --aitp-subtle: #2c2e32;
-  --aitp-primary-soft: rgba(207, 125, 24, 0.18);
+  --aitp-primary-soft: rgba(232, 154, 48, 0.18);
   --aitp-hover: #2f3134;
   --aitp-scrollbar: #4a4d52;
   --aitp-scrollbar-hover: #5c6067;
@@ -236,11 +257,11 @@ html[data-theme='industry'] {
   --el-color-primary-light-9: #2b2217;
   --el-color-primary-dark-2: #a66413;
 
-  --aitp-overlay: #2c2e32;
+  --aitp-overlay: #34383e;
   --aitp-text-regular: #cfcfca;
-  --aitp-text-placeholder: #8b8d89;
+  --aitp-text-placeholder: #9a9c97;
   --aitp-text-disabled: #6d6f6b;
-  --aitp-border-light: #363a3f;
+  --aitp-border-light: #444a53;
   --aitp-border-lighter: #32363b;
   --aitp-border-extra-light: #2a2d31;
   --aitp-border-dark: #474c53;
@@ -255,6 +276,118 @@ html[data-theme='industry'] {
   --aitp-shadow-sm: 0 0 6px rgba(0, 0, 0, 0.36);
 }
 
+/* 初音未来：浅底带一点青绿，主色是标志性的初音绿松石 */
+html[data-theme='miku'] {
+  --aitp-bg: #e9faf8;
+  --aitp-panel: #ffffff;
+  --aitp-border: #c8ece7;
+  --aitp-text: #14282b;
+  --aitp-text-weak: #4d7a78;
+  /*
+   * 初音绿原色既压白字（3.3:1）、又在浅底上当链接文字（约 3.8:1），
+   * 统一压深到「白底 5.6:1 / 淡绿底 4.9:1」，按钮实底另用 primary-strong 再压一档。
+   */
+  --aitp-primary: #0a736d;
+  --aitp-primary-strong: #086662;
+  --aitp-primary-strong-hover: #04524f;
+  --aitp-subtle: #f2fbfa;
+  --aitp-primary-soft: #d9f4f1;
+  --aitp-hover: #e3f7f4;
+  --el-color-primary-light-3: #4fb8b1;
+  --el-color-primary-light-5: #83ccc7;
+  --el-color-primary-light-7: #b7e2df;
+  --el-color-primary-light-8: #cdeae7;
+  --el-color-primary-light-9: #e6f5f3;
+  --el-color-primary-dark-2: #0a6f69;
+}
+
+/* 赛博朋克：近黑紫底 + 霓虹洋红主色，蓝紫描边模拟霓虹灯管 */
+html[data-theme='cyberpunk'] {
+  --aitp-bg: #0b0218;
+  --aitp-panel: #150a26;
+  --aitp-border: #35215c;
+  --aitp-text: #f2e9ff;
+  --aitp-text-weak: #b39ddb;
+  --aitp-primary: #ff4d82;
+  --aitp-primary-strong: #d81b5e;
+  --aitp-primary-strong-hover: #b81450;
+  --aitp-subtle: #1c1030;
+  --aitp-primary-soft: rgba(255, 77, 130, 0.18);
+  --aitp-hover: #221335;
+  --aitp-scrollbar: #4a2f6b;
+  --aitp-scrollbar-hover: #5d3d82;
+  --aitp-shadow: 0 1px 2px rgba(0, 0, 0, 0.6), 0 6px 18px rgba(20, 0, 30, 0.55);
+
+  --el-color-primary-light-3: #c21e55;
+  --el-color-primary-light-5: #8f1a45;
+  --el-color-primary-light-7: #5c1835;
+  --el-color-primary-light-8: #43162b;
+  --el-color-primary-light-9: #2b1522;
+  --el-color-primary-dark-2: #e02263;
+
+  --aitp-overlay: #2f1b4e;
+  --aitp-text-regular: #d8c9f2;
+  --aitp-text-placeholder: #8b79ad;
+  --aitp-text-disabled: #635380;
+  --aitp-border-light: #4a3575;
+  --aitp-border-lighter: #241639;
+  --aitp-border-extra-light: #1c1030;
+  --aitp-border-dark: #432a6b;
+  --aitp-border-darker: #523580;
+  --aitp-fill-light: #241536;
+  --aitp-fill-lighter: #1b0f2c;
+  --aitp-fill-dark: #2b1a41;
+  --aitp-fill-darker: #34204d;
+  --aitp-mask: rgba(4, 0, 10, 0.76);
+  --aitp-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.66);
+  --aitp-shadow-md: 0 0 14px rgba(255, 42, 109, 0.22);
+  --aitp-shadow-sm: 0 0 8px rgba(255, 42, 109, 0.18);
+}
+
+/* 紫气东来：深蓝黑底 + 电光紫主色，取「紫气东来」的祥瑞紫，比科技风的青蓝更沉稳 */
+html[data-theme='ai'] {
+  --aitp-bg: #080b18;
+  --aitp-panel: #0f1428;
+  --aitp-border: #232b4a;
+  --aitp-text: #e6ebff;
+  --aitp-text-weak: #a5b1d6;
+  /* 文字/图标用的主色要提亮（对面板 ≥6:1），白字压的按钮实底另用 primary-strong */
+  --aitp-primary: #9487ff;
+  --aitp-primary-strong: #5b4bd6;
+  --aitp-primary-strong-hover: #4a3bb8;
+  --aitp-subtle: #141a33;
+  --aitp-primary-soft: rgba(148, 135, 255, 0.18);
+  --aitp-hover: #18203c;
+  --aitp-scrollbar: #33406b;
+  --aitp-scrollbar-hover: #425183;
+  --aitp-shadow: 0 1px 2px rgba(0, 0, 0, 0.6), 0 6px 18px rgba(2, 4, 14, 0.55);
+
+  --el-color-primary-light-3: #5a4fbf;
+  --el-color-primary-light-5: #463c99;
+  --el-color-primary-light-7: #322b73;
+  --el-color-primary-light-8: #28225e;
+  --el-color-primary-light-9: #1e1a47;
+  --el-color-primary-dark-2: #6a5cf0;
+
+  --aitp-overlay: #202a4a;
+  --aitp-text-regular: #c2cbe8;
+  --aitp-text-placeholder: #7d8bb8;
+  --aitp-text-disabled: #5a6588;
+  --aitp-border-light: #2f3b63;
+  --aitp-border-lighter: #181f37;
+  --aitp-border-extra-light: #141a30;
+  --aitp-border-dark: #2c3760;
+  --aitp-border-darker: #364375;
+  --aitp-fill-light: #171e38;
+  --aitp-fill-lighter: #121830;
+  --aitp-fill-dark: #1c2440;
+  --aitp-fill-darker: #232c4d;
+  --aitp-mask: rgba(2, 4, 12, 0.76);
+  --aitp-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.64);
+  --aitp-shadow-md: 0 0 12px rgba(148, 135, 255, 0.24);
+  --aitp-shadow-sm: 0 0 6px rgba(148, 135, 255, 0.2);
+}
+
 /*
  * 深色皮肤共用：把上面各自的中性色阶一次性映射进 Element Plus。
  * 新增深色皮肤时，只要补好上面那组 --aitp-* 变量，再把 key 加进这组选择器，
@@ -262,7 +395,9 @@ html[data-theme='industry'] {
  */
 html[data-theme='black'],
 html[data-theme='tech'],
-html[data-theme='industry'] {
+html[data-theme='industry'],
+html[data-theme='cyberpunk'],
+html[data-theme='ai'] {
   --el-color-primary: var(--aitp-primary);
 
   --el-bg-color: var(--aitp-panel);
@@ -298,70 +433,120 @@ html[data-theme='industry'] {
   --el-box-shadow-light: var(--aitp-shadow-md);
   --el-box-shadow-lighter: var(--aitp-shadow-sm);
 
+  /* 弹窗/消息框/抽屉比面板再亮一档，避免与页面底、卡片糊成一片 */
+  --el-bg-color-overlay: var(--aitp-overlay);
+  --el-dialog-bg-color: var(--aitp-overlay);
+  --el-messagebox-bg-color: var(--aitp-overlay);
+
   /* 深色底上状态色要提亮，否则 5% 混合底纹和描边几乎看不见 */
   --aitp-note-warning: #f0b24a;
   --aitp-note-success: #4ecf95;
   --aitp-note-error: #ff8a8a;
 }
 
+/* 深色下弹窗、消息框、抽屉换成比面板更亮的浮层底色，并补一圈可见描边 */
+html[data-theme='black'] .el-dialog,
+html[data-theme='tech'] .el-dialog,
+html[data-theme='industry'] .el-dialog,
+html[data-theme='cyberpunk'] .el-dialog,
+html[data-theme='ai'] .el-dialog,
+html[data-theme='black'] .el-message-box,
+html[data-theme='tech'] .el-message-box,
+html[data-theme='industry'] .el-message-box,
+html[data-theme='cyberpunk'] .el-message-box,
+html[data-theme='ai'] .el-message-box,
+html[data-theme='black'] .el-drawer,
+html[data-theme='tech'] .el-drawer,
+html[data-theme='industry'] .el-drawer,
+html[data-theme='cyberpunk'] .el-drawer,
+html[data-theme='ai'] .el-drawer {
+  background: var(--aitp-overlay);
+  border: 1px solid var(--aitp-border-light);
+  box-shadow: var(--aitp-shadow-lg);
+}
+
 /* 深色皮肤下，Element Plus 的表格与输入框默认还是白底，这里统一压暗 */
 html[data-theme='black'] .el-table,
 html[data-theme='tech'] .el-table,
 html[data-theme='industry'] .el-table,
+html[data-theme='cyberpunk'] .el-table,
+html[data-theme='ai'] .el-table,
 html[data-theme='black'] .el-table tr,
 html[data-theme='tech'] .el-table tr,
 html[data-theme='industry'] .el-table tr,
+html[data-theme='cyberpunk'] .el-table tr,
+html[data-theme='ai'] .el-table tr,
 html[data-theme='black'] .el-table th.el-table__cell,
 html[data-theme='tech'] .el-table th.el-table__cell,
 html[data-theme='industry'] .el-table th.el-table__cell,
+html[data-theme='cyberpunk'] .el-table th.el-table__cell,
+html[data-theme='ai'] .el-table th.el-table__cell,
 html[data-theme='black'] .el-table td.el-table__cell,
 html[data-theme='tech'] .el-table td.el-table__cell,
 html[data-theme='industry'] .el-table td.el-table__cell,
+html[data-theme='cyberpunk'] .el-table td.el-table__cell,
+html[data-theme='ai'] .el-table td.el-table__cell,
 html[data-theme='black'] .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell,
 html[data-theme='tech'] .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell,
-html[data-theme='industry'] .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell {
+html[data-theme='industry'] .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell,
+html[data-theme='cyberpunk'] .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell,
+html[data-theme='ai'] .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell {
   background-color: var(--aitp-panel);
   border-color: var(--aitp-border);
 }
 
 html[data-theme='black'] .el-table th.el-table__cell,
 html[data-theme='tech'] .el-table th.el-table__cell,
-html[data-theme='industry'] .el-table th.el-table__cell {
+html[data-theme='industry'] .el-table th.el-table__cell,
+html[data-theme='cyberpunk'] .el-table th.el-table__cell,
+html[data-theme='ai'] .el-table th.el-table__cell {
   background-color: var(--aitp-subtle);
 }
 
 html[data-theme='black'] .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell,
 html[data-theme='tech'] .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell,
-html[data-theme='industry'] .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
+html[data-theme='industry'] .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell,
+html[data-theme='cyberpunk'] .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell,
+html[data-theme='ai'] .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
   background-color: var(--aitp-subtle);
 }
 
 html[data-theme='black'] .el-table__empty-block,
 html[data-theme='tech'] .el-table__empty-block,
 html[data-theme='industry'] .el-table__empty-block,
+html[data-theme='cyberpunk'] .el-table__empty-block,
+html[data-theme='ai'] .el-table__empty-block,
 html[data-theme='black'] .el-table__empty-text,
 html[data-theme='tech'] .el-table__empty-text,
-html[data-theme='industry'] .el-table__empty-text {
+html[data-theme='industry'] .el-table__empty-text,
+html[data-theme='cyberpunk'] .el-table__empty-text,
+html[data-theme='ai'] .el-table__empty-text {
   background-color: var(--aitp-panel);
   color: var(--aitp-text-weak);
 }
 
 html[data-theme='black'] .el-table .el-table__cell,
 html[data-theme='tech'] .el-table .el-table__cell,
-html[data-theme='industry'] .el-table .el-table__cell {
+html[data-theme='industry'] .el-table .el-table__cell,
+html[data-theme='cyberpunk'] .el-table .el-table__cell,
+html[data-theme='ai'] .el-table .el-table__cell {
   color: var(--aitp-text);
 }
 
 /* 分隔线与滚动条在深色下要跟着变浅，否则基本看不见 */
 html[data-theme='black'] ::-webkit-scrollbar-thumb,
 html[data-theme='tech'] ::-webkit-scrollbar-thumb,
-html[data-theme='industry'] ::-webkit-scrollbar-thumb {
+html[data-theme='industry'] ::-webkit-scrollbar-thumb,
+html[data-theme='cyberpunk'] ::-webkit-scrollbar-thumb,
+html[data-theme='ai'] ::-webkit-scrollbar-thumb {
   background: var(--aitp-scrollbar);
 }
 
 html[data-theme='black'] ::-webkit-scrollbar-thumb:hover,
 html[data-theme='tech'] ::-webkit-scrollbar-thumb:hover,
-html[data-theme='industry'] ::-webkit-scrollbar-thumb:hover {
+html[data-theme='industry'] ::-webkit-scrollbar-thumb:hover,
+html[data-theme='cyberpunk'] ::-webkit-scrollbar-thumb:hover,
+html[data-theme='ai'] ::-webkit-scrollbar-thumb:hover {
   background: var(--aitp-scrollbar-hover);
 }
 
@@ -371,7 +556,11 @@ html[data-theme='black'] .markdown-body code,
 html[data-theme='tech'] .markdown-body pre,
 html[data-theme='tech'] .markdown-body code,
 html[data-theme='industry'] .markdown-body pre,
-html[data-theme='industry'] .markdown-body code {
+html[data-theme='industry'] .markdown-body code,
+html[data-theme='cyberpunk'] .markdown-body pre,
+html[data-theme='cyberpunk'] .markdown-body code,
+html[data-theme='ai'] .markdown-body pre,
+html[data-theme='ai'] .markdown-body code {
   background: var(--aitp-subtle);
   border-color: var(--aitp-border);
 }
@@ -388,11 +577,22 @@ html[data-theme='industry'] .markdown-body code {
 }
 
 .theme-menu__swatch {
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
   border: 1px solid;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+/* 圆环 = 皮肤底色/描边，中心圆点 = 主色，比纯色方块更像调色盘 */
+.theme-menu__swatch-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
 }
 
 .theme-menu__label {

@@ -222,6 +222,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { caseApi, insightApi, requirementApi } from '@/api'
+import { fetchAllPages } from '@/utils/fetchAll'
 import type {
   CaseDependency,
   FailureCluster,
@@ -282,16 +283,19 @@ async function loadOptions(): Promise<void> {
   }
   const projectId = appStore.currentProjectId
   try {
-    const cases = await caseApi.list({ projectId, pageSize: 200 })
+    // 候选是全量语义：逐页取完，不能传 200 被后端收敛到 100 后当成全量
+    const cases = await fetchAllPages((pageNum, pageSize) =>
+      caseApi.list({ projectId, pageNum, pageSize }))
     if (appStore.currentProjectId !== projectId) return
-    caseOptions.value = (cases.list ?? []).map((item) => ({
+    caseOptions.value = cases.map((item) => ({
       id: item.id,
       caseNo: item.caseNo,
       title: item.title,
     }))
-    const requirements = await requirementApi.list({ projectId, pageSize: 200 })
+    const requirements = await fetchAllPages((pageNum, pageSize) =>
+      requirementApi.list({ projectId, pageNum, pageSize }))
     if (appStore.currentProjectId !== projectId) return
-    requirementOptions.value = (requirements.list ?? []).map((item) => ({ id: item.id, title: item.title }))
+    requirementOptions.value = requirements.map((item) => ({ id: item.id, title: item.title }))
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载用例 / 需求选项失败')
   }

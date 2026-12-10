@@ -624,6 +624,25 @@ def section_more_p0_2(api: Api, conn: sqlite3.Connection, a: int, b: int) -> Non
           == ErrorCode.RESOURCE_NOT_FOUND)
 
 
+# ---------------------------------------------------------------- SQL 脚本候选作用域
+
+def section_sql_candidate_scope(api: Api, conn: sqlite3.Connection, a: int, b: int) -> None:
+    """R36：SQL 脚本候选列表必须显式声明作用域，漏传 projectId 不能回退成全库。"""
+    api.data("POST", f"{V1}/sql-scripts", {"projectId": a, "name": "A 的 SQL 候选"})
+    api.data("POST", f"{V1}/sql-scripts", {"projectId": b, "name": "B 的 SQL 候选"})
+    missing = api.code("GET", f"{V1}/sql-scripts")
+    check("R36-SQL候选-缺 projectId 被拒",
+          missing == ErrorCode.PARAM_ERROR, f"code={missing}")
+    scoped = api.data("GET", f"{V1}/sql-scripts?projectId={a}&pageSize=100")
+    names = {str(item.get("name")) for item in scoped.get("list") or []}
+    check("R36-SQL候选-只返回本项目脚本",
+          "A 的 SQL 候选" in names and "B 的 SQL 候选" not in names, str(sorted(names)))
+    everyone = api.data("GET", f"{V1}/sql-scripts?scope=all&pageSize=100")
+    all_names = {str(item.get("name")) for item in everyone.get("list") or []}
+    check("R36-SQL候选-显式 scope=all 才跨项目",
+          {"A 的 SQL 候选", "B 的 SQL 候选"} <= all_names, str(sorted(all_names)))
+
+
 def main() -> int:
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="aitp-scope-"))
     try:
@@ -645,6 +664,7 @@ def main() -> int:
             section_project_version,
             section_more_p0,
             section_more_p0_2,
+            section_sql_candidate_scope,
         ):
             try:
                 fn(api, conn, a, b)

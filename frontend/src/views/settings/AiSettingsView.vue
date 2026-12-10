@@ -22,12 +22,55 @@
     </el-alert>
 
     <el-tabs v-model="activeTab" class="ai-settings-tabs">
-      <el-tab-pane label="LLM设置" name="llm">
-    <div class="panel panel-pad">
+      <el-tab-pane label="大模型设置" name="llm">
+    <div ref="statusPanelRef" class="panel panel-pad">
       <div class="section-head">
-        <h3>当前生效AI配置</h3>
+        <h3>当前生效模型配置</h3>
         <el-tag v-if="status.configured" type="success" effect="plain" size="small">已配置</el-tag>
         <el-tag v-else type="info" effect="plain" size="small">未配置</el-tag>
+      </div>
+      <div class="capability-grid">
+        <div
+          v-for="card in capabilityCards"
+          :key="card.kind"
+          class="capability-card"
+          :class="{ 'capability-card--off': !card.available }"
+        >
+          <div class="capability-card__head">
+            <span class="capability-card__title">{{ card.label }}</span>
+            <el-tag :type="card.tagType" effect="plain" size="small">{{ card.statusText }}</el-tag>
+          </div>
+          <div class="capability-card__main">{{ card.mainText }}</div>
+          <div class="capability-card__meta">{{ card.metaText }}</div>
+          <div v-if="card.kind === 'vision'" class="capability-card__extra">
+            <el-radio-group
+              v-model="visionMode"
+              size="small"
+              :disabled="visionSaving"
+              @change="saveVisionMode"
+            >
+              <el-radio-button value="auto">跟随优先级</el-radio-button>
+              <el-radio-button value="local_only" :disabled="!hasLocalVision">仅本机</el-radio-button>
+            </el-radio-group>
+            <div class="capability-card__meta">{{ visionModeHint }}</div>
+          </div>
+          <el-button link type="primary" size="small" class="capability-card__link" @click="jumpToCapability(card.kind)">
+            去配置
+          </el-button>
+        </div>
+      </div>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        class="page-alert"
+        title="能力类别与生效来源"
+      >
+        对话大模型与图片理解都取自「AI 档案」按优先级排出的候选；向量检索是独立的嵌入通道，不走档案。
+        档案是否勾选「支持图片输入」决定它能否承担图片理解。
+      </el-alert>
+      <div class="section-head">
+        <h4>对话首选详情</h4>
       </div>
       <el-descriptions :column="4" border size="small">
         <el-descriptions-item label="供应商">{{ providerText(status.provider) || '-' }}</el-descriptions-item>
@@ -73,16 +116,27 @@
       <div v-if="status.error" class="muted status-error">{{ status.error }}</div>
     </div>
 
-    <div class="panel panel-pad">
+    <div ref="embeddingPanelRef" class="panel panel-pad">
       <div class="section-head">
-        <h3>嵌入模型（语义检索）</h3>
+        <h3>向量模型（语义检索）</h3>
+        <el-tag type="info" effect="plain" size="small">向量类别</el-tag>
         <el-tag :type="embedding.embedding.usable ? 'success' : 'info'" effect="plain" size="small">
           {{ embedding.embedding.usable ? '可用' : '未启用' }}
         </el-tag>
+        <el-button
+          size="small"
+          style="margin-left: auto"
+          :loading="restoringEmbedding"
+          :disabled="embeddingSaving"
+          @click="restoreEmbedding"
+        >
+          恢复默认
+        </el-button>
       </div>
       <el-alert type="info" :closable="false" show-icon class="page-alert" title="向量检索用于知识召回">
-        配置 Ollama 嵌入模型（如 nomic-embed-text）后，知识召回从纯关键词升级为「关键词 + 向量」混合；
-        不配置时自动回落关键词检索，功能照常。云端嵌入默认关闭，需显式开启且外发前脱敏。
+        属于「向量检索」类别，独立于 AI 档案：这里配的是嵌入模型（如 bge-m3、nomic-embed-text），
+        配好后知识召回从纯关键词升级为「关键词 + 向量」混合；不配置时自动回落关键词检索，功能照常。
+        云端嵌入默认关闭，需显式开启且外发前脱敏。
       </el-alert>
       <el-form label-width="110px" class="embedding-form">
         <el-form-item label="协议">
@@ -138,7 +192,7 @@
       </div>
     </div>
 
-    <div class="panel panel-pad">
+    <div ref="profilesPanelRef" class="panel panel-pad">
       <el-table v-loading="loading" :data="profiles" border stripe>
         <el-table-column prop="name" label="名称" min-width="120" show-overflow-tooltip />
         <el-table-column label="供应商" width="120">
@@ -146,6 +200,13 @@
         </el-table-column>
         <el-table-column label="模型" min-width="140" show-overflow-tooltip>
           <template #default="scope">{{ scope.row.model || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="能力" width="150">
+          <template #default="scope">
+            <el-tag size="small" effect="plain" :type="scope.row.supportsVision ? 'primary' : 'info'">
+              {{ profileCapabilityText(scope.row) }}
+            </el-tag>
+          </template>
         </el-table-column>
         <el-table-column prop="baseUrl" label="Base URL" min-width="150" show-overflow-tooltip />
         <el-table-column prop="priority" label="优先级" width="90" sortable />
@@ -226,6 +287,15 @@
     <div class="panel panel-pad ai-config-panel">
       <div class="section-head">
         <h3>AI 调用参数</h3>
+        <el-button
+          size="small"
+          style="margin-left: auto"
+          :loading="restoringCallParams"
+          :disabled="aiConfigLoading"
+          @click="restoreCallParams"
+        >
+          恢复默认
+        </el-button>
         <el-button type="primary" size="small" :loading="savingConfig" :disabled="aiConfigLoading" @click="saveAiConfig">保存</el-button>
       </div>
       <el-form label-width="160px" :disabled="aiConfigLoading">
@@ -258,6 +328,7 @@
         <h3>AI大模型成本与预算</h3>
         <div class="toolbar" style="margin: 0">
           <el-button size="small" :icon="Refresh" :loading="costLoading" :disabled="costLoading" @click="loadCost">重载</el-button>
+          <el-button size="small" :loading="restoringCost" :disabled="costLoading" @click="restoreCost">恢复默认</el-button>
           <el-button type="primary" size="small" :loading="savingCost" :disabled="costLoading" @click="saveCost">保存预算</el-button>
         </div>
       </div>
@@ -301,7 +372,12 @@
           </div>
         </el-form-item>
       </el-form>
-      <div class="ai-cost-price-title">模型档案单价</div>
+      <div class="ai-cost-price-title">
+        <span>模型档案单价</span>
+        <el-button size="small" :loading="restoringPrices" :disabled="costLoading" @click="restoreProfilePrices">
+          恢复默认单价
+        </el-button>
+      </div>
       <div v-for="row in priceRows" :key="row.profileId" class="ai-cost-price-row">
         <span class="ai-cost-price-name">
           {{ row.profileName }}
@@ -350,6 +426,15 @@
                 <el-radio :value="true">开启</el-radio>
                 <el-radio :value="false">关闭</el-radio>
               </el-radio-group>
+              <el-button
+                link
+                size="small"
+                :loading="restoringMaskEnabled"
+                :disabled="aiConfigLoading"
+                @click="restoreMaskEnabled"
+              >
+                恢复默认
+              </el-button>
               <div class="ai-config-hint">
                 <el-icon class="ai-config-hint__icon"><InfoFilled /></el-icon>
                 <span class="ai-config-hint__text">
@@ -541,6 +626,13 @@
               纯文本模型请关闭，带图请求会自动跳过图片并给出说明，文本与文档照常执行，不阻塞主流程。
             </span>
           </div>
+          <div class="field-hint">
+            <el-icon><InfoFilled /></el-icon>
+            <span>
+              这一类档案同时属于「图片理解」能力：优先级最高、地址可用且开启本开关的档案会被当作视觉首选；
+              只有回环地址（本机）的视觉档案才能给本地知识池的图片做描述。
+            </span>
+          </div>
         </el-form-item>
         <el-form-item>
           <el-button link type="primary" @click="showAdvanced = !showAdvanced">
@@ -644,6 +736,7 @@
           </el-button>
           <span class="dialog-footer__actions">
             <el-button @click="requestClose()">取消</el-button>
+            <el-button @click="restoreProfileDefaults">恢复默认</el-button>
             <el-button type="primary" :loading="saving" @click="save">保存</el-button>
           </span>
         </div>
@@ -714,6 +807,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useDirtyGuard } from '@/composables/useDirtyGuard'
+import { useRestoreDefaults } from '@/composables/useRestoreDefaults'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, InfoFilled, Plus, Refresh } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -723,6 +817,7 @@ import { aiApi, knowledgeApi, labApi, settingsApi } from '@/api'
 import { providerText, protocolText } from '@/utils/format'
 import type {
   AiBudgetStatus,
+  AiCapability,
   AiModelInfo,
   AiProfile,
   AiProfilePrice,
@@ -771,6 +866,7 @@ function emptyStatus(): AiStatus {
     sources: {},
     sourceLabels: {},
     candidates: [],
+    capabilities: {},
     error: '',
   }
 }
@@ -828,9 +924,15 @@ function backToEval(): void {
 }
 
 // ---- 四期专项 B：嵌入模型（语义检索）----
+/**
+ * 本机 Ollama 默认地址。
+ * 后端 describe() 的 defaultBaseUrl 是权威值，这里只在后端还是旧版本（字段缺失）时兜底，
+ * 避免「恢复默认 → 地址为空 → 拉不到本机模型」。
+ */
+const OLLAMA_DEFAULT_BASE_URL = 'http://127.0.0.1:11434'
 const embedding = ref<KnowledgeEmbeddingStatus>({
   embedding: { usable: false, enabled: false, protocol: 'ollama_native', baseUrl: '',
-    model: '', local: false, reason: '加载中' },
+    model: '', local: false, reason: '加载中', defaultBaseUrl: '' },
   chunkCount: 0,
   indexedArticles: 0,
   states: {},
@@ -850,13 +952,27 @@ async function loadEmbedding(): Promise<void> {
   const payload = await knowledgeApi.embeddingStatus()
   embedding.value = payload
   embeddingForm.protocol = payload.embedding.protocol || 'ollama_native'
-  embeddingForm.baseUrl = payload.embedding.baseUrl || ''
+  // 恢复默认会删掉 ai.embedding.baseUrl：地址为空时回填默认地址（优先后端给的建议值），
+  // 否则用户点「拉取模型列表」只能拿到「未配置接口地址」的报错。
+  const fallbackBaseUrl = payload.embedding.defaultBaseUrl || OLLAMA_DEFAULT_BASE_URL
+  embeddingForm.baseUrl = payload.embedding.baseUrl
+    || (embeddingForm.protocol === 'ollama_native' ? fallbackBaseUrl : '')
   embeddingForm.model = payload.embedding.model || ''
   embeddingForm.enabled = Boolean(payload.embedding.enabled)
 }
 
+/** 拉取模型列表前必须先把地址填上，空地址不发明知会失败的请求。 */
+function ensureEmbeddingBaseUrl(): boolean {
+  if (embeddingForm.baseUrl.trim()) return true
+  ElMessage.warning(
+    `请先填写接口地址（本机 Ollama 默认 ${embedding.value.embedding.defaultBaseUrl || OLLAMA_DEFAULT_BASE_URL}）`,
+  )
+  return false
+}
+
 /** 一键拉取可用模型，供嵌入模型下拉选择（filterable + allow-create 仍支持手动输入）。 */
 async function loadEmbeddingModels(): Promise<void> {
+  if (!ensureEmbeddingBaseUrl()) return
   embeddingLoadingModels.value = true
   try {
     embeddingModelOptions.value = await settingsApi.models({
@@ -875,6 +991,12 @@ async function loadEmbeddingModels(): Promise<void> {
 }
 
 async function saveEmbedding(): Promise<void> {
+  // 空表单保存等于把四项配置写成空值，用户却看到「已保存」：
+  // 语义检索仍然不可用，还会覆盖掉原有配置。只在地址与模型都齐备时落库。
+  if (!embeddingForm.baseUrl.trim() || !embeddingForm.model.trim()) {
+    ElMessage.warning('请先填写接口地址与模型；只想清空配置请点「恢复默认」')
+    return
+  }
   embeddingSaving.value = true
   try {
     await settingsApi.updateConfig([
@@ -972,6 +1094,127 @@ const checkingDraft = ref(false)
 const modelOptions = ref<AiModelInfo[]>([])
 const loadingModels = ref(false)
 
+/** 能力矩阵：三类能力卡片的展示态（全部由后端 capabilities 派生，前端不自行推测） */
+interface CapabilityCard {
+  kind: 'chat' | 'vision' | 'embedding'
+  label: string
+  available: boolean
+  statusText: string
+  tagType: 'success' | 'info'
+  mainText: string
+  metaText: string
+}
+
+/** 能力卡「去配置」的落点：向量检索去向量面板，其余去档案列表 */
+const statusPanelRef = ref<HTMLElement | null>(null)
+const profilesPanelRef = ref<HTMLElement | null>(null)
+const embeddingPanelRef = ref<HTMLElement | null>(null)
+
+function capabilityPrimaryText(cap: AiCapability | undefined): string {
+  const primary = cap?.primary
+  if (!primary) return '未配置'
+  return `${primary.profileName || primary.provider} / ${primary.model || '未指定模型'}`
+}
+
+function capabilityEgressText(cap: AiCapability | undefined): string {
+  const primary = cap?.primary
+  if (!primary) return ''
+  return primary.egress === 'none' ? '本机' : '第三方'
+}
+
+const capabilityCards = computed<CapabilityCard[]>(() => {
+  const caps = status.value.capabilities || {}
+  const chat = caps.chat
+  const vision = caps.vision
+  const embedding = caps.embedding
+  const visionMeta = vision?.available
+    ? `${capabilityEgressText(vision)} · 本地视觉通道${vision.localChannel?.available ? '可用' : '不可用'}`
+    : (vision?.reason || '没有可用且开启「支持图片输入」的档案')
+  return [
+    {
+      kind: 'chat',
+      label: chat?.label || '对话大模型',
+      available: Boolean(chat?.available),
+      statusText: chat?.available ? '可用' : '未配置',
+      tagType: chat?.available ? 'success' : 'info',
+      mainText: capabilityPrimaryText(chat),
+      metaText: chat?.available
+        ? `${capabilityEgressText(chat)} · 降级候选 ${Math.max(0, (chat.candidateCount ?? 1) - 1)} 个`
+        : (chat?.reason || '还没有可用的模型档案，AI 生成与分析类能力不可用'),
+    },
+    {
+      kind: 'vision',
+      label: vision?.label || '图片理解',
+      available: Boolean(vision?.available),
+      statusText: vision?.available ? '可用' : '未配置',
+      tagType: vision?.available ? 'success' : 'info',
+      mainText: capabilityPrimaryText(vision),
+      metaText: visionMeta,
+    },
+    {
+      kind: 'embedding',
+      label: embedding?.label || '向量检索',
+      available: Boolean(embedding?.available),
+      statusText: embedding?.available ? '可用' : '未启用',
+      tagType: embedding?.available ? 'success' : 'info',
+      mainText: embedding?.model || '未配置模型',
+      metaText: embedding?.available
+        ? `${embedding.local ? '本机' : '云端'} · 知识召回为关键词 + 向量混合`
+        : (embedding?.reason || '未配置嵌入模型，知识召回走关键词'),
+    },
+  ]
+})
+
+function jumpToCapability(kind: CapabilityCard['kind']): void {
+  const target = kind === 'embedding' ? embeddingPanelRef.value : profilesPanelRef.value
+  target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+/** 档案能力列：文本 / 文本 + 图片（本地视觉） */
+function profileCapabilityText(row: AiProfile): string {
+  if (!row.supportsVision) return '文本'
+  return row.isLocal ? '文本 + 图片 · 本地视觉' : '文本 + 图片'
+}
+
+// ---- 图片选路：与对话优先级解耦 ----
+/** 配置键：auto 跟随档案优先级，local_only 只交给本机视觉档案；删键即回 auto */
+const VISION_MODE_KEY = 'ai.vision.mode'
+const visionMode = ref<'auto' | 'local_only'>('auto')
+const visionSaving = ref(false)
+
+const hasLocalVision = computed(
+  () => Boolean(status.value.capabilities?.vision?.localChannel?.available),
+)
+
+const visionModeHint = computed(() => {
+  const target = status.value.capabilities?.vision?.imageTarget
+  const targetText = target
+    ? `${target.profileName || target.provider} / ${target.model}`
+    : '无可用视觉档案'
+  if (visionMode.value === 'local_only') {
+    return `图片只交给本机视觉档案（${targetText}），带图请求的降级也限定在本机，不会发往第三方。`
+  }
+  return `图片交给优先级最高的视觉档案（${targetText}），文本对话仍按档案优先级选择。`
+})
+
+async function saveVisionMode(value: string | number | boolean | undefined): Promise<void> {
+  const mode = value === 'local_only' ? 'local_only' : 'auto'
+  visionMode.value = mode
+  visionSaving.value = true
+  try {
+    await settingsApi.updateConfig([{ key: VISION_MODE_KEY, value: mode, valueType: 'string' }])
+    await loadStatus()
+    ElMessage.success(
+      mode === 'local_only' ? '图片已限定只由本机视觉模型处理' : '图片选路已恢复跟随优先级',
+    )
+  } catch {
+    ElMessage.error('图片选路保存失败')
+    await loadStatus()
+  } finally {
+    visionSaving.value = false
+  }
+}
+
 /** 当前选择的供应商是不是本地自托管模型（Ollama 等） */
 const isLocalProvider = computed(() => {
   const spec = providers.value.find((item) => item.name === form.provider)
@@ -1061,6 +1304,8 @@ async function loadStatus(): Promise<void> {
   } catch {
     status.value = emptyStatus()
   }
+  // 选路模式以后端为准，前端只做回显，避免刷新后状态漂移
+  visionMode.value = status.value.capabilities?.vision?.mode === 'local_only' ? 'local_only' : 'auto'
 }
 
 /** 加载 AI 调用参数配置。 */
@@ -1179,6 +1424,10 @@ async function restoreMaskRules(): Promise<void> {
   }
 }
 
+/** 外发脱敏总开关恢复默认：删 ai.mask.enabled 键，回落后端默认「开启」。 */
+const { restoring: restoringMaskEnabled, restore: restoreMaskEnabled } =
+  useRestoreDefaults('ai-mask', loadAiConfig, '外发脱敏总开关（恢复为开启）')
+
 /** 站内试跑：只回类型与数量，原文不发云端也不落库 */
 async function runMaskPreview(): Promise<void> {
   if (!maskPreviewText.value.trim()) {
@@ -1209,6 +1458,51 @@ const dailyYuan = ref(0)
 const monthlyYuan = ref(0)
 const warnRatio = ref(DEFAULT_WARN_RATIO)
 const callTokens = ref(0)
+
+/** 成本与预算整组恢复默认：日/月软阈值、告警比例、单次 token 上限。 */
+const { restoring: restoringCost, restore: restoreCost } =
+  useRestoreDefaults('ai-budget', loadCost, 'AI 大模型成本与预算')
+
+/** 嵌入模型整组恢复默认：协议、接口地址、模型、云端开启。 */
+const { restoring: restoringEmbedding, restore: restoreEmbedding } =
+  useRestoreDefaults('ai-embedding', loadEmbedding, '嵌入模型配置')
+
+/** AI 调用参数整组恢复默认：自动降级、默认超时。 */
+const { restoring: restoringCallParams, restore: restoreCallParams } =
+  useRestoreDefaults('ai-call-params', loadAiConfig, 'AI 调用参数')
+
+/** 档案单价恢复默认：单价列不属于系统配置键，走后端专用接口清零并回落 CNY。 */
+const restoringPrices = ref(false)
+
+async function restoreProfilePrices(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '将把所有模型档案的输入/输出单价清零、币种恢复为 CNY（即未配价），操作立即生效。',
+      '恢复默认单价',
+      {
+        confirmButtonText: '恢复默认',
+        cancelButtonText: '取消',
+        type: 'warning',
+        distinguishCancelAndClose: true,
+      },
+    )
+  } catch {
+    return
+  }
+  restoringPrices.value = true
+  try {
+    const result = await settingsApi.resetProfilePrices()
+    ElMessage.success(
+      result.updated ? `已恢复 ${result.updated} 个档案的默认单价` : '当前没有可恢复的档案',
+    )
+    await load()
+    await loadCost()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '恢复默认单价失败')
+  } finally {
+    restoringPrices.value = false
+  }
+}
 
 /**
  * 单价行：单价现值只认「档案列表」这一个数据源（写也走档案接口），
@@ -1403,8 +1697,8 @@ async function loadModels(): Promise<void> {
   }
 }
 
-function openCreate(): void {
-  editing.value = null
+/** 档案弹窗默认草稿：与 openCreate 同一份，避免「新增」和「恢复默认」两套口径。 */
+function resetProfileForm(): void {
   Object.assign(form, {
     name: '',
     provider: providers.value[0]?.name ?? '',
@@ -1428,6 +1722,18 @@ function openCreate(): void {
   newApiKey.value = ''
   showAdvanced.value = false
   modelOptions.value = []
+}
+
+/** 新增档案弹窗恢复默认：只回填草稿，不写库。 */
+function restoreProfileDefaults(): void {
+  resetProfileForm()
+  formBaseline.value = formSnapshot()
+  ElMessage.info('已回填默认档案参数，点「保存」后生效')
+}
+
+function openCreate(): void {
+  editing.value = null
+  resetProfileForm()
   formBaseline.value = formSnapshot()
   dialogVisible.value = true
 }
@@ -1663,6 +1969,67 @@ onActivated(() => {
   margin-bottom: 12px;
 }
 
+/* 能力矩阵：对话 / 图片理解 / 向量检索三张同构卡，缺失时整卡置灰 */
+.capability-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.capability-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-blank);
+}
+
+.capability-card--off {
+  background: var(--el-fill-color-light);
+}
+
+.capability-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.capability-card__title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.capability-card__main {
+  font-size: 13px;
+  color: var(--el-text-color-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capability-card__meta {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.5;
+}
+
+.capability-card__extra {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--el-border-color-lighter);
+}
+
+.capability-card__link {
+  align-self: flex-start;
+  padding: 0;
+}
+
 .ai-settings-tabs :deep(.el-tabs__header) {
   margin-bottom: 12px;
 }
@@ -1691,6 +2058,9 @@ onActivated(() => {
 }
 
 .ai-cost-price-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin: 4px 0 6px;
   font-size: 13px;
   font-weight: 600;

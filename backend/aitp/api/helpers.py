@@ -81,7 +81,18 @@ def path_int(pk: Any, field: str = "id") -> int:
 
 
 def page_payload(page: Page) -> dict[str, Any]:
-    return page.as_dict()
+    """分页响应：附带 pageSize 收敛标记，避免「传 500 只回 100」被当成全量。"""
+    payload = page.as_dict()
+    raw = request.args.get("pageSize")
+    requested = 0
+    if raw not in (None, ""):
+        try:
+            requested = int(raw)
+        except (TypeError, ValueError):
+            requested = 0
+    payload["pageSizeRequested"] = requested or page.pageSize
+    payload["pageSizeClamped"] = requested > page.pageSize
+    return payload
 
 
 def audit(

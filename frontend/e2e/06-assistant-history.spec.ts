@@ -8,47 +8,59 @@
  *   整页刷新 → 还在（真在库里，不在内存里）；
  *   清空对话 → 当前线程空了，但旧会话在「会话记录」里能查到。
  */
-import { test, expect, type Page } from '@playwright/test'
-import { api, data, getSeed, attachHealth, assertHealthy } from './helpers'
+import { test, expect, type Locator, type Page } from '@playwright/test'
+import { api, clickMenuItem, data, getSeed, attachHealth, assertHealthy } from './helpers'
 
 const ASSISTANT = '/knowledge/assistant'
 const QUESTION = '支付回调重复推送怎么排查？（E2E 历史）'
 
 const pathOf = (page: Page) => new URL(page.url()).pathname
 
-/** 展开所有分组，让子菜单项可点。 */
-async function expandGroups(page: Page) {
-  const groups = page.locator('.aitp-menu > li.el-sub-menu')
-  const n = await groups.count()
-  for (let i = 0; i < n; i++) {
-    const group = groups.nth(i)
-    const panel = group.locator('> ul.el-menu')
-    if (await panel.isVisible().catch(() => false)) continue
-    await group.locator('> .el-sub-menu__title').click()
-    await panel.waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {})
-  }
-}
-
-/** 挨个点击侧边菜单，收集走过的不同路由；助手页本身不算。 */
+/** 挨个点击侧边菜单，收集走过的不同路由；助手页本身不算。
+ *  侧栏是手风琴（unique-opened），所以按分组逐个来：开一个分组，点完它的子项再开下一个。 */
 async function hopAroundMenu(page: Page, need: number): Promise<string[]> {
-  await expandGroups(page)
-  const items = page.locator('.aitp-menu .el-menu-item')
   const seen: string[] = []
-  for (let i = 0; i < (await items.count()) && seen.length < need; i++) {
-    const item = items.nth(i)
-    if (!(await item.isVisible().catch(() => false))) continue
-    await item.click()
+  const record = async (item: Locator) => {
+    try {
+      await item.scrollIntoViewIfNeeded()
+      await item.click({ timeout: 5_000 })
+    } catch {
+      // 分组展开动画/层级抖动时这一项点不到，跳过即可：
+      // 用例只要求「离开助手页走几个页面再回来」，不要求点遍每个菜单
+      return
+    }
     await page.waitForTimeout(150)
     const path = pathOf(page)
     if (path !== ASSISTANT && !seen.includes(path)) seen.push(path)
+  }
+
+  const tops = page.locator('.aitp-menu > li.el-menu-item')
+  for (let i = 0; i < (await tops.count()) && seen.length < need; i++) {
+    await record(tops.nth(i))
+  }
+
+  const groups = page.locator('.aitp-menu > li.el-sub-menu')
+  for (let g = 0; g < (await groups.count()) && seen.length < need; g++) {
+    const group = groups.nth(g)
+    const panel = group.locator('> ul.el-menu')
+    if (!(await panel.isVisible().catch(() => false))) {
+      await group.locator('> .el-sub-menu__title').click()
+      await panel.waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {})
+      // 手风琴展开有高度过渡，等它稳定再点，否则标题会盖住第一项
+      await page.waitForTimeout(200)
+    }
+    const items = group.locator('> ul.el-menu > li.el-menu-item')
+    for (let i = 0; i < (await items.count()) && seen.length < need; i++) {
+      if (!(await items.nth(i).isVisible().catch(() => false))) continue
+      await record(items.nth(i))
+    }
   }
   return seen
 }
 
 /** 按菜单文案回到某个页面（SPA 跳转，不重载文档）。 */
 async function backViaMenu(page: Page, text: string) {
-  await expandGroups(page)
-  await page.locator('.aitp-menu .el-menu-item', { hasText: text }).first().click()
+  await clickMenuItem(page, text)
   await page.waitForURL((u) => new URL(u).pathname === ASSISTANT)
 }
 

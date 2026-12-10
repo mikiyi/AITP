@@ -117,6 +117,7 @@
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="restoreAssertionDefaults">恢复默认</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -213,6 +214,16 @@ watch(
 )
 
 watch(moduleId, () => reload())
+
+/** 新增断言弹窗恢复默认：名称/规则/说明/共享范围/启用回填默认草稿，不写库。 */
+function restoreAssertionDefaults(): void {
+  form.name = ''
+  form.rule = ''
+  form.description = ''
+  form.moduleId = moduleId.value
+  form.enabled = true
+  ElMessage.info('已回填默认断言参数，点「保存」后生效')
+}
 
 function openCreate(): void {
   editingId.value = null

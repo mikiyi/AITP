@@ -39,13 +39,16 @@ def check(name: str, condition: bool, detail: str = "") -> None:
         print(f"[FAIL] {name}  {detail}")
 
 
-def search(conn: sqlite3.Connection, keyword: str) -> dict[str, Any]:
+def search(
+    conn: sqlite3.Connection, keyword: str, *, page_size: int = 20,
+) -> dict[str, Any]:
     return hybrid_search(
         conn,
         fts_table="biz_knowledge_fts",
         content_table="biz_knowledge_article",
         keyword=keyword,
         columns=COLUMNS,
+        page_size=page_size,
     )
 
 
@@ -177,7 +180,8 @@ def main() -> int:
         )
         conn.commit()
         try:
-            result = search(conn, "验证码 60")
+            # 命中数可能超过默认页大小，一次性取全，才能用 total 校验去重
+            result = search(conn, "验证码 60", page_size=200)
             ids = [int(row["id"]) for row in result["list"]]
             check(
                 "同时命中两路检索的记录不重复",

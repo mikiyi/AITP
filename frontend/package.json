@@ -8,6 +8,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "build:only": "vite build",
     "typecheck": "vue-tsc --noEmit",
+    "check:theme": "node scripts/check-theme-contrast.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

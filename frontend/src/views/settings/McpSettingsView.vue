@@ -4,6 +4,7 @@
       <h2 class="page-title">MCP 服务</h2>
       <div class="toolbar" style="margin: 0">
         <el-button :icon="Back" @click="router.back()">返回</el-button>
+        <el-button :loading="restoring" @click="restore">恢复默认</el-button>
         <el-button :icon="Refresh" :loading="loading" @click="loadAll">刷新</el-button>
       </div>
     </div>
@@ -385,6 +386,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back, Refresh } from '@element-plus/icons-vue'
 import { projectApi, settingsApi } from '@/api'
+import { useRestoreDefaults } from '@/composables/useRestoreDefaults'
 import { dateTimeText } from '@/utils/format'
 import type {
   McpCallLog,
@@ -416,6 +418,9 @@ const form = reactive({
 })
 
 const curlSample = computed(() => mcpCurl({ jsonrpc: '2.0', id: 1, method: 'tools/list' }))
+
+/** 整页恢复默认：四个开关 + 调用限流；令牌本身不属于配置项，不随恢复删除。 */
+const { restoring, restore } = useRestoreDefaults('mcp', loadAll, 'MCP 服务设置')
 
 /** 统一拼 JSON-RPC 请求体：端点、令牌头都跟随当前设置，复制即可跑。 */
 function mcpCurl(payload: Record<string, unknown>): string {

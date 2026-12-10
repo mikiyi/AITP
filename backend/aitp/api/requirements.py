@@ -127,14 +127,18 @@ def export_requirements() -> Response:
     filters = query_filters(FILTERS)
     if "project_id" not in filters:
         raise AppError(ErrorCode.PARAM_ERROR, "projectId 必填：导出不允许全库口径")
-    rows = RequirementRepository(conn).list_all(filters, keyword_of() or None, limit=10000)
+    repo = RequirementRepository(conn)
+    keyword = keyword_of() or None
+    # 分批扫描全量，不再用 list_all(limit=10000) 一次载入；条数取真实 COUNT
+    rows = [row for batch in repo.iter_rows(filters, keyword, max_rows=0) for row in batch]
+    total = repo.count(filters, keyword)
     content, mimetype, extension = tabular_export.render(
         fmt, REQUIREMENT_TABULAR_COLUMNS, [_to_public(row) for row in rows]
     )
     audit(conn, audit_service.AUDIT_ACTION_EXPORT, audit_service.RESOURCE_REQUIREMENT, None, "",
-          {"format": fmt, "count": len(rows)})
+          {"format": fmt, "count": total})
     return download_response(
-        content, tabular_export.safe_filename("需求清单", extension), mimetype, count=len(rows)
+        content, tabular_export.safe_filename("需求清单", extension), mimetype, count=total
     )
 
 

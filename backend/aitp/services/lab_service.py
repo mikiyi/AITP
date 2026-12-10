@@ -708,7 +708,7 @@ def prepare_run(
     resolved_images = list(images or [])
     if resolved_images:
         candidates, resolved_images, vision_note = ai_input_service.adapt_candidates(
-            candidates, resolved_images)
+            candidates, resolved_images, conn)
         if vision_note:
             extra_system = "\n\n".join(part for part in (extra_system, vision_note) if part)
     if resolved_images:
@@ -795,7 +795,7 @@ def execute_run(
         outcome.degrade.to_config = chosen.result.model or outcome.config.model
         outcome.degrade.message = (
             "模型没有返回正文（推理内容可能已占满输出额度）。"
-            "请在「设置 → AI 设置 → LLM设置 → 编辑档案 → 高级设置 → 最大 Token」里调大该档案的单次最大 Token 后重试。"
+            "请在「设置 → AI 设置 → 大模型设置 → 编辑档案 → 高级设置 → 最大 Token」里调大该档案的单次最大 Token 后重试。"
         )
     schema_payload = schema_payload_of(finalization)
     dedup_payload = dedup_payload_of(finalization, plan)
@@ -1655,26 +1655,61 @@ def route_input(
 
 def retrieve_knowledge_context(
     conn: sqlite3.Connection, question: str, limit: int = 5,
-    project_id: int | None = None,
-) -> tuple[str, list[dict[str, Any]], str]:
-    """从正式知识库检索上下文，返回 (带 [K1] 标记的正文, 引用清单, 失败原因)。
+    project_id: int | None = None, mode: str = "kb", egress: str = EGRESS_NONE,
+) -> tuple[str, list[dict[str, Any]], str, str]:
+    """从正式知识库 + 本地知识池检索上下文，返回 (正文, 引用清单, 失败原因, 池提示)。
 
     第三个元素为空表示检索正常。失败必须和「没检索到」区分开：
     把异常咽下去会让模型在没有任何依据的情况下照常作答。
+    第四个元素是本地知识池的降级提示（索引缺失/换机/口令错）：
+    池出问题时正式库结果照常返回，只把「哪份索引不可用」告诉用户。
+    ``mode`` 为问答页面选的模式：直答看「本地资料参与直答」、混合看「参与混合检索」。
+    ``egress`` 是本次作答模型的出网级别：非本机时必须过外发闸门（方案 §12），
+    ``local_only`` 直接剔除池结果，``masked_text`` 只保留脱敏后的文本。
     """
     from ..repositories.knowledge_repo import KnowledgeRepository
+    from . import pool_search
 
     if not question.strip():
-        return "", [], ""
+        return "", [], "", ""
     try:
         result = _search_kb_for_ask(conn, question, KnowledgeRepository, limit,
                                     project_id=project_id)
     except Exception as exc:  # noqa: BLE001 - 检索失败要显式回传，不能伪装成空结果
         logger.warning("知识库检索失败: %s", exc)
-        return "", [], f"知识库检索失败（{type(exc).__name__}），本次回答没有引用任何知识条目"
-    rows = result.get("list") or []
+        return "", [], f"知识库检索失败（{type(exc).__name__}），本次回答没有引用任何知识条目", ""
+    # 阶段 3：本地知识池作为第二路召回并入；池任何异常都只降级、不打断正式库
+    pool_result: dict[str, Any]
+    conf: dict[str, bool] = dict(pool_search.SETTING_DEFAULTS)
+    try:
+        conf = pool_search.settings(conn)
+        allow_pool = conf["enabled"] and bool(conf.get("answer_kb" if mode == "kb" else "answer_hybrid"))
+        pool_result = (pool_search.search(conn, question, limit=max(1, int(limit)))
+                       if allow_pool else {"rows": [], "pools": 0, "warnings": []})
+    except Exception as exc:  # noqa: BLE001 - 池检索失败不能影响正式库问答
+        logger.warning("本地知识池检索失败: %s", exc)
+        pool_result = {"rows": [], "pools": 0, "warnings": []}
+    pool_rows = list(pool_result.get("rows") or [])
+    # 阶段 6 外发闸门：云端模型只拿脱敏文本；设置成不外发时宁可不引用，也不偷偷外发
+    egress_note = ""
+    if pool_rows and egress != EGRESS_NONE:
+        if not conf.get("egress_masked"):
+            pool_rows = []
+            egress_note = ("本次作答使用云端模型，按「本地资料不外发」设置，本地资料未参与本次回答；"
+                           "可在「设置 → 本地知识池 → 外发方式」改为「脱敏后外发」。")
+        else:
+            pool_rows, masked_hits = pool_search.mask_rows(pool_rows)
+            egress_note = (f"本地资料已脱敏后参与本次回答（命中 {masked_hits} 处敏感信息，"
+                           "原文未外发）。")
+    pool_warning = pool_search.warning_text(list(pool_result.get("warnings") or []))
+    pool_warning = "；".join(part for part in (egress_note, pool_warning) if part)
+    rows = pool_search.fuse_with_formal(
+        [dict(row) for row in (result.get("list") or [])],
+        pool_rows,
+        max(1, int(limit)),
+    )
     if not rows:
-        return "", [], ""
+        return "", [], "", pool_warning
 
     blocks: list[str] = []
     refs: list[dict[str, Any]] = []
@@ -1682,14 +1717,21 @@ def retrieve_knowledge_context(
         marker = f"K{index}"
         title = str(row.get("title") or "")
         content = str(row.get("content") or "")
+        source = str(row.get("source") or pool_search.SOURCE_KB)
         blocks.append(f"[{marker}] {title}\n{content}")
-        refs.append({
+        ref: dict[str, Any] = {
             "marker": marker,
             "articleId": row.get("id"),
             "title": title,
             "category": row.get("category"),
-        })
-    return "\n\n".join(blocks), refs, ""
+            "source": source,
+        }
+        if source == pool_search.SOURCE_POOL:
+            ref["poolId"] = row.get("poolId")
+            ref["poolName"] = row.get("poolName")
+            ref["relPath"] = row.get("relPath")
+        refs.append(ref)
+    return "\n\n".join(blocks), refs, "", pool_warning
 
 
 def _search_kb_for_ask(

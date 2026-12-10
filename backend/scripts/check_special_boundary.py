@@ -484,6 +484,54 @@ def case_bug_prefixes(api: Api, project_id: int) -> None:
           str(forged_auto["bugNo"]).startswith("BUG-"), str(forged_auto["bugNo"]))
 
 
+def case_export_volume(api: Api, project_id: int, conn: sqlite3.Connection) -> None:
+    """R38：导出必须按真实总数取全量，不能被 10000 条上限静默截断。"""
+    stamp = "2026-01-01T00:00:00Z"
+    base_req = int(conn.execute(
+        "SELECT COUNT(*) FROM biz_requirement WHERE project_id = ? AND is_deleted = 0",
+        (project_id,),
+    ).fetchone()[0])
+    conn.executemany(
+        "INSERT INTO biz_requirement"
+        " (project_id, req_no, title, status, priority, created_at, updated_at)"
+        " VALUES (?, ?, ?, 'draft', 'P2', ?, ?)",
+        [(project_id, f"VOL-{index:05d}", f"体量需求 {index}", stamp, stamp)
+         for index in range(1, 10051)],
+    )
+    conn.commit()
+    req_resp = api.client.get(f"{V1}/requirements/export?format=csv&projectId={project_id}")
+    req_count = int(req_resp.headers.get("X-AITP-Export-Count") or 0)
+    check("R38-需求导出-超过 1 万条按真实总数导出",
+          req_resp.status_code == 200 and req_count == base_req + 10050,
+          f"count={req_count} base={base_req} status={req_resp.status_code}")
+    req_lines = req_resp.data.decode("utf-8").count("\n")
+    check("R38-需求导出-CSV 行数与导出计数一致",
+          req_lines >= req_count + 1, f"lines={req_lines} count={req_count}")
+
+    base_kb = int(conn.execute(
+        "SELECT COUNT(*) FROM biz_knowledge_article WHERE project_id = ? AND is_deleted = 0",
+        (project_id,),
+    ).fetchone()[0])
+    conn.executemany(
+        "INSERT INTO biz_knowledge_article"
+        " (project_id, title, content, category, status, created_at, updated_at)"
+        " VALUES (?, ?, ?, 'general', 'published', ?, ?)",
+        [(project_id, f"体量知识 {index}", f"体量知识正文 {index}", stamp, stamp)
+         for index in range(1, 10051)],
+    )
+    conn.commit()
+    kb_resp = api.client.get(
+        f"{V1}/knowledge/articles/export?format=csv&projectId={project_id}"
+    )
+    kb_count = int(kb_resp.headers.get("X-AITP-Export-Count") or 0)
+    check("R38-知识导出-超过 1 万条按真实总数导出",
+          kb_resp.status_code == 200 and kb_count == base_kb + 10050,
+          f"count={kb_count} base={base_kb} status={kb_resp.status_code}")
+    kb_lines = kb_resp.data.decode("utf-8").count("\n")
+    check("R38-知识导出-CSV 行数与导出计数一致",
+          kb_lines >= kb_count + 1, f"lines={kb_lines} count={kb_count}")
+
+
 def main() -> int:
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="aitp-spcb-"))
     try:
@@ -505,6 +553,7 @@ def main() -> int:
             (case_reference_guard, (api, project_id, conn)),
             (case_scope_isolation, (api,)),
             (case_bug_prefixes, (api, project_id)),
+            (case_export_volume, (api, project_id, conn)),
         ):
             try:
                 fn(*args)

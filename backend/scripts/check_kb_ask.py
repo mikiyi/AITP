@@ -112,7 +112,7 @@ def main() -> int:
               _all_published(conn, fb_ids))
 
         # ③ 走问答链路本体：带出处（refs 含目标条目）
-        context, refs, err = lab_service.retrieve_knowledge_context(conn, QUESTION, limit=5)
+        context, refs, err, _pool = lab_service.retrieve_knowledge_context(conn, QUESTION, limit=5)
         ref_ids = [int(r["articleId"]) for r in refs if r.get("articleId") is not None]
         check("retrieve_knowledge_context 返回非空上下文", bool(context))
         check("retrieve_knowledge_context 引用目标条目", target_id in ref_ids,
@@ -120,7 +120,7 @@ def main() -> int:
         check("retrieve_knowledge_context 无检索失败", err == "", f"err={err}")
 
         # ④ 另一类整句问法也能召回若干条（check_ai_live 用的问句）
-        ctx2, refs2, err2 = lab_service.retrieve_knowledge_context(conn, SENTENCE, limit=5)
+        ctx2, refs2, err2, _pool2 = lab_service.retrieve_knowledge_context(conn, SENTENCE, limit=5)
         check("整句「登录失败…」能召回若干条", len(refs2) >= 1, f"refs={len(refs2)}")
         check("整句召回无检索失败", err2 == "", f"err={err2}")
         if refs2:
@@ -128,7 +128,7 @@ def main() -> int:
                   _all_published(conn, [int(r["articleId"]) for r in refs2 if r.get("articleId") is not None]))
 
         # ⑤ 空问句短路，不触发检索
-        ctx3, refs3, err3 = lab_service.retrieve_knowledge_context(conn, "   ")
+        ctx3, refs3, err3, _pool3 = lab_service.retrieve_knowledge_context(conn, "   ")
         check("空白问句返回空上下文", ctx3 == "" and refs3 == [] and err3 == "")
 
         # ⑥ 问答检索按项目收敛：只能引用「本项目 + 全局」条目
@@ -138,7 +138,7 @@ def main() -> int:
             ).fetchall()
         ]
         for pid in projects:
-            _ctx, scoped_refs, _err = lab_service.retrieve_knowledge_context(
+            _ctx, scoped_refs, _err, _pool4 = lab_service.retrieve_knowledge_context(
                 conn, SENTENCE, limit=20, project_id=pid,
             )
             foreign = _foreign_article_ids(

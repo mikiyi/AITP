@@ -138,12 +138,18 @@ def ask_assistant() -> Response:
     from ..services import lab_service
     from ..prompts.registry import get_registry
 
+    # 先取候选模型：外发闸门要在检索前知道本次作答会不会出网（方案 §12）
+    candidates = lab_service.available_candidates(None)
+    model_egress = candidates[0].egress if candidates else EGRESS_NONE
+
     context = ""
     refs: list[dict[str, Any]] = []
     retrieval_error = ""
+    pool_warning = ""
     if mode != "llm":
-        context, refs, retrieval_error = lab_service.retrieve_knowledge_context(
-            conn, question_for_model, project_id=project_id)
+        context, refs, retrieval_error, pool_warning = lab_service.retrieve_knowledge_context(
+            conn, question_for_model, project_id=project_id, mode=mode,
+            egress=EGRESS_NONE if mode == "kb" else model_egress)
 
     if mode == "kb":
         # 纯本地：直接把检索到的原文交给用户，不调模型
@@ -162,6 +168,7 @@ def ask_assistant() -> Response:
             "mode": mode,
             "answer": answer,
             "refs": refs,
+            "poolWarning": pool_warning,
             "model": "",
             "latencyMs": 0,
             "usage": {},
@@ -179,11 +186,11 @@ def ask_assistant() -> Response:
     })
     # 多轮记忆：历史按原生角色数组插在检索提示词之前，模型按多轮对话语义理解
     history_messages = knowledge_assistant_service.recent_chat_history(conn, session_id)
-    candidates = lab_service.available_candidates(None)
     images = list(attachments.images)
     vision_note = ""
     if images:
-        candidates, images, vision_note = ai_input_service.adapt_candidates(candidates, images)
+        candidates, images, vision_note = ai_input_service.adapt_candidates(
+            candidates, images, conn)
         if vision_note:
             prompt = f"{prompt}\n\n（系统提示：{vision_note}）"
         if images:
@@ -267,18 +274,23 @@ def ask_assistant_stream() -> Response:
     context = ""
     refs: list[dict[str, Any]] = []
     retrieval_error = ""
+    pool_warning = ""
+    # 外发闸门按首选模型算：直答不调模型，按本机处理
+    candidates = lab_service.available_candidates(None)
+    model_egress = candidates[0].egress if candidates else EGRESS_NONE
     if mode != "llm":
-        context, refs, retrieval_error = lab_service.retrieve_knowledge_context(
-            conn, question_for_model, project_id=project_id)
+        context, refs, retrieval_error, pool_warning = lab_service.retrieve_knowledge_context(
+            conn, question_for_model, project_id=project_id, mode=mode,
+            egress=EGRESS_NONE if mode == "kb" else model_egress)
     prompt = get_registry().render("knowledge-assistant", {
         "question": question_for_model,
         "context": context or retrieval_error or "（未提供）",
     })
     history_messages = knowledge_assistant_service.recent_chat_history(conn, session_id)
-    candidates = lab_service.available_candidates(None)
     images = list(attachments.images)
     if images:
-        candidates, images, vision_note = ai_input_service.adapt_candidates(candidates, images)
+        candidates, images, vision_note = ai_input_service.adapt_candidates(
+            candidates, images, conn)
         if vision_note:
             prompt = f"{prompt}\n\n（系统提示：{vision_note}）"
         if images:
@@ -351,6 +363,7 @@ def ask_assistant_stream() -> Response:
             )
             yield sse("done", {
                 "sessionId": sid, "answeredAt": stamp, "refs": refs, "model": model,
+                "poolWarning": pool_warning,
                 "latencyMs": latency, "usage": usage, "mask": mask, "degrade": degrade,
                 "egressWarning": egress_warning, "reviewRequired": needs_human_review(answer),
                 "reasoningChars": len(reasoning), "reasoningSeconds": reason_seconds,
@@ -925,14 +938,17 @@ def export_articles() -> Response:
     elif not status:
         filters["review_status"] = "published"
     _apply_article_scope(conn, filters)
-    rows = repo.list_all(filters, keyword_of() or None, limit=10000)
+    # 分批扫描全量，不再用 list_all(limit=10000) 一次载入；条数取真实 COUNT
+    keyword = keyword_of() or None
+    rows = [row for batch in repo.iter_rows(filters, keyword, max_rows=0) for row in batch]
+    total = repo.count(filters, keyword)
     content, mimetype, extension = tabular_export.render(
         fmt, ARTICLE_TABULAR_COLUMNS, [_article_public(row) for row in rows]
     )
     audit(conn, audit_service.AUDIT_ACTION_EXPORT, audit_service.RESOURCE_KNOWLEDGE_ARTICLE,
-          None, "", {"format": fmt, "count": len(rows)})
+          None, "", {"format": fmt, "count": total})
     return download_response(
-        content, tabular_export.safe_filename("知识库正式库", extension), mimetype, count=len(rows)
+        content, tabular_export.safe_filename("知识库正式库", extension), mimetype, count=total
     )
 
 

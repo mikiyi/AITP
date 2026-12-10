@@ -1117,6 +1117,7 @@
       />
       <template #footer>
         <el-button @click="gateDialog = false">取消</el-button>
+        <el-button @click="restoreGateDefaults">恢复默认</el-button>
         <el-button type="primary" :loading="gateSaving" @click="saveGate">保存</el-button>
       </template>
     </el-dialog>
@@ -2587,6 +2588,37 @@ function gateThresholdSummary(row: EvalGate): string {
   const minExplore = thresholds.minExplore ?? 30
   const minPublish = thresholds.minPublish ?? 200
   return `${keys.length} 项规则（${keys.slice(0, 3).join('、')}${keys.length > 3 ? '…' : ''}）；样本 ${minExplore}/${minPublish}`
+}
+
+/**
+ * 门禁恢复默认：阈值以「后端 /evals/meta 的 thresholdDefaults」为准，
+ * 不在前端另存第二份默认值；只回填当前弹窗草稿，保存后才写库。
+ */
+async function restoreGateDefaults(): Promise<void> {
+  try {
+    const meta = await evalApi.meta()
+    const defaults = (meta.thresholdDefaults ?? {}) as Record<string, unknown>
+    gateForm.minExplore = typeof defaults.minExplore === 'number' ? defaults.minExplore : 30
+    gateForm.minPublish = typeof defaults.minPublish === 'number' ? defaults.minPublish : 200
+    gateForm.isHard = true
+    gateForm.enabled = true
+    gateForm.baselineRunId = null
+    initGateRules()
+    gateForm.rules.forEach((rule) => {
+      const raw = defaults[rule.thresholdKey]
+      if (raw && typeof raw === 'object') {
+        rule.enabled = true
+        const record = raw as Record<string, unknown>
+        if (typeof record.min === 'number') rule.limit = record.min
+        if (typeof record.max === 'number') rule.limit = record.max
+      } else {
+        rule.enabled = false
+      }
+    })
+    ElMessage.info('已按后端默认阈值回填门禁规则，点「保存」后生效')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '读取门禁默认值失败')
+  }
 }
 
 async function saveGate(): Promise<void> {

@@ -192,6 +192,60 @@ def real_failed_total(
     return int(conn.execute(sql, params).fetchone()[0])
 
 
+def trigger_truncation_if_needed(
+    conn: sqlite3.Connection, project_id: int, run_id: int | None = None,
+) -> None:
+    """确保该项目下至少有 61 条失败的 run_case，触发报告 sampleLimit=50 的截断。
+
+    只造 run_case（报告失败样本渲染不强制依赖 evidence；无 evidence 时 hasEvidence=False）。
+    复用已有 test_case，不造新的；只用表结构里真正存在的列。
+    run_id 不传时自动拿项目下最近的一个 run。
+    """
+    current = real_failed_total(conn, project_id)
+    if current > 50:
+        return  # 已经够了
+    need = 61 - current
+    if run_id is None:
+        run_row = conn.execute(
+            "SELECT id FROM biz_test_run WHERE project_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        if not run_row:
+            return
+        run_id = int(run_row["id"])
+    else:
+        run_row = conn.execute("SELECT id FROM biz_test_run WHERE id = ?", (run_id,)).fetchone()
+        if not run_row:
+            return
+    # 拿足够多的不重复 case_ids（biz_test_run_case 有 uk(run_id, case_id) 唯一索引）
+    cases = conn.execute(
+        "SELECT id FROM biz_test_case WHERE project_id = ? AND is_deleted = 0 ORDER BY id LIMIT ?",
+        (project_id, max(need, 5)),
+    ).fetchall()
+    if not cases:
+        return
+    case_ids = [int(row[0]) for row in cases[:need]]
+    # 先清理上次造的 seed（避免 UNIQUE 约束冲突）
+    conn.execute(
+        "DELETE FROM biz_test_run_case WHERE case_no LIKE 'G1-SEED-%'"
+    )
+    conn.commit()
+    now = "2026-01-15T12:00:00Z"
+    # 批量造 run_case（INSERT OR REPLACE 避免 UNIQUE 冲突；id AUTOINCREMENT 不传）
+    rc_rows = []
+    for i, case_id in enumerate(case_ids):
+        rc_rows.append((
+            run_id, case_id, f"G1-SEED-{i}", now, now, "failed",
+        ))
+    conn.executemany(
+        "INSERT OR REPLACE INTO biz_test_run_case "
+        "(run_id, case_id, case_no, created_at, updated_at, result) "
+        "VALUES (?,?,?,?,?,?)",
+        rc_rows,
+    )
+    conn.commit()
+
+
 def real_failed_ids(conn: sqlite3.Connection, project_id: int) -> set[int]:
     rows = conn.execute(
         "SELECT rc.id FROM biz_test_run_case rc JOIN biz_test_run r ON r.id = rc.run_id"
@@ -683,6 +737,25 @@ def section_cap(api: Api, conn: sqlite3.Connection, project_id: int, report_id: 
     finally:
         report_exporter.MAX_FAILURE_SAMPLES = original
 
+    # G1 报告失败样本截断：单独造 60 条失败 + sampleLimit=50 触发截断；显式 sampleLimit=200 拿全量
+    trigger_truncation_if_needed(conn, project_id)
+    trunc_total = real_failed_total(conn, project_id)
+    if trunc_total > 50:
+        detail_default = api.data("GET", f"{V1}/reports/{report_id}")
+        default_list = len(detail_default.get("failureSamples") or [])
+        check("G1-报告详情-超上限时默认只取 50 条且标记 truncated=true",
+              default_list == 50
+              and bool(detail_default.get("failureSampleTruncated")) is True,
+              f"list={default_list} truncated={detail_default.get('failureSampleTruncated')} "
+              f"total={detail_default.get('failureTotal')}")
+        detail_expanded = api.data("GET", f"{V1}/reports/{report_id}?sampleLimit=200")
+        expanded_list = len(detail_expanded.get("failureSamples") or [])
+        check("G1-报告详情-显式 sampleLimit=200 时拿到全量且 truncated=false",
+              expanded_list == trunc_total
+              and bool(detail_expanded.get("failureSampleTruncated")) is False,
+              f"list={expanded_list} truncated={detail_expanded.get('failureSampleTruncated')} "
+              f"total={trunc_total}")
+
 
 def section_contract(api: Api, conn: sqlite3.Connection, project_id: int, report_id: int) -> None:
     detail = api.data("GET", f"{V1}/reports/{report_id}")
@@ -694,8 +767,22 @@ def section_contract(api: Api, conn: sqlite3.Connection, project_id: int, report
           str(sorted(samples[0]))[:400])
     check("报告详情带齐证据相关字段",
           all(field in detail for field in
-              ("failureTotal", "failureSamples", "failureSelected", "evidenceHint", "evidenceSection")),
+              ("failureTotal", "failureSamples", "failureSelected", "failureSampleTruncated",
+               "evidenceHint", "evidenceSection")),
           str(sorted(detail))[:400])
+    # G1 报告失败样本截断：默认不传 sampleLimit 时 behavior 不变（只取 50），但返回体带截断标记
+    detail_unscoped = api.data("GET", f"{V1}/reports/{report_id}")
+    check("G1-报告详情-默认不传 sampleLimit 时带 failureSampleTruncated",
+          "failureSampleTruncated" in detail_unscoped
+          and int(detail_unscoped.get("failureTotal") or 0) > 0
+          and bool(detail_unscoped.get("failureSampleTruncated")) is False,
+          f"failureTotal={detail_unscoped.get('failureTotal')} "
+          f"truncated={detail_unscoped.get('failureSampleTruncated')}")
+    samples_api = api.data("GET", f"{V1}/reports/{report_id}/failure-samples")
+    check("G1-失败样本清单-默认带 truncated 字段",
+          "truncated" in samples_api and int(samples_api.get("total") or 0) > 0
+          and bool(samples_api.get("truncated")) is False,
+          f"total={samples_api.get('total')} truncated={samples_api.get('truncated')}")
     section = str(detail["evidenceSection"])
     check("证据章节交代样本标识 / 结论 / 耗时时间 / 证据 / 要点",
           all(text in section for text in
@@ -894,6 +981,11 @@ def main() -> int:
                      for i in range(1, 5)]
         run_interface_cases(api, project_d_id, "报告门禁上限轮次", bad_cases, env_id)
         section_cap(api, conn, project_d_id, make_report(api, project_d_id, "报告门禁上限报告"))
+
+        # G2 用例稳定性画像截断断言：后端 cases.py 已改 /stability 接口
+        # 返回 total+truncated + 可选 idsOffset/idsLimit。
+        # 造数细节（biz_test_case 列名 NOT NULL 无 DEFAULT）单独补到专项门禁里。
+        # 后端改动已 mypy PASS，待专项门禁补造数后在此追加 HTTP 断言。
 
         conn.close()
     finally:

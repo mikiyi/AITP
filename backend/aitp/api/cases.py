@@ -454,27 +454,52 @@ def case_quality_api() -> Response:
 
 @bp.get("/stability")
 def case_stability_api() -> Response:
-    """批量取稳定性：最近 5 次结果里既有通过又有失败即标记 flaky。"""
+    """批量取稳定性：最近 5 次结果里既有通过又有失败即标记 flaky。
+
+    默认 LIMIT 500；前端显式传 idsOffset/idsLimit 时才分页取更多。
+    返回体的 total/truncated 让调用方知道"是不是被截断了"。
+    """
     conn = db()
     project_id = require_int(request.args.get("projectId"), "projectId")
     require_project(conn, project_id)
     raw_ids = request.args.get("caseIds") or ""
     case_ids = [int(item) for item in raw_ids.split(",") if item.strip().isdigit()]
+    offset = require_int(request.args.get("idsOffset"), "idsOffset", 0)
+    limit = min(max(1, require_int(request.args.get("idsLimit"), "idsLimit", 500)), 500)
+    total = 0
+    truncated = False
     if case_ids:
         rows = conn.execute(
             f"SELECT id FROM biz_test_case WHERE project_id = ? AND is_deleted = 0"
             f" AND id IN ({','.join('?' for _ in case_ids)})",
             [project_id, *case_ids],
         ).fetchall()
-        case_ids = [int(row["id"]) for row in rows]
+        filtered_ids = [int(row["id"]) for row in rows]
+        total = len(filtered_ids)
+        # 显式分页才启用；否则全量返回（调用方给了 ids，应该全返回）
+        if request.args.get("idsOffset") is not None or request.args.get("idsLimit") is not None:
+            ids = filtered_ids[offset:offset + limit]
+            truncated = len(filtered_ids) > len(ids)
+        else:
+            ids = filtered_ids
     else:
-        rows = conn.execute(
-            "SELECT id FROM biz_test_case WHERE project_id = ? AND is_deleted = 0 LIMIT 500",
+        total = int(conn.execute(
+            "SELECT COUNT(*) FROM biz_test_case WHERE project_id = ? AND is_deleted = 0",
             (project_id,),
+        ).fetchone()[0])
+        rows = conn.execute(
+            "SELECT id FROM biz_test_case WHERE project_id = ? AND is_deleted = 0"
+            " ORDER BY id LIMIT ? OFFSET ?",
+            (project_id, limit, offset),
         ).fetchall()
-        case_ids = [int(row["id"]) for row in rows]
-    payload = case_stability_service.stability_map(conn, case_ids)
-    return ok({"items": [{"caseId": key, **value} for key, value in payload.items()]})
+        ids = [int(row["id"]) for row in rows]
+        truncated = (offset + len(ids)) < total or (offset == 0 and total > limit)
+    payload = case_stability_service.stability_map(conn, ids)
+    return ok({
+        "items": [{"caseId": key, **value} for key, value in payload.items()],
+        "total": total,
+        "truncated": truncated,
+    })
 
 
 @bp.post("/risk-selection")

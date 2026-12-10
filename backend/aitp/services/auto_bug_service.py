@@ -24,6 +24,9 @@ from ..repositories.sys_config_repo import SysConfigRepository
 CONFIG_AUTO_BUG = "automation.auto_bug"
 CONFIG_AUTO_BUG_MODE = "automation.auto_bug_mode"
 MODES = ("off", "review", "auto")
+#: 库内种子默认档位（迁移 087）；「恢复默认」按它写回，不依赖代码兜底 off。
+DEFAULT_MODE = "review"
+MODE_DESCRIPTION = "自动化失败转缺陷模式：off=关闭 / review=生成待审草稿 / auto=直接建缺陷"
 
 _FALSE_VALUES = {"", "0", "false", "off", "no", "none"}
 

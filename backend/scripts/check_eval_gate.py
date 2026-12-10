@@ -25,7 +25,7 @@ from aitp.common.time_utils import utcnow_iso  # noqa: E402
 from aitp.db.migrator import init_db  # noqa: E402
 from aitp.errors import AppError, ErrorCode  # noqa: E402
 from aitp.eval.ablation import assert_comparable, paired_test  # noqa: E402
-from aitp.eval.gate import evaluate_gate  # noqa: E402
+from aitp.eval.gate import DEFAULT_THRESHOLDS, evaluate_gate  # noqa: E402
 from aitp.eval.metrics import METRIC_KEYS  # noqa: E402
 from aitp.repositories.base import loads  # noqa: E402
 from aitp.services import eval_service  # noqa: E402
@@ -374,7 +374,20 @@ def test_cli_exit_codes() -> None:
     assert passed.returncode == 0 and "::notice::" in passed.stdout, (passed.returncode, passed.stdout[-400:])
 
 
+def test_gate_defaults_exposed() -> None:
+    """门禁「恢复默认」的阈值必须由 /evals/meta 下发，前端不另存一份常量。"""
+
+    meta = eval_service.meta_dictionary()
+    defaults = meta.get("thresholdDefaults")
+    assert defaults == DEFAULT_THRESHOLDS, defaults
+    for key in ("minExplore", "minPublish", "successRate", "errorRate",
+                "judgeInvalidRate", "hallucinationRate", "severityWeightedError",
+                "latencyP95Ms"):
+        assert key in defaults, key
+
+
 def main() -> int:
+    check("门禁默认阈值由接口下发（恢复默认口径唯一）", test_gate_defaults_exposed)
     check("阈值边界含等号", test_threshold_equality)
     check("区间方向：主指标卡下界→fail、描述性→warn", test_ci_lower_direction)
     check("三档结论：insufficient / warn / pass", test_three_tiers)

@@ -23,6 +23,8 @@ export interface AssistantChatItem {
   question?: string
   refs?: AssistantRef[]
   egressWarning?: string
+  /** 本地知识池降级提示：索引缺失/换机/口令错时告诉用户「本次只引用了正式库」 */
+  poolWarning?: string
   answeredAt?: string
   /** 本次回答的外发脱敏结果 */
   mask?: MaskInfo

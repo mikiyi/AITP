@@ -63,6 +63,8 @@ export default async function globalSetup(): Promise<void> {
     AITP_LOG_PATH: path.join(tmp, 'e2e.log'),
     AITP_DEPLOY_LOG_PATH: path.join(tmp, 'deploy.log'),
     AITP_SECRET_KEY_PATH: path.join(tmp, '.secret_key'),
+    // 本地知识池索引也落到临时目录：绝不往正式 data/local_pool 写测试索引
+    AITP_POOL_INDEX_DIR: path.join(tmp, 'local_pool'),
     PYTHONIOENCODING: 'utf-8',
   }, path.join(tmp, 'backend.log'))
   pids.push(backend.pid!)

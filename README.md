@@ -56,7 +56,7 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 
 **数据边界**：引擎开源、评测集私有。仓库内只有公开规则构造的演示用例（T+1 交收、印花税、适当性等），不含任何真实业务样本与客户数据。
 
-- **口径核对**：迁移 98 份（至 101）、`/api/v1` 路由 588 条 / 52 个蓝图、确定性门禁 97 个脚本（`backend/scripts` 下 97 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 97 项）
+- **口径核对**：迁移 99 份（至 102）、`/api/v1` 路由 603 条 / 53 个蓝图、确定性门禁 106 个脚本（`backend/scripts` 下 106 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 106 项）
 
 设计说明见 [EVAL.md](EVAL.md)。
 
@@ -174,7 +174,8 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 - **缺陷截图**：缺陷详情支持上传、预览、下载、删除截图；文件落在 `data/bug-screenshots/<缺陷编号>/`，命名 `pic_<缺陷编号>_001.png` 按序递增；单张 ≤ 10MB、每个缺陷 ≤ 30 张，只收 PNG/JPEG/GIF/WebP/BMP 位图
 - **备份开关**：「设置 → 数据备份与还原 → 备份内容」新增「备份包含缺陷截图」，默认关闭；打开后整包备份、项目资产包、留存归档都带上截图，关闭时三处都不包含（截图仍留本机目录，不参与留存清理）
 - **AI 供应商接入方式**：内置厂商扩容，选厂商后可切「按量 API / 订阅套餐（Agent / Coding / Token Plan）」，自动带出接口地址、协议与 Key 格式提示；新增 Anthropic Messages 协议适配，套餐档案按 token 额度扣减、不计金额
-- **AI 设置界面**：页面拆为「LLM设置 / 外发脱敏」两个 Tab，脱敏开关独立成页；档案弹窗去掉临时 Key 与计费模式单选（由接入方式自动派生），「启用本地 Key」前移到优先级前，「测试大模型配置是否连通」居中放在底栏
+- **AI 设置界面**：页面拆为「大模型设置 / 外发脱敏」两个 Tab，脱敏开关独立成页；档案弹窗去掉临时 Key 与计费模式单选（由接入方式自动派生），「启用本地 Key」前移到优先级前，「测试大模型配置是否连通」居中放在底栏
+- **AI 能力矩阵**：页签内按「对话大模型 / 图片理解 / 向量检索」三张能力卡汇总当前生效模型，档案表增「能力」列；图片理解卡可选「仅本机」，只把图片交给本机视觉档案（无本机视觉时丢图并说明，绝不外发），对话仍按档案优先级选择
 - **质量工程**：新增 `check_bug_screenshots.py` 门禁与端到端 spec 12（编号前缀、全局唯一、不复用、截图命名/上限/删除、三处开关）
 
 ## v2.4.4 更新
@@ -308,7 +309,7 @@ python tools/package_offline.py --no-wheels  # 只验包结构（安装时需联
 
 ### 外观与导航
 
-- **10 套主题**：白、黑、蓝、红、粉、橙、科技、海洋、植物、工业。右上调色盘一次点选即全站生效。
+- **13 套主题**：白、黑、蓝、红、粉、橙、科技、海洋、植物、工业、赛博朋克、初音未来、紫气东来。右上调色盘一次点选即全站生效。
 - **导航分组**：侧栏按用途分成 10 组——AI 实验室 / 任务中心 / 测试预案 / 测试资产 / 质量结论 / 自动化 / 执行与探索 / 知识库 / 数据治理 / 设置，另有首页与帮助文档两个直达项；进入某页时所在分组自动展开，手动展开/收起的组与侧栏折叠态都记在本机。
 - **任务角标**：任务中心折叠时显示在分组图标右侧，展开时显示在「我的待办」右侧；按当前项目统计顶层未完成任务（子任务与别的项目不计），为 0 不显示，有逾期显示深红底纹，否则显示深蓝底纹。
 - **筛选即查询**：列表页筛选项一改就自动出结果，不再需要点「查询」；筛选与分页仍写进地址栏，链接可分享。
@@ -461,7 +462,9 @@ AI 档案除 **API 按量**外支持 **Token 套餐**（`billing_mode=token_plan
   - `llm`：只用模型自身知识作答（外发）
   - `kb`：纯本地检索并直接摘出原文（不外发）
   - `hybrid`（默认）：先检索知识库，把命中正文带 `[K1]…` 标记喂给模型整合（外发）
-- **问答历史按会话留痕**：每次一问一答都写进会话（能力标识「知识库问答」），换个菜单再回来、刷新、重开浏览器都能回放；「清空对话」= 另起一条会话，问过的内容仍在库里，去「AI 记录 → 会话记录」按能力筛选可查；回放会带回答模式、引用来源与留档时间，因此重点「加入知识库」会被判定为重复而不会二次入池；问答会话不写 AI 执行记录，不进成本与预算口径
+  - 回答气泡按模式标「大模型回答 / 知识库回答 / 知识库+大模型补强」，引用卡标「正式库 / 本地资料」并可直接点回原文
+- **本地知识池**：在「知识库 → 知识库设置」把本机目录建成加密索引，作为问答检索的第二路召回（总开关默认关闭，开启后参与 `kb` / `hybrid`）。页面可新建池、填写与修改资料目录、建/重建/清除索引、启停与手动加载/释放常驻内存；更换目录会作废旧索引并提示重建。只读扫描、不复制、不上传，默认只喂本机模型，勾选「允许脱敏后的文字交给云端模型」才外发脱敏文本；文档支持 md/txt/pdf/docx，图片走本机 OCR（装了本地视觉模型再补纯图描述）；单池索引上限 1 GB，空闲 15 分钟自动释放。
+- **问答历史按会话留痕**：每次一问一答都写进会话（能力标识「知识库问答」），换个菜单再回来、刷新、重开浏览器都能回放；「清空对话」= 另起一条会话，问过的内容仍在库里，去「AI 记录 → 会话记录」按能力筛选可查；回放会带回答模式、引用来源与留档时间，因此重点「加入知识库」会被判定为重复而不会二次入池；问答会话不写 AI 执行记录，不进成本与预算口径；同一会话页面只保留最近 50 轮，更早的按每 50 轮一组自动归档，点右上角「历史对话」可按批次查看归档内容
 
 ---
 
@@ -514,13 +517,14 @@ cd frontend && npm run build                                              # 前�
 - `check_ai_live` 被 runner 永久排除：它打真实商汤模型接口、烧额度且非确定性，需要时单独手工跑。
 - 新增门禁脚本只要放进 `backend/scripts` 且命名 `check_*.py`，runner 自动纳入，无需改 runner。
 
-门禁清单（runner 实际执行 97 项 = 97 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 97 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 98 行）：
+门禁清单（runner 实际执行 106 项 = 106 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 106 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 107 行）：
 
 | 脚本 | 含义 | 失败怎么查 |
 | --- | --- | --- |
 | `check_ai_live.py` | 真实大模型全路径测试（**不进 runner**，打商汤接口烧额度、非确定性） | 需要时手工单跑，见脚本头部环境变量说明 |
 | `check_ai_masking.py` | AI 外发脱敏：六类默认规则的识别/替换/计数，规则可改占位文本、停用、新增字段与一键恢复默认（非法正则与非法替换串在保存期即拒绝、定制落 `sys_config` 且立即生效），并静态扫描「模型出站只经 `AIClient` 收口」；只有回环地址的本地档案不脱敏（远程/局域网标本地也脱敏）、关闭开关不脱敏，云端嵌入与「伪装本地」档案接口一并断言 | 看 `backend/aitp/ai/masking.py`、`common/pii.py` 与 `settings` 的 `/mask-rules` |
 | `check_ai_thinking.py` | 「关闭思考模式」全链路：`extra_json.thinking=off` → resolver 解析 → 两个适配器的请求体字段，未置位时不下发（默认语义不变） | 看 `ai/resolver.py::_disable_thinking` 与 `ai/adapters/*` 的 `_body` |
+| `check_ai_vision_route.py` | 图片选路：`auto` 保持「视觉候选提前」、`local_only` 只把图片交给本机视觉档案（带图降级也限定本机）、无本机视觉时丢图并说明「未发送给任何第三方」、无图片时不介入；配置非法值回落 `auto`；能力矩阵 `mode/imageTarget/localOnlyBlocked` 契约 | 看 `ai/vision.py`、`ai_input_service.adapt_candidates` 与 `ai_check._capabilities` |
 | `check_ai_cost.py` | AI 成本核算：档案单价与微元折算、日/月预算与单次 token 软阈值、超预算只提示不拦截（GAP-30） | 看 `backend/aitp/ai/cost.py` 与 `sys_ai_profile` 的单价字段 |
 | `check_ai_local_billing.py` | 本地（自托管）档案不参与计费：写侧归零、单价接口拒绝、成本表与币种不被残留值带偏、实跑成本落 NULL | 看 `cost.is_local_profile` 与 `api/settings.py`、`api/lab.py` 的计费字段处理 |
 | `check_api_scenario.py` | 多接口串联场景：顺序执行 + JSONPath 变量提取 + `{{var}}` 传到后续步骤、每步断言复用接口断言口径、失败即停、数据驱动逐条跑整个场景、执行历史落库、场景 automation 步骤引用自动化脚本并同步执行（自带 `/login` `/order` 桩服务） | 看 `services/api_scenario_service.py` 与 `api/api_scenarios.py` |
@@ -560,10 +564,12 @@ cd frontend && npm run build                                              # 前�
 | `check_interface_runner.py` | 接口用例执行引擎：请求组装、断言、超时、同源限制、批量队列 | 看执行引擎与轮次回写 |
 | `check_isolation_matrix.py` | 多项目 × 多版本数据隔离审计（HTTP 版，可长跑） | 需先启动本地服务；带 `AITP_ACCESS_TOKEN` 重跑单脚本 |
 | `check_kb_ask.py` | 知识库问答检索兜底：自然语言问句能召回正式条目 | 看知识库检索与落盘目录 `knowledge/` |
+| `check_kb_pool.py` | 本地知识池元数据（迁移 102）：`biz_kb_pool` 建表与索引、CRUD、状态机（empty/indexing/ready/failed）、重名唯一、`list_enabled`、非法状态拒绝、统计写回 | 看 `db/migrations/102_kb_pool.sql` 与 `repositories/pool_repo.py` |
 | `check_knowledge_governance.py` | P8 知识治理：待审转正、版本化、引用保护、重建索引 | 看治理服务与 Markdown 落盘 |
 | `check_knowledge_recall.py` | 知识语义召回评估（D1 条件项）：混合检索 vs 纯向量/关键词的召回命中对比 | 看召回评估脚本与 `docs/AITP-三期-D1-召回评估.md` |
 | `check_knowledge_reuse.py` | 知识 / 报告片段跨项目复用：片段 CRUD、引用关系、渲染实时读正文、被引用禁删（GAP-42） | 看 `report_fragment_repo.py` 与 `biz_report_fragment*` |
 | `check_lab.py` | P6 AI 实验室 | 看实验室能力清单与临时 mock 服务输出 |
+| `check_local_pool.py` | 本地知识池索引（方案 §16 阶段 2）：池目录校验（空/相对/`..`/不存在）、同内容去重、单文件失败不阻断、密文落盘且临时明文清空、内存库 FTS 命中、原目录零改动、坏目录置 failed 不产密文、清除归零；末尾用 `create_app` + test client 冒烟全部池接口（含后台建索引线程状态流转、`crypto-status` 与路径参数不冲突、换机提示文案、`rootPath` 回显、更换目录后旧索引清除并提示重建） | 先看 `services/local_pool_index.py`，再看 `api/local_pool.py` 的路由与 `_run_index` 线程 |
 | `check_numbering_uniqueness.py` | 编号唯一性兜底：需求 / 场景 / 场景执行主编号的唯一索引与列组合、同号拦截与跨项目放行、老库覆盖安装消歧（保留 id 最小一条、其余顺延到同组最大号之后、不误伤无重复行）、软删可复用、全部主编号列与取号调用点登记不漏项、需求外部导入幂等键与用例 / 缺陷同口径、矩阵取号持写锁 | 看 `db/migrations/075_no_unique_indexes.sql`、`repositories/numbering.py` 与 `services/execution_matrix_service.py` |
 | `check_observability.py` | 可观测性：traceId 贯穿日志与响应头、只记异常/慢请求（GAP-23） | 看 `backend/aitp/observability` 与日志格式 |
 | `check_onboarding.py` | 首启引导状态（GAP-18） | 看迁移 045 与 onboarding API |
@@ -573,6 +579,11 @@ cd frontend && npm run build                                              # 前�
 | `check_pipeline_artifacts.py` | 需求→用例流水线：固定三步模板与 `artifact:testpoints` 占位、运行状态机（待审核不算成功）、评审通过/驳回与终态保护、采纳幂等且采纳前正式库零写入、采纳后模块树与用例物化（`ai_generated` / `not_executed`）、取消语义、覆盖审计叶子 token 命中率与 warn/block 两档门禁、项目隔离 | 看 `services/pipeline_service.py`、`services/pipeline_coverage.py`、`repositories/pipeline_repo.py` 与 `api/lab.py` 的 `/lab/pipeline/runs` 路由 |
 | `check_pipeline_review.py` | 流水线审阅工作台：评审正文切成逐条条目、待确认问题与验收标准两类面板；逐条判定（豁免必填理由）、澄清同步幂等回写需求、草稿来源打标（ai / ai_edited / manual）并算修订率；采纳时按勾选测试点只物化对应分支；门禁豁免只对阻断运行生效；带修订重跑沿用上轮评审结论并留轮次与差异 | 看 `services/pipeline_review.py`、`services/pipeline_service.py` 与 `api/lab.py` 的 `/lab/pipeline/runs/<id>/*` 路由 |
 | `check_portability.py` | 跨平台交付：启动自检、PDF 中文字体、密钥库回落、脚本可移植性 | 按打印的平台相关检查项定位（不写正式库） |
+| `check_pool_crypto.py` | 本地知识池索引加密（方案 §16 阶段 1）：AES-256-GCM + PBKDF2(20 万次) + 机器指纹 往返、魔数/版本/截断判型、错口令与篡改统一抛 `DecryptFailed`、换机抛 `MachineMismatch` 且提示里明确「不是数据损坏」、密文二进制不含 `SQLite format 3` 与中文、`deserialize` 进内存库后 FTS5 可检索、口令经 `SecretStore` 读写的优先级与清除、提示文案不含 `GCM/InvalidTag/Traceback` 等技术词 | 看 `services/pool_crypto.py` 的头部格式与三态异常 |
+| `check_pool_egress.py` | 本地知识池外发闸门（方案 §16 阶段 6）：`local_only` 下云端模型拿不到任何池正文且不产生 pool 引用、`masked_text` 下只给脱敏文本（正文/标题/相对路径都脱敏、原文不外发）、本机模型照常拿原文、图片块在脱敏档一律过滤、提示文案说明原因与改法且不泄露原文、关总开关时不提示 | 看 `lab_service.retrieve_knowledge_context` 的 `egress` 分支与 `pool_search.mask_rows` |
+| `check_pool_fusion.py` | 本地知识池检索融合（方案 §16 阶段 3）：问句切 2-gram 前缀词与 FTS 表达式、池内召回、二次 RRF（同分正式库在前）、同内容只留正式库那条、引用标注 `source=pool` + 池名/相对路径且不带正式库条目 id、关池/清索引/换机三种降级都不报错（换机提示含「另一台电脑」与重建入口）、恢复后池重新可用、内存库按文件指纹缓存且可释放 | 看 `services/pool_search.py` 与 `lab_service.retrieve_knowledge_context` |
+| `check_pool_image.py` | 本地知识池图片索引（方案 §16 阶段 5）：OCR 引擎可探测并对真图识别出文字、无本地视觉模型时不产生任何描述（绝不外发）、图片按 `origin=image` 入池、图片开关关时不召回/开时召回、脱敏档过滤图片块、同图换名按原图字节去重、超 10 MB 跳过、原图与文档不被修改 | 看 `services/pool_image.py` 与 `local_pool_index.iter_documents` |
+| `check_pool_runtime.py` | 本地知识池运行状态（方案 §16 阶段 4）：卡片必须写全「常驻内存 / 不会自动释放 / 可手动释放 / 1 GB / 15 分钟」、`runtime` 初始为 0 与单池/总上限口径、未建索引拒载、加载占用与索引文件大小一致（±10%）、释放后归 0、单池超限在解密前拒载并给出拆分建议、一键释放、设置项默认值与回读、无本地视觉模型时禁止勾图片 | 看 `services/pool_search.py` 的 `load/release/runtime` 与 `views/settings/KnowledgeSettingsView.vue` 的卡片 |
 | `check_prompt_regression.py` | 提示词效果回归集：离线 mock 跑批 + 六指标基线（通过率/保留率/完整度/重复率/问题数/提示词体积），改动可对比（GAP-31） | 看 `backend/prompts/regression/` 样例与基线文件 |
 | `check_prompts.py` | 提示词库：模板可解析、变量齐全、渲染无残留、能力对齐 | 看 `backend/prompts` YAML 与能力映射表 |
 | `check_project_scope.py` | 项目作用域矩阵：写操作缺 `projectId` 直接拒绝、跨项目一律按不存在处理、批量删除与执行类双重校验、拒绝后数据与审计不变 | 看 `api/helpers.py` 的 `project_scope` / `guard_project_scope` 与各写接口 |
@@ -593,6 +604,7 @@ cd frontend && npm run build                                              # 前�
 | `check_secret_residue.py` | GAP-22 密钥入库收口：引用式存储、残留检测、迁移/回滚与双读 | 看密钥引用表与残留扫描逻辑（全在临时库，不碰正式库） |
 | `check_stream_polling.py` | 流式短轮询契约两端对齐：发起只给 taskId + 取帧路由、帧序与游标、缓冲过期回落，以及前端确实按 `mode:"poll"` 去取帧、发起时带上当前项目（GAP-26 / GAP-29） | 看 `api/lab.py` 的 stream/frames 与 `frontend/src/api/stream.ts` |
 | `check_security.py` | 安全与合规：密钥、注入、路径安全、同源防护 | 看 `backend/aitp/common` 安全工具与中间件 |
+| `check_settings_reset.py` | 设置页「恢复默认」：MCP / 性能 / 自动化（解释器、App 框架两组独立）/ 自动备份计划 / 数据留存 / AI 成本预算六类范围删键回落默认，未知范围被拒、重复恢复为空、恢复写审计，`is_system=1` 计划键也能清掉 | 看 `api/settings.py::RESET_SCOPES` 与各服务读取兜底值 |
 | `check_special_boundary.py` | 特殊场景与功能边界可确定性化的那部分：分页/批量越界、数值区间钳制与拒绝、缺陷状态机 7×7 全矩阵、编号永不复用与唯一冲突、口令锁定、终态冻结、引用保护（版本/环境/节点）、跨项目隔离、缺陷前缀不可伪造 | 看 `docs/AITP-特殊场景与边界用例.md` §E 与对应 API |
 | `check_task_labels.py` | 任务类型标签：已注册 kind 与中文标签表双向相等、筛选下拉同源（GAP-37） | 看 `services/job_queue.py` 的 `KIND_LABELS` |
 | `check_test_data.py` | 测试数据生成（文件分支） | 看生成服务与导出文件 |

@@ -190,6 +190,7 @@
 
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="restoreTemplateDefaults">恢复默认</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -336,6 +337,19 @@ function resetForm(): void {
     storedName: '',
     isDefault: false,
   })
+}
+
+/** 模板弹窗恢复默认：名称/说明/正文/导出列/设为默认回填默认草稿，不动已上传文件。 */
+function restoreTemplateDefaults(): void {
+  form.name = ''
+  form.description = ''
+  form.content = ''
+  form.isDefault = false
+  columnsText.value = ''
+  if (!editingId.value) {
+    form.kind = 'case'
+  }
+  ElMessage.info('已回填默认模板参数，点「保存」后生效')
 }
 
 function openCreate(): void {

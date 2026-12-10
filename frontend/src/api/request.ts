@@ -16,6 +16,10 @@ export interface PagePayload<T> {
   pageSize: number
   total: number
   pages: number
+  /** 请求的 pageSize 超过后端上限被收敛时为 true（上限 MAX_PAGE_SIZE=100）。 */
+  pageSizeClamped?: boolean
+  /** 请求时填的 pageSize（用于提示「你要 500，实际只给 100」）。 */
+  pageSizeRequested?: number
 }
 
 /** 业务错误码。 */
@@ -165,7 +169,7 @@ function withTrace(message: string, traceId: string): string {
 }
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   query?: Record<string, string | number | boolean | undefined | null>
   body?: unknown
   signal?: AbortSignal

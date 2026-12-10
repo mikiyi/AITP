@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-/** 十套皮肤的编号。 */
+/** 十三套皮肤的编号。 */
 export type ThemeKey =
   | 'white'
   | 'black'
@@ -13,6 +13,9 @@ export type ThemeKey =
   | 'ocean'
   | 'plant'
   | 'industry'
+  | 'cyberpunk'
+  | 'miku'
+  | 'ai'
 
 export interface ThemeOption {
   key: ThemeKey
@@ -26,15 +29,18 @@ export interface ThemeOption {
 /** 皮肤清单，顺序与切换器展示顺序一致。 */
 export const THEMES: ThemeOption[] = [
   { key: 'white', label: '白色', swatch: { bg: '#ffffff', border: '#e4e7ed', primary: '#2f6fed' }, dark: false },
-  { key: 'black', label: '黑色', swatch: { bg: '#14161a', border: '#32363f', primary: '#4d8bff' }, dark: true },
+  { key: 'black', label: '黑色', swatch: { bg: '#14161a', border: '#32363f', primary: '#6f9fff' }, dark: true },
   { key: 'blue', label: '蓝色', swatch: { bg: '#eef3fd', border: '#d5dff5', primary: '#1a56db' }, dark: false },
   { key: 'red', label: '红色', swatch: { bg: '#fdf1f1', border: '#f3d5d6', primary: '#d9363e' }, dark: false },
   { key: 'pink', label: '粉色', swatch: { bg: '#fdf0f6', border: '#f4d4e5', primary: '#d63384' }, dark: false },
   { key: 'orange', label: '橙色', swatch: { bg: '#fff6ec', border: '#f5ddc2', primary: '#e0761b' }, dark: false },
-  { key: 'tech', label: '科技', swatch: { bg: '#070b12', border: '#1e2b3e', primary: '#0d92d6' }, dark: true },
+  { key: 'tech', label: '科技', swatch: { bg: '#070b12', border: '#1e2b3e', primary: '#1a9fe0' }, dark: true },
   { key: 'ocean', label: '海洋', swatch: { bg: '#edf6f8', border: '#cbe2e8', primary: '#0f7b8c' }, dark: false },
   { key: 'plant', label: '植物', swatch: { bg: '#edf4ea', border: '#d6e5d1', primary: '#2e7d32' }, dark: false },
-  { key: 'industry', label: '工业', swatch: { bg: '#191817', border: '#3c4046', primary: '#cf7d18' }, dark: true },
+  { key: 'industry', label: '工业', swatch: { bg: '#191817', border: '#3c4046', primary: '#e89a30' }, dark: true },
+  { key: 'cyberpunk', label: '赛博朋克', swatch: { bg: '#0b0218', border: '#35215c', primary: '#ff4d82' }, dark: true },
+  { key: 'miku', label: '初音未来', swatch: { bg: '#e9faf8', border: '#c8ece7', primary: '#0a736d' }, dark: false },
+  { key: 'ai', label: '紫气东来', swatch: { bg: '#080b18', border: '#232b4a', primary: '#9487ff' }, dark: true },
 ]
 
 const STORAGE_KEY = 'aitp.theme'

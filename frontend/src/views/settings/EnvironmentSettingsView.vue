@@ -85,6 +85,7 @@
           <el-option v-for="item in envs" :key="item.id" :label="item.name" :value="item.id" />
         </el-select>
         <el-input v-model="authForm.role" placeholder="角色，如 admin / user" style="width: 180px" />
+        <el-button link size="small" @click="authForm.role = 'admin'">恢复默认</el-button>
         <el-button type="primary" :loading="authSaving" @click="saveAuthSession">导入登录态</el-button>
       </div>
       <el-input
@@ -248,6 +249,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
+        <el-button @click="resetForm">恢复默认</el-button>
         <el-button @click="dialogVisible = false">取消</el-button>
         <el-button :loading="probingDraft" @click="probeDraft">试连</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>

@@ -82,6 +82,12 @@ import type {
   KnowledgeCategory,
   KnowledgeDraft,
   KnowledgeMigrateResult,
+  KnowledgePool,
+  KnowledgePoolLoaded,
+  KnowledgePoolReleased,
+  KnowledgePoolRuntime,
+  KnowledgePoolSettings,
+  KnowledgePoolSettingsPayload,
   KnowledgeRef,
   KnowledgeReindexResult,
   KnowledgeStorage,
@@ -471,6 +477,9 @@ export const releaseGateApi = {
     post<ReleaseGateResult>('/release-gates/preview', body),
   create: (body: Record<string, unknown>) => post<ReleaseGate>('/release-gates', body),
   remove: (id: number) => del(`/release-gates/${id}`),
+  /** 六项准入阈值的后端默认值，供「恢复默认」读取。 */
+  thresholdDefaults: () =>
+    get<Record<string, number>>('/release-gates/threshold-defaults'),
 }
 
 /** 任务清单。 */export const todoApi = {
@@ -912,6 +921,24 @@ export const knowledgeApi = {
   migrateStorage: (body: Record<string, unknown>) =>
     postLong<KnowledgeMigrateResult>('/knowledge/storage/migrate', body),
   reindex: () => postLong<KnowledgeReindexResult>('/knowledge/reindex'),
+  /** 本地知识池：列表 / 运行状态 / 增删改 / 建索引 / 加载释放 / 设置项（资料不出本机，不开放 MCP）。 */
+  pools: () => get<{ items: KnowledgePool[]; total: number }>('/knowledge/pools'),
+  poolCreate: (body: { name: string; rootPath: string; modalities?: string; enabled?: boolean }) =>
+    post<KnowledgePool>('/knowledge/pools', body),
+  poolUpdate: (
+    id: number,
+    body: { rootPath?: string; modalities?: string; enabled?: boolean },
+  ) => request<KnowledgePool>(`/knowledge/pools/${id}`, { method: 'PATCH', body }),
+  poolDelete: (id: number) => del<{ id: number; deleted: boolean }>(`/knowledge/pools/${id}`),
+  poolIndex: (id: number) => post<KnowledgePool>(`/knowledge/pools/${id}/index`),
+  poolClear: (id: number) => post<KnowledgePool>(`/knowledge/pools/${id}/clear`),
+  poolRuntime: () => get<KnowledgePoolRuntime>('/knowledge/pools/runtime'),
+  poolLoad: (id: number) => post<KnowledgePoolLoaded>(`/knowledge/pools/${id}/load`),
+  poolRelease: (id: number) => post<KnowledgePoolReleased>(`/knowledge/pools/${id}/release`),
+  poolReleaseAll: () => post<{ released: number; runtime: KnowledgePoolRuntime }>('/knowledge/pools/release-all'),
+  poolSettings: () => get<KnowledgePoolSettingsPayload>('/knowledge/pools/settings'),
+  updatePoolSettings: (settings: Partial<KnowledgePoolSettings>) =>
+    put<KnowledgePoolSettingsPayload>('/knowledge/pools/settings', { settings }),
 }
 
 /** 测试报告。 */
@@ -1537,6 +1564,12 @@ export const updateApi = {
   config: () => get<SystemConfigItem[]>('/settings/config'),
   updateConfig: (items: Array<{ key: string; value: string; valueType?: string }>) =>
     put('/settings/config', { items }),
+  /** 恢复默认：删除该范围的配置键，回落到后端内置默认值；返回被删掉的键名。 */
+  resetSettings: (scope: string) =>
+    post<{ scope: string; removed: string[] }>(`/settings/reset/${scope}`),
+  /** 模型档案单价恢复默认：全部档案单价清零、币种回落 CNY。 */
+  resetProfilePrices: () =>
+    post<{ scope: string; updated: number }>('/settings/ai/profiles/reset-prices'),
   /** 外发脱敏规则：当前生效集 + 内置默认；default 取内置默认，供「恢复默认」预览。 */
   maskRules: (params: { default?: boolean } = {}) =>
     get<MaskRulesResult>('/settings/mask-rules', params.default ? { default: 1 } : {}),

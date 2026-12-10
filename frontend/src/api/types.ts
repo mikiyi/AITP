@@ -650,9 +650,16 @@ export interface BugLog {
 /** 问答助手回答里引用的知识条目。 */
 export interface AssistantRef {
   marker: string
-  articleId: Id
+  /** 正式库条目 id；本地知识池的资料没有条目 id，点不开条目详情 */
+  articleId?: Id | null
   title: string
   category?: string
+  /** 来源：正式库 / 本地资料（方案 §11：引用卡强制显示来源徽标） */
+  source?: 'kb' | 'pool'
+  poolId?: Id
+  poolName?: string
+  /** 池内资料相对路径，便于用户认出出自哪份文件 */
+  relPath?: string
 }
 
 export interface KnowledgeDraft {
@@ -1064,11 +1071,13 @@ export interface ImageAttachment {
 }
 
 /** 问答助手回答里的知识库引用（[K1] 标记）。 */
-export interface KnowledgeRef {
-  marker: string
+export interface KnowledgeRef {  marker: string
   articleId: Id
   title: string
   category?: string
+  source?: 'kb' | 'pool'
+  poolName?: string
+  relPath?: string
 }
 
 export interface WorkbenchOverview {
@@ -1219,8 +1228,51 @@ export interface AiCandidate {
   priority: number
   isLocal: boolean
   hasApiKey: boolean
+  /** 档案是否开启「支持图片输入」（图片理解能力的判定依据） */
+  supportsVision?: boolean
   source: string
   sourceLabel: string
+}
+
+/** 能力卡里的首选模型摘要（后端保证不含密钥）。 */
+export interface AiCapabilityPrimary {
+  profileId: Id | null
+  profileName: string | null
+  provider: string
+  model: string
+  isLocal: boolean
+  /** none = 不出本机；third_party = 会外发 */
+  egress: string
+}
+
+/** 单类能力的生效状态：对话 / 图片理解 / 向量检索。 */
+export interface AiCapability {
+  kind: string
+  label: string
+  supported: boolean
+  available: boolean
+  reason: string
+  primary?: AiCapabilityPrimary | null
+  candidateCount?: number
+  /** 仅图片理解：本机视觉通道（本地知识池图片入模型的前置条件） */
+  localChannel?: {
+    available: boolean
+    profileName: string | null
+    model: string | null
+  }
+  /** 仅图片理解：图片选路模式 auto / local_only */
+  mode?: string
+  /** 仅图片理解：本次图片实际交给谁（不与对话首选混用） */
+  imageTarget?: AiCapabilityPrimary | null
+  /** 仅图片理解：选了仅本机但没有本机视觉档案，图片被跳过 */
+  localOnlyBlocked?: boolean
+  /** 仅向量检索：嵌入通道口径，与 /knowledge/embedding/status 同源 */
+  protocol?: string
+  baseUrl?: string
+  model?: string
+  local?: boolean
+  enabled?: boolean
+  defaultBaseUrl?: string
 }
 
 /** 当前生效的 AI 配置与各字段来源层。 */
@@ -1239,6 +1291,11 @@ export interface AiStatus {
   sources: Record<string, string>
   sourceLabels: Record<string, string>
   candidates: AiCandidate[]
+  capabilities: {
+    chat?: AiCapability
+    vision?: AiCapability
+    embedding?: AiCapability
+  }
   error: string
 }
 
@@ -1328,9 +1385,92 @@ export interface KnowledgeStorage {
   exists: boolean
 }
 
+/** 本地知识池的状态机取值。 */
+export type KnowledgePoolState = 'empty' | 'indexing' | 'ready' | 'failed'
+
+/** 本地知识池：别名、目录与统计；路径随本机管理接口下发，供设置页回显与修改。 */
+export interface KnowledgePool {
+  id: number
+  name: string
+  /** 池根目录绝对路径：设置页回显与修改用，仅本机管理接口下发。 */
+  rootPath: string
+  /** 参与的资料类型：doc 或 doc,image。 */
+  modalities: string
+  enabled: boolean
+  state: KnowledgePoolState
+  docCount: number
+  chunkCount: number
+  textBytes: number
+  indexBytes: number
+  lastIndexedAt: string | null
+  hasIndex: boolean
+  /** 仅「更换目录」的 PATCH 响应带：旧索引已清除，需要重新建索引。 */
+  reindexRequired?: boolean
+}
+
+/** 常驻内存里的一份池索引。 */
+export interface KnowledgePoolRuntimeItem {
+  poolId: number
+  poolName: string
+  bytes: number
+  idleSeconds: number
+}
+
+/** 常驻内存快照：卡片上的数字、「不会自动释放」与「可手动释放」都来自这里。 */
+export interface KnowledgePoolRuntime {
+  residentBytes: number
+  residentPools: number
+  /** 总常驻上限：2 GB 与可用内存 25% 取小。 */
+  limitBytes: number
+  /** 单池上限 1 GB，超过直接拒绝加载。 */
+  singlePoolLimitBytes: number
+  availableBytes: number
+  /** 空闲多久自动释放（秒），页面文案按它写「15 分钟」。 */
+  idleReleaseSeconds: number
+  items: KnowledgePoolRuntimeItem[]
+}
+
+/** 加载/释放接口的返回。 */
+export interface KnowledgePoolLoaded {
+  poolId: number
+  poolName: string
+  bytes: number
+  residentBytes: number
+  limitBytes: number
+  runtime: KnowledgePoolRuntime
+}
+
+export interface KnowledgePoolReleased {
+  poolId: number
+  freedBytes: number
+  removed: number
+  residentBytes: number
+  runtime: KnowledgePoolRuntime
+}
+
+/** 本地资料参与范围：总开关 + 资料类型 + 问答模式 + 外发方式。 */
+export interface KnowledgePoolSettings {
+  enabled: boolean
+  docs: boolean
+  images: boolean
+  answer_kb: boolean
+  answer_hybrid: boolean
+  egress_masked: boolean
+}
+
+export interface KnowledgePoolSettingsPayload {
+  settings: KnowledgePoolSettings
+  defaults?: KnowledgePoolSettings
+  /** 本机是否有可用的本地视觉模型：决定纯图是否有描述。 */
+  visionAvailable: boolean
+  /** 本机是否装了 OCR 引擎：文字截图靠它取字。 */
+  ocrAvailable?: boolean
+  /** 图片索引能力：ocr+vlm / ocr / vlm / none。 */
+  imageMode?: 'ocr+vlm' | 'ocr' | 'vlm' | 'none'
+}
+
 /** 重建知识库索引的结果。 */
-export interface KnowledgeReindexResult {
-  root: string
+export interface KnowledgeReindexResult {  root: string
   mode: string
   scanned: number
   imported: number
@@ -2543,6 +2683,8 @@ export interface KnowledgeAnswer {
   sessionId?: number | null
   /** 回答的服务端留档时间，加入知识库与历史回放都用它算同一条记录。 */
   answeredAt?: string
+  /** 本地知识池降级提示（索引缺失/换机/口令错），没有问题时为空串。 */
+  poolWarning?: string
 }
 
 /** 问答助手历史回放里的一条消息（一问一答成对出现）。 */
@@ -3957,6 +4099,8 @@ export interface KnowledgeEmbeddingStatus {
     model: string
     local: boolean
     reason: string
+    /** 表单回填建议值（本机 Ollama 默认地址），不参与可用性判定 */
+    defaultBaseUrl?: string
   }
   chunkCount: number
   indexedArticles: number

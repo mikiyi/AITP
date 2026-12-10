@@ -129,7 +129,13 @@
               v-if="item.role === 'assistant' && item.meta && item.answeredAt"
               class="assistant__meta"
             >
-              <el-tag size="small" effect="plain" type="info">{{ item.meta.modeLabel }}</el-tag>
+              <span
+                class="assistant__mode-chip"
+                :class="`is-${item.meta.mode}`"
+                :title="`本条回答模式：${item.meta.modeLabel}`"
+              >
+                {{ item.meta.modeLabel }}
+              </span>
               <span v-if="item.meta.model" class="muted">模型：{{ item.meta.model }}</span>
               <span v-if="item.meta.latencyMs" class="muted">耗时 {{ item.meta.latencyMs }} ms</span>
               <el-tag v-if="item.meta.reviewRequired" size="small" type="warning" effect="plain">
@@ -165,11 +171,24 @@
                 size="small"
                 effect="plain"
                 class="assistant__ref"
-                @click="router.push(`/knowledge/${ref.articleId}`)"
+                :class="ref.source === 'pool' ? 'is-pool' : 'is-kb'"
+                :title="refSourceHint(ref)"
+                @click="openRef(ref)"
               >
+                <span class="assistant__ref-source">
+                  {{ ref.source === 'pool' ? '本地资料' : '正式库' }}
+                </span>
                 [{{ ref.marker }}] {{ ref.title }}
               </el-tag>
             </div>
+            <el-alert
+              v-if="item.poolWarning"
+              type="warning"
+              :closable="false"
+              show-icon
+              :title="item.poolWarning"
+              class="assistant__egress"
+            />
             <el-alert
               v-if="item.egressWarning"
               type="warning"
@@ -347,7 +366,7 @@ import {
 import MarkdownView from '@/components/MarkdownView.vue'
 import AiAttachmentInput from '@/components/AiAttachmentInput.vue'
 import { aiApi, knowledgeApi } from '@/api'
-import type { MaskInfo } from '@/api/types'
+import type { AssistantRef, MaskInfo } from '@/api/types'
 import { useAiGuardStore } from '@/stores/aiGuard'
 import { useAppStore } from '@/stores/app'
 import { useKnowledgeAssistantStore } from '@/stores/knowledgeAssistant'
@@ -680,6 +699,7 @@ async function sendKb(text: string, attachmentIds: string[] = []): Promise<void>
       question: text,
       refs: result.refs ?? [],
       egressWarning: result.egressWarning,
+      poolWarning: result.poolWarning,
       answeredAt: result.answeredAt || new Date().toISOString(),
       mask: result.mask,
       submitState: 'idle',
@@ -791,6 +811,7 @@ async function sendStream(text: string, m: Mode, attachmentIds: string[] = []): 
   item.content = answer || '（模型没有返回内容）'
   item.refs = doneMeta.refs ?? []
   item.egressWarning = doneMeta.egressWarning
+  item.poolWarning = doneMeta.poolWarning
   item.answeredAt = answeredAt
   item.mask = doneMeta.mask
   item.meta = {
@@ -854,6 +875,23 @@ async function saveThinking(item: ChatItem): Promise<void> {
 function clearThinking(): void {
   clearThinkingCache()
   ElMessage.success('已清理本标签页的思考缓存')
+}
+
+/** 引用卡的悬停说明：本地资料要说清出自哪个池、哪份文件。 */
+function refSourceHint(ref: AssistantRef): string {
+  if (ref.source === 'pool') {
+    const parts = ['本地知识池资料', ref.poolName, ref.relPath].filter(Boolean)
+    return parts.join(' · ')
+  }
+  return '正式知识库条目'
+}
+
+/** 点引用卡：正式库条目跳详情；池资料没有条目页，保持原样不跳。 */
+function openRef(ref: AssistantRef): void {
+  if (ref.source === 'pool' || ref.articleId === null || ref.articleId === undefined) {
+    return
+  }
+  void router.push(`/knowledge/${ref.articleId}`)
 }
 
 async function addToKnowledge(index: number, item: ChatItem): Promise<void> {
@@ -1046,7 +1084,9 @@ async function addToKnowledge(index: number, item: ChatItem): Promise<void> {
 /* 深色底上 9% 的混色几乎看不出来，单独加重一档，保持和浅色皮肤相近的辨识度 */
 html[data-theme='black'] .assistant__mode-banner,
 html[data-theme='tech'] .assistant__mode-banner,
-html[data-theme='industry'] .assistant__mode-banner {
+html[data-theme='industry'] .assistant__mode-banner,
+html[data-theme='cyberpunk'] .assistant__mode-banner,
+html[data-theme='ai'] .assistant__mode-banner {
   background: color-mix(in srgb, var(--mode-tone) 16%, var(--aitp-panel));
 }
 
@@ -1122,6 +1162,37 @@ html[data-theme='industry'] .assistant__mode-banner {
   word-break: break-word;
 }
 
+/*
+ * 回答里的「模式」标记：三种模式各用自己的色相，
+ * 底色/描边叠在面板上、文字与正文色混色，浅色深色皮肤都能看清。
+ */
+.assistant__mode-chip {
+  --chip-tone: var(--ka-blue);
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--chip-tone) 30%, transparent);
+  background: color-mix(in srgb, var(--chip-tone) 12%, var(--aitp-panel));
+  color: color-mix(in srgb, var(--chip-tone) 45%, var(--aitp-text));
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.assistant__mode-chip.is-llm {
+  --chip-tone: var(--ka-red);
+}
+
+.assistant__mode-chip.is-kb {
+  --chip-tone: var(--ka-green);
+}
+
+.assistant__mode-chip.is-hybrid {
+  --chip-tone: var(--ka-blue);
+}
+
 /* 每条消息按自身模式染底纹：问题用提问模式色，回复用回答模式色 */
 .is-tone-llm {
   --bubble-tone: var(--ka-red);
@@ -1149,13 +1220,17 @@ html[data-theme='industry'] .assistant__mode-banner {
 /* 深色皮肤底纹加重一档，保持与浅色皮肤相近的辨识度 */
 html[data-theme='black'] .is-user .assistant__bubble,
 html[data-theme='tech'] .is-user .assistant__bubble,
-html[data-theme='industry'] .is-user .assistant__bubble {
+html[data-theme='industry'] .is-user .assistant__bubble,
+html[data-theme='cyberpunk'] .is-user .assistant__bubble,
+html[data-theme='ai'] .is-user .assistant__bubble {
   background: color-mix(in srgb, var(--bubble-tone) 22%, var(--aitp-panel));
 }
 
 html[data-theme='black'] .is-assistant .assistant__bubble,
 html[data-theme='tech'] .is-assistant .assistant__bubble,
-html[data-theme='industry'] .is-assistant .assistant__bubble {
+html[data-theme='industry'] .is-assistant .assistant__bubble,
+html[data-theme='cyberpunk'] .is-assistant .assistant__bubble,
+html[data-theme='ai'] .is-assistant .assistant__bubble {
   background: color-mix(in srgb, var(--bubble-tone) 14%, var(--aitp-panel));
 }
 
@@ -1246,6 +1321,28 @@ html[data-theme='industry'] .is-assistant .assistant__bubble {
 
 .assistant__ref {
   cursor: pointer;
+}
+
+/* 池资料没有条目详情页，不摆出可点击的样子 */
+.assistant__ref.is-pool {
+  cursor: default;
+}
+
+/* 来源徽标：正式库 / 本地资料，两色区分，深色主题下都保持在标签内可读 */
+.assistant__ref-source {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+
+.assistant__ref.is-pool .assistant__ref-source {
+  color: var(--el-color-warning);
+  background: var(--el-color-warning-light-9);
 }
 
 .assistant__egress {

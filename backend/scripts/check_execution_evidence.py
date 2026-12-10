@@ -750,7 +750,8 @@ def section_bug_evidence(api: Api, conn: sqlite3.Connection, project_id: int,
 # --------------------------------------------------------------------- 5. GAP-36
 
 
-def section_requirement_module(api: Api, project_id: int, module_id: int, env_id: int) -> None:
+def section_requirement_module(api: Api, conn: sqlite3.Connection, project_id: int,
+                               module_id: int, env_id: int) -> None:
     requirement = api.data("POST", f"{V1}/requirements", {
         "projectId": project_id, "title": "支付回调幂等", "moduleId": module_id,
     })
@@ -842,6 +843,36 @@ def section_requirement_module(api: Api, project_id: int, module_id: int, env_id
     api.expect("不存在的功能点给出明确提示", "GET", f"{V1}/traceability/module/999999",
                ErrorCode.RESOURCE_NOT_FOUND)
 
+    # R37：下钻超量时必须给真实总数与截断标记，翻页能取到剩余数据（不能静默截断）
+    before = int(drill.get("requirementsTotal") or 0)
+    stamp = "2026-01-01T00:00:00Z"
+    conn.executemany(
+        "INSERT INTO biz_requirement"
+        " (project_id, req_no, title, status, priority, module_id, created_at, updated_at)"
+        " VALUES (?, ?, ?, 'draft', 'P2', ?, ?, ?)",
+        [(project_id, f"BULK-{index:04d}", f"批量需求 {index}", module_id, stamp, stamp)
+         for index in range(1, 506)],
+    )
+    conn.commit()
+    bulk = api.data("GET", f"{V1}/traceability/module/{module_id}")
+    check("R37-下钻-需求总数取真实 COUNT",
+          int(bulk.get("requirementsTotal") or 0) == before + 505
+          and int((bulk.get("totals") or {}).get("requirement") or 0) == before + 505,
+          str(bulk.get("totals")))
+    check("R37-下钻-超量时列表只给上限且标记截断",
+          len(bulk.get("requirements") or []) == 500
+          and bulk.get("requirementsTruncated") is True and bulk.get("truncated") is True,
+          f"len={len(bulk.get('requirements') or [])} flags="
+          f"{bulk.get('requirementsTruncated')}/{bulk.get('truncated')}")
+    rest = api.data(
+        "GET", f"{V1}/traceability/module/{module_id}?reqOffset=500&reqLimit=500"
+    )
+    check("R37-下钻-偏移翻页能取到剩余需求",
+          len(rest.get("requirements") or []) == before + 5
+          and rest.get("requirementsTruncated") is False,
+          f"len={len(rest.get('requirements') or [])} "
+          f"truncated={rest.get('requirementsTruncated')}")
+
 
 # --------------------------------------------------------------------- 6. 保留期
 
@@ -917,7 +948,7 @@ def main() -> int:
         section_regression(api, conn, project_id, env_id)
         section_assertions(api, project_id, env_id, module_id)
         section_bug_evidence(api, conn, project_id, env_id)
-        section_requirement_module(api, project_id, module_id, env_id)
+        section_requirement_module(api, conn, project_id, module_id, env_id)
         section_retention(api, conn, project_id, env_id)
 
         counts = execution_protocol.evidence_counts(conn, project_id)

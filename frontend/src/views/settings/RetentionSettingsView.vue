@@ -11,6 +11,7 @@
         <div class="settings-block__actions retention-actions">
           <el-switch v-model="settings.autoCleanup" active-text="启动自动清理" />
           <el-button @click="loadPreview">到期预览</el-button>
+          <el-button :loading="restoring" @click="restore">恢复默认</el-button>
           <el-button :loading="dryRunning" @click="runDry">干跑统计</el-button>
           <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
           <el-button type="warning" plain :loading="cleaning" @click="runCleanup">立即执行清理</el-button>
@@ -143,6 +144,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import JsonViewer from '@/components/JsonViewer.vue'
 import { Back } from '@element-plus/icons-vue'
 import { retentionApi } from '@/api'
+import { useRestoreDefaults } from '@/composables/useRestoreDefaults'
 import { dateTimeText } from '@/utils/format'
 import type { ArchiveBundle, ArchiveBundleDetail, RetentionItem } from '@/api/types'
 
@@ -153,6 +155,9 @@ const dryRunning = ref(false)
 const cleaning = ref(false)
 const settings = reactive({ items: [] as RetentionItem[], autoCleanup: false, lastRunAt: '' })
 const lastResult = ref<{ totalCleaned?: number; totalProtected?: number } | null>(null)
+
+/** 整页恢复默认：九类保留天数/到期动作 + 启动自动清理开关。 */
+const { restoring, restore } = useRestoreDefaults('retention', loadSettings, '数据留存与归档设置')
 
 const archiveLoading = ref(false)
 const bundles = ref<ArchiveBundle[]>([])

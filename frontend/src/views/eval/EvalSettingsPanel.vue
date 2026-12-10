@@ -237,6 +237,7 @@
   </el-form>
   <template #footer>
     <el-button @click="configDialog = false">取消</el-button>
+    <el-button @click="restoreConfigDefaults">恢复默认</el-button>
     <el-button type="primary" :loading="configSaving" @click="saveConfig">保存</el-button>
   </template>
 </el-dialog>
@@ -452,6 +453,17 @@ async function loadConfigs(): Promise<void> {
 
 async function openConfigCreate(): Promise<void> {
   configForm.id = null
+  resetConfigForm()
+  configDialog.value = true
+  await ensureConfigCatalog()
+  prefillConfigFromDefaultProfile()
+}
+
+/**
+ * 恢复默认：只回填当前弹窗草稿（档案/名称/服务商/模型/采样/提示词/基线/备注），
+ * 不写库；点「保存」才生效，取消则不改变已保存配置。
+ */
+function resetConfigForm(): void {
   configForm.profileId = null
   configForm.name = ''
   configForm.provider = ''
@@ -465,9 +477,14 @@ async function openConfigCreate(): Promise<void> {
   configForm.isBaseline = false
   configForm.note = ''
   configNameTouched.value = false
-  configDialog.value = true
-  await ensureConfigCatalog()
-  prefillConfigFromDefaultProfile()
+}
+
+function restoreConfigDefaults(): void {
+  resetConfigForm()
+  void ensureConfigCatalog().then(() => {
+    if (!configForm.provider && !configForm.model) prefillConfigFromDefaultProfile()
+  })
+  ElMessage.info('已回填默认采样参数，点「保存」后生效')
 }
 
 function openConfigEdit(row: EvalConfig): void {

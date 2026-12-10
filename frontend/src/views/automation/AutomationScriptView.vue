@@ -584,6 +584,7 @@ import ProdConfirmDialog from '@/components/ProdConfirmDialog.vue'
 import { automationApi, apiScenarioApi, sqlScriptApi, testEnvApi, schedulesApi } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { dateTimeText } from '@/utils/format'
+import { fetchAllPages } from '@/utils/fetchAll'
 import type {
   ApiScenario,
   AutomationCategory,
@@ -1058,7 +1059,10 @@ const sqlScriptOptions = ref<SqlScript[]>([])
 
 async function loadSqlScripts(): Promise<void> {
   try {
-    const payload = await sqlScriptApi.list({ pageSize: 100 })
+    const payload = await sqlScriptApi.list({
+      projectId: appStore.currentProjectId ?? undefined,
+      pageSize: 100,
+    })
     sqlScriptOptions.value = payload.list ?? []
   } catch {
     sqlScriptOptions.value = []
@@ -1316,12 +1320,15 @@ function onScheduleTypeChange(): void {
 }
 
 async function loadScheduleTargets(): Promise<void> {
-  const [scenarioPage, scriptPage] = await Promise.all([
-    apiScenarioApi.list({ projectId: appStore.currentProjectId, pageSize: 200 }),
-    automationApi.list({ projectId: appStore.currentProjectId, pageSize: 200 }),
+  // 调度目标下拉是全量语义：逐页取完，避免传 200 被收敛到 100 后静默少项
+  const [scenarios, scripts] = await Promise.all([
+    fetchAllPages((pageNum, pageSize) =>
+      apiScenarioApi.list({ projectId: appStore.currentProjectId, pageNum, pageSize })),
+    fetchAllPages((pageNum, pageSize) =>
+      automationApi.list({ projectId: appStore.currentProjectId, pageNum, pageSize })),
   ])
-  scheduleScenarios.value = scenarioPage.list ?? []
-  scheduleScripts.value = scriptPage.list ?? []
+  scheduleScenarios.value = scenarios
+  scheduleScripts.value = scripts
 }
 
 async function loadSchedules(): Promise<void> {
