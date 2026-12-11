@@ -571,15 +571,45 @@ def archive_if_needed(conn: sqlite3.Connection, session_id: int) -> dict[str, An
     now = utcnow_iso()
     content_json = json.dumps(archived_messages, ensure_ascii=False)
 
-    #: 落归档
-    conn.execute(
-        "INSERT INTO biz_assistant_archive"
-        " (session_id, archive_no, archive_name, turn_count, message_count,"
-        " period_from, period_to, content_json, created_at, updated_at, is_deleted)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-        (session_id, archive_no, archive_name, len(turns_to_archive), len(message_ids),
-         period_from, period_to, content_json, now, now),
-    )
+    #: 归档编号是分钟级且 (session_id, archive_no) 唯一：同一分钟内再次溢出时
+    #: 合并进已有归档组，否则直接 INSERT 会撞唯一键把接口打成 500。
+    existing = conn.execute(
+        "SELECT * FROM biz_assistant_archive"
+        " WHERE session_id = ? AND archive_no = ? AND is_deleted = 0",
+        (session_id, archive_no),
+    ).fetchone()
+    if existing is not None:
+        merged = json.loads(str(existing["content_json"] or "[]")) + archived_messages
+        merged_from = min(
+            value for value in (str(existing["period_from"] or ""), period_from) if value
+        )
+        merged_to = max(
+            value for value in (str(existing["period_to"] or ""), period_to) if value
+        )
+        conn.execute(
+            "UPDATE biz_assistant_archive"
+            " SET turn_count = ?, message_count = ?, period_from = ?, period_to = ?,"
+            "     content_json = ?, updated_at = ?"
+            " WHERE id = ?",
+            (
+                int(existing["turn_count"]) + len(turns_to_archive),
+                int(existing["message_count"]) + len(message_ids),
+                merged_from,
+                merged_to,
+                json.dumps(merged, ensure_ascii=False),
+                now,
+                int(existing["id"]),
+            ),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO biz_assistant_archive"
+            " (session_id, archive_no, archive_name, turn_count, message_count,"
+            " period_from, period_to, content_json, created_at, updated_at, is_deleted)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            (session_id, archive_no, archive_name, len(turns_to_archive), len(message_ids),
+             period_from, period_to, content_json, now, now),
+        )
 
     #: 软删已归档的消息
     if message_ids:

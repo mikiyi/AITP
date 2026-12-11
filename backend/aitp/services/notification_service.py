@@ -14,7 +14,7 @@ import sqlite3
 from email.message import EmailMessage
 from typing import Any
 
-from ..common.net import assert_outbound_url
+from ..common.net import GuardedRedirectHandler, assert_outbound_url
 from ..common.secret_store import get_store
 from ..common.time_utils import utcnow_iso
 from ..repositories.ci_repo import NOTIFICATION_FAILED, NOTIFICATION_PENDING, NOTIFICATION_SUCCESS, NotificationChannelRepository, NotificationLogRepository, channel_summary
@@ -353,7 +353,11 @@ def send_webhook(url: str, payload: dict[str, Any], timeout: int = DEFAULT_TIMEO
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    # 用带出口校验的 opener 代替 urllib.request.urlopen：3xx 跳转目标也要过内网策略
+    opener = urllib.request.build_opener(
+        GuardedRedirectHandler(allow_private=allow_private)
+    )
+    with opener.open(request, timeout=timeout) as response:
         text = response.read(MAX_RESPONSE_CHARS).decode("utf-8", errors="replace")
         return int(response.status), text
 

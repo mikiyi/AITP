@@ -685,15 +685,8 @@ def reset_profile_prices() -> Response:
     """
     conn = db()
     repo = AIProfileRepository(conn)
-    rows = repo.list_all(None, None, limit=500)
-    updated = 0
-    for row in rows:
-        repo.update(int(row["id"]), {
-            "price_input_micros": 0,
-            "price_output_micros": 0,
-            "price_currency": "CNY",
-        })
-        updated += 1
+    # 单条 UPDATE 全量清零，避免档案超过单页上限时只恢复一部分
+    updated = repo.reset_all_prices()
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CONFIG, audit_service.RESOURCE_SYSTEM_CONFIG, None,
           "恢复默认单价", {"scope": "ai-profile-price", "updated": updated})

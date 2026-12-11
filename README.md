@@ -56,7 +56,7 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 
 **数据边界**：引擎开源、评测集私有。仓库内只有公开规则构造的演示用例（T+1 交收、印花税、适当性等），不含任何真实业务样本与客户数据。
 
-- **口径核对**：迁移 99 份（至 102）、`/api/v1` 路由 603 条 / 53 个蓝图、确定性门禁 106 个脚本（`backend/scripts` 下 106 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 106 项）
+- **口径核对**：迁移 99 份（至 102）、`/api/v1` 路由 603 条 / 53 个蓝图、确定性门禁 107 个脚本（`backend/scripts` 下 107 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 107 项）
 
 设计说明见 [EVAL.md](EVAL.md)。
 
@@ -464,7 +464,7 @@ AI 档案除 **API 按量**外支持 **Token 套餐**（`billing_mode=token_plan
   - `hybrid`（默认）：先检索知识库，把命中正文带 `[K1]…` 标记喂给模型整合（外发）
   - 回答气泡按模式标「大模型回答 / 知识库回答 / 知识库+大模型补强」，引用卡标「正式库 / 本地资料」并可直接点回原文
 - **本地知识池**：在「知识库 → 知识库设置」把本机目录建成加密索引，作为问答检索的第二路召回（总开关默认关闭，开启后参与 `kb` / `hybrid`）。页面可新建池、填写与修改资料目录、建/重建/清除索引、启停与手动加载/释放常驻内存；更换目录会作废旧索引并提示重建。只读扫描、不复制、不上传，默认只喂本机模型，勾选「允许脱敏后的文字交给云端模型」才外发脱敏文本；文档支持 md/txt/pdf/docx，图片走本机 OCR（装了本地视觉模型再补纯图描述）；单池索引上限 1 GB，空闲 15 分钟自动释放。
-- **问答历史按会话留痕**：每次一问一答都写进会话（能力标识「知识库问答」），换个菜单再回来、刷新、重开浏览器都能回放；「清空对话」= 另起一条会话，问过的内容仍在库里，去「AI 记录 → 会话记录」按能力筛选可查；回放会带回答模式、引用来源与留档时间，因此重点「加入知识库」会被判定为重复而不会二次入池；问答会话不写 AI 执行记录，不进成本与预算口径；同一会话页面只保留最近 50 轮，更早的按每 50 轮一组自动归档，点右上角「历史对话」可按批次查看归档内容
+- **问答历史按会话留痕**：每次一问一答都写进会话（能力标识「知识库问答」），换个菜单再回来、刷新、重开浏览器都能回放；「清空对话」= 另起一条会话，问过的内容仍在库里，去「AI 记录 → 会话记录」按能力筛选可查；回放会带回答模式、引用来源与留档时间，因此重点「加入知识库」会被判定为重复而不会二次入池；问答会话不写 AI 执行记录，不进成本与预算口径；同一会话页面只保留最近 50 轮，更早的按批自动归档（单批最多 50 轮，同一分钟内的连续归档合并为一组），点右上角「历史对话」可按批次查看归档内容
 
 ---
 
@@ -517,7 +517,7 @@ cd frontend && npm run build                                              # 前�
 - `check_ai_live` 被 runner 永久排除：它打真实商汤模型接口、烧额度且非确定性，需要时单独手工跑。
 - 新增门禁脚本只要放进 `backend/scripts` 且命名 `check_*.py`，runner 自动纳入，无需改 runner。
 
-门禁清单（runner 实际执行 106 项 = 106 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 106 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 107 行）：
+门禁清单（runner 实际执行 107 项 = 107 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 107 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 108 行）：
 
 | 脚本 | 含义 | 失败怎么查 |
 | --- | --- | --- |
@@ -531,6 +531,7 @@ cd frontend && npm run build                                              # 前�
 | `check_egress_guard.py` | 数据外发确认只看实际会用的首选模型：本地首选不打扰，云端首选才弹，候选链照旧完整返回 | 看 `knowledge_assistant_service.egress_plan` 与前端 `stores/aiGuard.ts` |
 | `check_assistant_history.py` | 问答历史按会话落库：一问一答进 `biz_ai_session/biz_ai_message`（能力 `knowledge-assistant`）、回放带模式与引用、留档时间一致所以「加入知识库」不会重复入池、非法/别的模块会话不被放行、超上限只回放最近这些且不落 `biz_ai_record` | 看 `knowledge_assistant_service.history/record_qa` 与 `api/knowledge.py::_persist_qa` |
 | `check_assistant_thinking.py` | 问答助手思考过程：`reasoningTokens` 进计费口径、ask-stream 走 SSE 且无可用 AI 配置时以 error 事件收尾、思考默认不落库、opt-in 才写 reasoning 且回放带 thinkingText | 看 `knowledge_assistant_service.record_qa/history` 与前端「仅当次会话可见」提示 |
+| `check_assistant_archive.py` | 问答历史归档边界：恰好 50 轮不归档、第 51 轮归档溢出量并保留 50 轮、单批最多 50 轮、同一分钟的连续归档合并为一组（避免唯一键冲突）、归档编号 12 位数字且为软删可追溯 | 看 `knowledge_assistant_service.archive_if_needed/list_archives` |
 | `check_async_races.py` | 异步调度竞态：矩阵并发双跑只允许一个成功、任务取消不再假成功（queued→running 竞态后按真实状态处理） | 看矩阵调度互斥与 `services/job_queue.py` 的取消分支 |
 | `check_attachments.py` | 附件能力：文档导入 + 图片去水印 + AI 入口统一输入（文档拼提示词 / 图片多模态 / 视觉能力降级）+ 需求拆分、知识问答、AI 修订带附件 + 智能路由先转文本 + 提示词注入预处理（不可见字符 / 伪角色标记 / 指令覆盖标记） | 看附件接口、Pillow 依赖与临时 mock 服务日志 |
 | `check_automation.py` | 自动化脚本资产与执行引擎：四类脚本 CRUD / 子进程执行留痕 / 结果回写；`from-output` 转脚本资产；AI 一键入库走独立编号（`AI_AUTO-W/AI_AUTO-A/AI_AUTO-I/AI_PERF` 与 `AI_SQL` 前缀），手工编号不受影响 | 看自动化执行记录与引擎日志（`data/aitp.log`） |
