@@ -38,6 +38,7 @@ from ..common.constants import (
     ProviderSpec,
 )
 from ..common.security import decrypt
+from ..common.net import is_loopback_url
 from .cost import normalize_currency, normalize_price_micros
 from .errors import AICredentialMissing
 from .types import ResolvedAIConfig
@@ -202,11 +203,11 @@ def ensure_credential(config: ResolvedAIConfig) -> ResolvedAIConfig:
     # 本机自托管服务（Ollama / LM Studio 等）通常不校验密钥，不应因缺 key 被拦下
     if spec.requires_api_key and not config.api_key and not config.is_local:
         raise AICredentialMissing(
-            f"未配置 AI 凭证：{spec.label} 需要 API Key。请在「设置 → AI 设置 → LLM设置 → 编辑档案」中填写，"
+            f"未配置 AI 凭证：{spec.label} 需要 API Key。请在「设置 → AI 设置 → 大模型设置 → 编辑档案」中填写，"
             f"或设置环境变量 {'/'.join(spec.env_key or ('AITP_AI_API_KEY',))}。"
         )
     if not config.base_url:
-        raise AICredentialMissing(f"未配置 AI 接口地址（{spec.label}）。请在「设置 → AI 设置 → LLM设置 → 编辑档案」中填写。")
+        raise AICredentialMissing(f"未配置 AI 接口地址（{spec.label}）。请在「设置 → AI 设置 → 大模型设置 → 编辑档案」中填写。")
     return config
 
 
@@ -323,7 +324,10 @@ def _build_config(
             timeout = float(profile["timeout"])
 
     priority = int((profile or {}).get("priority") or 0)
-    is_local = bool((profile or {}).get("is_local")) or spec.is_local
+    declared_local = bool((profile or {}).get("is_local")) or spec.is_local
+    # 「声明本地」不等于数据不出本机：最终地址必须是回环，否则按云端处理
+    # （凭据要求、外发提示与计费都使用这一实际口径）。
+    is_local = declared_local and is_loopback_url(base_url)
     disable_thinking = _disable_thinking(profile)
 
     env_hint = ""
@@ -337,12 +341,12 @@ def _build_config(
             raise AICredentialMissing(env_hint)
     if require_key and spec.requires_api_key and not api_key and not is_local:
         raise AICredentialMissing(
-            f"未配置 AI 凭证：{spec.label} 需要 API Key。请在「设置 → AI 设置 → LLM设置 → 编辑档案」中填写，"
+            f"未配置 AI 凭证：{spec.label} 需要 API Key。请在「设置 → AI 设置 → 大模型设置 → 编辑档案」中填写，"
             f"或设置环境变量 {'/'.join(spec.env_key or ('AITP_AI_API_KEY',))}。"
         )
 
     if not base_url:
-        raise AICredentialMissing(f"未配置 AI 接口地址（{spec.label}）。请在「设置 → AI 设置 → LLM设置 → 编辑档案」中填写。")
+        raise AICredentialMissing(f"未配置 AI 接口地址（{spec.label}）。请在「设置 → AI 设置 → 大模型设置 → 编辑档案」中填写。")
 
     config = ResolvedAIConfig(
         provider=provider,
@@ -375,6 +379,16 @@ def _build_config(
     if require_key:
         ensure_credential(config)
     return config
+
+
+def default_profile() -> dict[str, Any] | None:
+    """当前生效档案的原始行（优先级最高的启用档案）；没有档案时返回 None。
+
+    供「草稿只覆盖部分字段」的场景补齐基底，避免只传一个 protocol 就被当成
+    一份完整配置（provider 回落 custom、地址为空）。
+    """
+    profiles = _load_profiles()
+    return profiles[0] if profiles else None
 
 
 def resolve(

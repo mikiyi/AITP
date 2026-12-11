@@ -221,7 +221,7 @@ test('脚本定位失败给出元素库建议：指标可见且可批量驳回',
       + 'waiting for locator("#brokenScriptBtn")\')\n',
   }))
   expect(script?.id, '创建脚本失败').toBeGreaterThan(0)
-  const run = data(await api('POST', `/automation/scripts/${script.id}/run`, {}))
+  const run = data(await api('POST', `/automation/scripts/${script.id}/run`, { projectId }))
   expect(run.status, `脚本应执行失败，实际 ${run.status}`).toBe('failed')
   expect(run.healSuggestion?.status, `应给出待确认建议：${JSON.stringify(run.healSuggestion)}`)
     .toBe('suggested')
@@ -264,6 +264,49 @@ test('无自愈事件的项目给出可理解的空态，不伪装成加载失�
   await switchProject(page, projectName)
   await expect(page.locator('.el-table__empty-text')).toContainText('暂无自愈事件')
   await expect(page.locator('.heal-mode .el-radio-button', { hasText: '自动验证后重试' })).toBeVisible()
+  assertHealthy(health)
+})
+
+test('同一原定位器匹配多个元素：确认写回必须先选具体元素', async ({ page }) => {
+  const tag = stamp()
+  const projectName = `E2E 自愈多元素 ${tag}`
+  const projectId = await newProject(projectName)
+  await api('PUT', '/ui-heal/mode', { mode: 'auto' })
+  const first = data(await api('POST', '/automation/ui-elements', {
+    projectId, name: '提交按钮A', page: '订单列表', selector: '#brokenBtn',
+  }))
+  const second = data(await api('POST', '/automation/ui-elements', {
+    projectId, name: '提交按钮B', page: '订单详情', selector: '#brokenBtn',
+  }))
+  expect(first?.id, '创建元素 A 失败').toBeGreaterThan(0)
+  expect(second?.id, '创建元素 B 失败').toBeGreaterThan(0)
+
+  const scenarioId = await brokenScenario(projectId, tag)
+  const run = data(await api('POST', `/api-scenarios/${scenarioId}/run?projectId=${projectId}`, {}))
+  expect(run.runs[0].steps[0].healed?.healed, '场景应自愈成功并生成待写回事件').toBe(true)
+
+  const health = await openPage(page, '/ui-heal')
+  await switchProject(page, projectName)
+  const row = page.locator('.el-table__row').filter({ hasText: `点击提交按钮 ${tag}` }).first()
+  await expect(row).toBeVisible({ timeout: 30_000 })
+  await row.getByRole('button', { name: '确认写回' }).click()
+
+  // 匹配到两条元素：不能再让后端直接报“未唯一匹配”，页面必须让用户选
+  const dialog = page.locator('.el-dialog:visible').last()
+  await expect(dialog).toContainText('选择要写回的元素')
+  await dialog.locator('.el-select').click()
+  await page
+    .locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: '提交按钮B' })
+    .click()
+  await dialog.getByRole('button', { name: '确认写回' }).click()
+  await expect(page.locator('.el-message', { hasText: '已写回元素库' })).toBeVisible({ timeout: 15_000 })
+
+  const after = data(await api('GET', `/automation/ui-elements?projectId=${projectId}`))
+  const a = after.list.find((item: any) => Number(item.id) === Number(first.id))
+  const b = after.list.find((item: any) => Number(item.id) === Number(second.id))
+  expect(a.selector, '未选中的元素必须保持原定位器').toBe('#brokenBtn')
+  expect(b.selector, '选中的元素才更新为新定位器').toBe('#fixedBtn')
+  expect(b.healCount, '只有选中的元素自愈计数 +1').toBe(1)
   assertHealthy(health)
 })
 

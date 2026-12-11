@@ -66,7 +66,7 @@
           新建方案
         </el-button>
       </div>
-      <el-table :data="schemes" border stripe size="small" empty-text="还没有脱敏方案">
+      <el-table v-loading="loading" :data="schemes" border stripe size="small" empty-text="还没有脱敏方案">
         <el-table-column prop="name" label="方案" min-width="160" show-overflow-tooltip />
         <el-table-column label="版本" width="80" align="center">
           <template #default="{ row }">v{{ row.version }}</template>
@@ -99,7 +99,7 @@
           <el-button size="small" @click="cleanup">清理过期</el-button>
         </div>
       </div>
-      <el-table :data="samples" border stripe size="small" empty-text="还没有导入样本">
+      <el-table v-loading="loading" :data="samples" border stripe size="small" empty-text="还没有导入样本">
         <el-table-column prop="name" label="样本" min-width="150" show-overflow-tooltip />
         <el-table-column prop="sourceFormat" label="格式" width="80" align="center" />
         <el-table-column label="规模" width="110" align="center">
@@ -242,6 +242,9 @@ async function reload(): Promise<void> {
     samples.value = []
     return
   }
+  // 先清空，避免加载失败时仍显示上一个项目的方案与样本
+  schemes.value = []
+  samples.value = []
   loading.value = true
   try {
     const [schemeResult, sampleResult] = await Promise.all([
@@ -250,6 +253,8 @@ async function reload(): Promise<void> {
     ])
     schemes.value = schemeResult.list
     samples.value = sampleResult.list
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载脱敏方案与样本失败')
   } finally {
     loading.value = false
   }
@@ -443,6 +448,24 @@ async function removeSample(sample: TestDataSample): Promise<void> {
 
 async function cleanup(): Promise<void> {
   if (!projectId.value) return
+  // 先预览再确认：清理会删脱敏副本且不可恢复，必须让用户看清影响面
+  const preview = await testDataApi.cleanupPreview(projectId.value)
+  const list = preview.list ?? []
+  if (!list.length) {
+    ElMessage.success('没有过期样本')
+    return
+  }
+  const names = list.slice(0, 5).map((item) => item.name).join('、')
+  try {
+    await ElMessageBox.confirm(
+      `本项目有 ${list.length} 个过期样本（${names}${list.length > 5 ? ' 等' : ''}），`
+      + '清理后脱敏副本一并删除且不可恢复。',
+      '清理过期样本',
+      { type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
   const result = await testDataApi.cleanupSamples(projectId.value)
   ElMessage.success(result.count ? `已清理 ${result.count} 个过期样本` : '没有过期样本')
   await reload()

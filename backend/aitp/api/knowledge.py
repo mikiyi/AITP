@@ -31,6 +31,7 @@ from ..repositories.knowledge_repo import KnowledgeRepository
 from ..repositories.knowledge_version_repo import KnowledgeVersionRepository
 from ..services import (
     ai_input_service,
+    ai_record_service,
     audit_service,
     knowledge_assistant_service,
     knowledge_category_service,
@@ -41,15 +42,18 @@ from ..services import (
     tabular_export,
 )
 from ..repositories.sys_config_repo import SysConfigRepository
-from .helpers import (audit, body, bool_arg, commit, db, download_response, keyword_of, page_args,
-                      page_payload, path_int, project_of_module, query_filters, require_project,
-                      tabular_format_of)
+from .helpers import (audit, body, bool_arg, commit, db, download_response, guard_project_scope,
+                      keyword_of, page_args, page_payload, path_int, project_of_module,
+                      project_scope, query_filters, require_project, scope_arg, tabular_format_of)
 
 bp = Blueprint("knowledge", __name__)
 logger = logging.getLogger(__name__)
 
 ARTICLE_FILTERS = {"projectId": "project_id", "category": "category",
                    "sourceType": "source_type", "moduleId": "module_id"}
+# 说明：projectId 必须参与白名单过滤；否则 ?projectId=A 会退化成全库，
+# 项目视图会看到别的项目文章（check_isolation_matrix 已覆盖）。
+
 DRAFT_FILTERS = {"projectId": "project_id", "reviewStatus": "review_status",
                  "sourceType": "source_type", "moduleId": "module_id"}
 
@@ -126,6 +130,7 @@ def ask_assistant() -> Response:
         conn, ai_input_service.parse_attachment_ids(data))
     question_for_model = ai_input_service.compose_text(question, attachments)
     session_id = optional_int(data.get("sessionId"), "sessionId")
+    project_id = optional_int(data.get("projectId"), "projectId")
     if session_id is not None:
         # 先校验会话再调模型：会话不存在就别白烧一次额度
         knowledge_assistant_service.ensure_session(conn, session_id, question)
@@ -133,12 +138,18 @@ def ask_assistant() -> Response:
     from ..services import lab_service
     from ..prompts.registry import get_registry
 
+    # 先取候选模型：外发闸门要在检索前知道本次作答会不会出网（方案 §12）
+    candidates = lab_service.available_candidates(None)
+    model_egress = candidates[0].egress if candidates else EGRESS_NONE
+
     context = ""
     refs: list[dict[str, Any]] = []
     retrieval_error = ""
+    pool_warning = ""
     if mode != "llm":
-        context, refs, retrieval_error = lab_service.retrieve_knowledge_context(
-            conn, question_for_model)
+        context, refs, retrieval_error, pool_warning = lab_service.retrieve_knowledge_context(
+            conn, question_for_model, project_id=project_id, mode=mode,
+            egress=EGRESS_NONE if mode == "kb" else model_egress)
 
     if mode == "kb":
         # 纯本地：直接把检索到的原文交给用户，不调模型
@@ -157,6 +168,7 @@ def ask_assistant() -> Response:
             "mode": mode,
             "answer": answer,
             "refs": refs,
+            "poolWarning": pool_warning,
             "model": "",
             "latencyMs": 0,
             "usage": {},
@@ -174,11 +186,11 @@ def ask_assistant() -> Response:
     })
     # 多轮记忆：历史按原生角色数组插在检索提示词之前，模型按多轮对话语义理解
     history_messages = knowledge_assistant_service.recent_chat_history(conn, session_id)
-    candidates = lab_service.available_candidates(None)
     images = list(attachments.images)
     vision_note = ""
     if images:
-        candidates, images, vision_note = ai_input_service.adapt_candidates(candidates, images)
+        candidates, images, vision_note = ai_input_service.adapt_candidates(
+            candidates, images, conn)
         if vision_note:
             prompt = f"{prompt}\n\n（系统提示：{vision_note}）"
         if images:
@@ -255,24 +267,30 @@ def ask_assistant_stream() -> Response:
         conn, ai_input_service.parse_attachment_ids(data))
     question_for_model = ai_input_service.compose_text(question, attachments)
     session_id = optional_int(data.get("sessionId"), "sessionId")
+    project_id = optional_int(data.get("projectId"), "projectId")
     if session_id is not None:
         knowledge_assistant_service.ensure_session(conn, session_id, question)
 
     context = ""
     refs: list[dict[str, Any]] = []
     retrieval_error = ""
+    pool_warning = ""
+    # 外发闸门按首选模型算：直答不调模型，按本机处理
+    candidates = lab_service.available_candidates(None)
+    model_egress = candidates[0].egress if candidates else EGRESS_NONE
     if mode != "llm":
-        context, refs, retrieval_error = lab_service.retrieve_knowledge_context(
-            conn, question_for_model)
+        context, refs, retrieval_error, pool_warning = lab_service.retrieve_knowledge_context(
+            conn, question_for_model, project_id=project_id, mode=mode,
+            egress=EGRESS_NONE if mode == "kb" else model_egress)
     prompt = get_registry().render("knowledge-assistant", {
         "question": question_for_model,
         "context": context or retrieval_error or "（未提供）",
     })
     history_messages = knowledge_assistant_service.recent_chat_history(conn, session_id)
-    candidates = lab_service.available_candidates(None)
     images = list(attachments.images)
     if images:
-        candidates, images, vision_note = ai_input_service.adapt_candidates(candidates, images)
+        candidates, images, vision_note = ai_input_service.adapt_candidates(
+            candidates, images, conn)
         if vision_note:
             prompt = f"{prompt}\n\n（系统提示：{vision_note}）"
         if images:
@@ -287,17 +305,21 @@ def ask_assistant_stream() -> Response:
         def sse(event: str, payload: dict[str, Any]) -> str:
             return f"event: {event}\ndata: {_json.dumps(payload, ensure_ascii=False)}\n\n"
 
-        sconn = get_standalone_conn(db_path)
+        sconn: sqlite3.Connection | None = None
         reasoning_parts: list[str] = []
         answer_parts: list[str] = []
         usage: dict[str, Any] = {}
         mask: dict[str, Any] = {}
         degrade: dict[str, Any] = {}
         model = ""
+        # 外发判断按「实际使用的模型」计：降级到本地模型后不应再提示第三方外发
+        actual_egress = EGRESS_THIRD_PARTY if third_party else EGRESS_NONE
         t0 = _time.monotonic()
         reason_start = None
         reason_end = None
         try:
+            # 连接也可能建失败：放进 try 里，异常才能以 SSE error 收尾而不是断流
+            sconn = get_standalone_conn(db_path)
             for ev in stream_with_fallback(candidates, messages, mask_enabled=mask_enabled):
                 if ev.type == "reasoning":
                     if reason_start is None:
@@ -316,6 +338,7 @@ def ask_assistant_stream() -> Response:
                     yield sse("mask", ev.extra)
                 elif ev.type == "degrade":
                     degrade = ev.extra
+                    actual_egress = str(ev.extra.get("egress") or actual_egress)
                     yield sse("degrade", ev.extra)
                 elif ev.type == "done":
                     model = ev.model or model
@@ -329,16 +352,18 @@ def ask_assistant_stream() -> Response:
             latency = int((_time.monotonic() - t0) * 1000)
             reason_seconds = round((reason_end - reason_start), 1) if reason_start and reason_end else 0
             egress_warning = (
-                "本次回答会把问题和检索到的知识发送到第三方模型，请注意数据脱敏。" if third_party else ""
+                "本次回答会把问题和检索到的知识发送到第三方模型，请注意数据脱敏。"
+                if actual_egress == EGRESS_THIRD_PARTY else ""
             )
             sid, stamp = _persist_qa(
                 sconn, session_id, question=question, mode=mode, answer=answer, refs=refs,
                 model=model, latency_ms=latency, usage=usage, mask=mask,
-                egress=EGRESS_THIRD_PARTY if third_party else EGRESS_NONE,
+                egress=actual_egress,
                 egress_warning=egress_warning, review_required=needs_human_review(answer),
             )
             yield sse("done", {
                 "sessionId": sid, "answeredAt": stamp, "refs": refs, "model": model,
+                "poolWarning": pool_warning,
                 "latencyMs": latency, "usage": usage, "mask": mask, "degrade": degrade,
                 "egressWarning": egress_warning, "reviewRequired": needs_human_review(answer),
                 "reasoningChars": len(reasoning), "reasoningSeconds": reason_seconds,
@@ -348,7 +373,8 @@ def ask_assistant_stream() -> Response:
         except Exception as exc:  # noqa: BLE001 - 流式异常以 error 事件收尾
             yield sse("error", {"message": str(exc)})
         finally:
-            sconn.close()
+            if sconn is not None:
+                sconn.close()
 
     return Response(
         stream_with_context(generate()),
@@ -548,6 +574,21 @@ def _sync_embedding(conn: Any, article_id: int) -> None:
 
 
 
+def _guard_article_read(conn: sqlite3.Connection, article_id: int) -> dict[str, Any]:
+    """知识读接口的归属校验：必须带 projectId；全局条目放行，跨项目按不存在处理。"""
+    row = KnowledgeRepository(conn).get(article_id)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    if row.get("project_id") is None:
+        return row
+    pid = scope_arg()
+    if pid is None:
+        raise AppError(ErrorCode.PARAM_ERROR, "缺少 projectId，无法校验知识条目归属")
+    if int(row["project_id"]) != int(pid):
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    return row
+
+
 def _article_public(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": row.get("id"),
@@ -637,10 +678,12 @@ def _apply_article_scope(conn: Any, filters: dict[str, Any]) -> None:
     raw_pid = request.args.get("projectId")
     pid = int(raw_pid) if raw_pid not in (None, "") else None
     if scope == "revoked":
+        # 已撤销条目不能靠默认「已发布」列表发现，否则恢复入口永远不可达；
+        # 全局条目（project_id IS NULL）也要能在这里找回并恢复
         filters["id"] = [int(r[0]) for r in conn.execute(
-            "SELECT id FROM biz_knowledge_article WHERE project_id IS NOT NULL"
-            " AND is_deleted = 0 AND review_status = 'revoked'"
-            + (" AND project_id = ?" if pid is not None else ""),
+            "SELECT id FROM biz_knowledge_article WHERE is_deleted = 0"
+            " AND review_status = 'revoked'"
+            + (" AND (project_id = ? OR project_id IS NULL)" if pid is not None else ""),
             (pid,) if pid is not None else (),
         )] or [-1]
     elif scope == "global":
@@ -746,6 +789,12 @@ def create_draft() -> Response:
     module_id = data.get("moduleId")
     # 待审产出的项目维度：显式 projectId 优先，其次由功能点反推，供项目视图的待审核数字使用
     project_id = optional_int(data.get("projectId"), "projectId") or project_of_module(conn, module_id)
+    record_id = optional_int(data.get("recordId"), "recordId")
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, "knowledge", project_id=project_id,
+    )
+    if existing is not None:
+        return ok(existing)
     repo = KnowledgeDraftRepository(conn)
     new_id = repo.create_draft(
         title,
@@ -761,10 +810,14 @@ def create_draft() -> Response:
         ref_label=optional_str(data.get("refLabel"), "refLabel", 300),
         producer=optional_str(data.get("producer"), "producer", 64),
     )
+    result = _draft_public(KnowledgeDraftRepository(conn).get(new_id) or {})
+    ai_record_service.finish_adoption(
+        conn, record_id, "knowledge", result, note=f"采纳为知识草稿 #{new_id}",
+    )
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_KNOWLEDGE_DRAFT, new_id, title,
           {"sourceType": source_type})
-    return ok(_draft_public(KnowledgeDraftRepository(conn).get(new_id) or {}))
+    return ok(result)
 
 
 @bp.put("/drafts/<pk>")
@@ -778,6 +831,7 @@ def update_draft(pk: str) -> Response:
     if row.get("review_status") != DRAFT_STATUS_PENDING:
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "该条目已审核，无法再编辑")
     data = body()
+    guard_project_scope(row, project_scope(data), "知识草稿")
     payload = {
         "title": require_str(data.get("title"), "title", 500) if "title" in data else row["title"],
         "content": require_str(data.get("content"), "content", 500000) if "content" in data else row["content"],
@@ -802,6 +856,10 @@ def review_draft(pk: str) -> Response:
     repo = KnowledgeDraftRepository(conn)
     target = path_int(pk)
     data = body()
+    draft = repo.get(target)
+    if not draft:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "待审条目不存在")
+    guard_project_scope(draft, project_scope(data), "知识草稿")
     action = check_choice(data.get("action"), ("approve", "reject"), "action")
     if not action:
         raise AppError(ErrorCode.PARAM_ERROR, "参数 action 不能为空")
@@ -880,14 +938,17 @@ def export_articles() -> Response:
     elif not status:
         filters["review_status"] = "published"
     _apply_article_scope(conn, filters)
-    rows = repo.list_all(filters, keyword_of() or None, limit=10000)
+    # 分批扫描全量，不再用 list_all(limit=10000) 一次载入；条数取真实 COUNT
+    keyword = keyword_of() or None
+    rows = [row for batch in repo.iter_rows(filters, keyword, max_rows=0) for row in batch]
+    total = repo.count(filters, keyword)
     content, mimetype, extension = tabular_export.render(
         fmt, ARTICLE_TABULAR_COLUMNS, [_article_public(row) for row in rows]
     )
     audit(conn, audit_service.AUDIT_ACTION_EXPORT, audit_service.RESOURCE_KNOWLEDGE_ARTICLE,
-          None, "", {"format": fmt, "count": len(rows)})
+          None, "", {"format": fmt, "count": total})
     return download_response(
-        content, tabular_export.safe_filename("知识库正式库", extension), mimetype, count=len(rows)
+        content, tabular_export.safe_filename("知识库正式库", extension), mimetype, count=total
     )
 
 
@@ -895,9 +956,7 @@ def export_articles() -> Response:
 def get_article(pk: str) -> Response:
     conn = db()
     repo = KnowledgeRepository(conn)
-    row = repo.get(path_int(pk))
-    if not row:
-        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    row = _guard_article_read(conn, path_int(pk))
     repo.increment_views(path_int(pk))
     commit(conn)
     payload = _article_public(repo.get(path_int(pk)) or {})
@@ -931,6 +990,7 @@ def update_article(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "知识文章")
     title = require_str(data.get("title"), "title", 500)
     content = require_str(data.get("content"), "content", 500000)
     # 只改正文时保留原分类与标签，避免新版本把元信息清空
@@ -966,6 +1026,7 @@ def delete_article(pk: str) -> Response:
     row = repo.get(target)
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    guard_project_scope(row, project_scope(), "知识文章")
     repo.delete_article(target)
     commit(conn)
     try:
@@ -983,7 +1044,11 @@ def revoke_article(pk: str) -> Response:
     conn = db()
     repo = KnowledgeRepository(conn)
     target = path_int(pk)
+    row = repo.get(target)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "知识文章")
     operator = optional_str(data.get("operator"), "operator", 64)
     result = repo.revoke(target, operator=operator)
     commit(conn)
@@ -1000,6 +1065,10 @@ def restore_article(pk: str) -> Response:
     conn = db()
     repo = KnowledgeRepository(conn)
     target = path_int(pk)
+    row = repo.get(target)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    guard_project_scope(row, project_scope(), "知识文章")
     result = repo.restore(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_KNOWLEDGE_ARTICLE, target, "",
@@ -1013,6 +1082,10 @@ def promote_article(pk: str) -> Response:
     conn = db()
     data = body()
     target = path_int(pk)
+    row = KnowledgeRepository(conn).get(target)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    guard_project_scope(row, project_scope(data), "知识文章")
     operator = optional_str(data.get("operator"), "operator", 64)
     result = knowledge_reuse_service.promote_to_global(conn, target, operator)
     commit(conn)
@@ -1063,9 +1136,8 @@ def organize_status(pk: str) -> Response:
     """自动整理进度：前端轮询这个接口，避免为了看状态反复拉详情（详情会累加查看次数）。"""
     conn = db()
     target = path_int(pk)
-    row = KnowledgeRepository(conn).get(target)
-    if not row:
-        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    _guard_article_read(conn, target)
+    row = KnowledgeRepository(conn).get(target) or {}
     return ok({
         "articleId": target,
         "organizeStatus": row.get("organize_status") or "",
@@ -1079,7 +1151,11 @@ def organize_article(pk: str) -> Response:
     """发起问答助手来源条目的自动整理；整理只产出待审版本，不改正式正文。"""
     conn = db()
     target = path_int(pk)
+    row = KnowledgeRepository(conn).get(target)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "知识文章")
     egress = knowledge_assistant_service.egress_plan("hybrid")
     if egress["externalPossible"] and not bool_arg(data.get("desensitized")):
         raise AppError(ErrorCode.PARAM_ERROR, "调用外部大模型前需要先确认数据已脱敏")
@@ -1095,8 +1171,7 @@ def organize_article(pk: str) -> Response:
 def list_versions(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
-    if not KnowledgeRepository(conn).get(target):
-        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    _guard_article_read(conn, target)
     versions = KnowledgeVersionRepository(conn).list_versions(target)
     return ok([_version_public(row) for row in versions])
 
@@ -1105,6 +1180,7 @@ def list_versions(pk: str) -> Response:
 def get_version(pk: str, version: str) -> Response:
     conn = db()
     target = path_int(pk)
+    _guard_article_read(conn, target)
     snapshot = KnowledgeVersionRepository(conn).get_version(target, path_int(version))
     if not snapshot:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "版本不存在")
@@ -1115,6 +1191,7 @@ def get_version(pk: str, version: str) -> Response:
 def diff_versions(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
+    _guard_article_read(conn, target)
     from_version = require_int(request.args.get("from"), "from")
     to_version = require_int(request.args.get("to"), "to")
     return ok(KnowledgeVersionRepository(conn).diff(target, from_version, to_version))
@@ -1124,7 +1201,11 @@ def diff_versions(pk: str) -> Response:
 def review_version(pk: str, version: str) -> Response:
     conn = db()
     target = path_int(pk)
+    row = KnowledgeRepository(conn).get(target)
+    if not row:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "知识文章")
     action = check_choice(data.get("action"), ("approve", "reject"), "action")
     if not action:
         raise AppError(ErrorCode.PARAM_ERROR, "参数 action 不能为空")
@@ -1153,8 +1234,7 @@ def review_version(pk: str, version: str) -> Response:
 def list_refs(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
-    if not KnowledgeRepository(conn).get(target):
-        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "知识条目不存在")
+    _guard_article_read(conn, target)
     return ok(KnowledgeRefRepository(conn).list_refs(target))
 
 

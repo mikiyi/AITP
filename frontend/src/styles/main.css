@@ -3,12 +3,23 @@
   --aitp-panel: #ffffff;
   --aitp-border: #e4e7ed;
   --aitp-text: #303133;
-  --aitp-text-weak: #909399;
+  /* 次要文字原 #909399 在面板上只有 3.08:1，偏灰看不清，压到 #6b7280（约 4.7:1） */
+  --aitp-text-weak: #6b7280;
+  /* 占位文字：既要弱于正文，又不能低到看不见 */
+  --aitp-text-placeholder: #7b8593;
   --aitp-primary: #2f6fed;
+  /*
+   * 主按钮专用底色：白字压在主色上必须有 4.5:1 以上对比度，
+   * hover 继续加深（而不是像 Element Plus 默认那样变亮），
+   * 否则越悬停越浅、白字越看不清，深色皮肤下还会发亮刺眼。
+   */
+  --aitp-primary-strong: #2f6fed;
+  --aitp-primary-strong-hover: #2456bd;
   /* 代码块、次级信息块的底色 */
   --aitp-subtle: #f6f8fa;
   /* 卡片悬停底色 */
-  --aitp-hover: #f7faff;
+  /* hover 底纹从 #f7faff（1.05:1）提到 #eef3fb，鼠标滑过才看得出跟随 */
+  --aitp-hover: #eef3fb;
   /* 主色的浅色底，图标底板用 */
   --aitp-primary-soft: #eef3fe;
   --aitp-radius: 10px;
@@ -173,7 +184,8 @@ body {
   border: 1px solid var(--aitp-border);
   border-radius: 6px;
   padding: 10px 12px;
-  overflow-x: auto;
+  overflow: auto;
+  max-height: 480px;
 }
 
 .markdown-body code {
@@ -265,7 +277,7 @@ body {
  * 信息一多整页发灰、层级也塌了。这里改成：状态色只给左侧 3px 强调条和图标，
  * 标题回正文色、说明回次级色，靠字重与字号分层；底纹只留 5% 的轻染。
  *
- * 颜色用 color-mix 从状态色和面板色混出来，十套皮肤（含深色）自动适配；
+ * 颜色用 color-mix 从状态色和面板色混出来，十三套皮肤（含深色）自动适配；
  * info 跟随 --aitp-primary，换肤色时提示条也跟着换。
  * ------------------------------------------------------------------ */
 :root {
@@ -351,6 +363,92 @@ body {
 .el-alert.is-light .el-alert__description:only-child {
   font-size: 13px;
   color: var(--aitp-text);
+}
+
+/*
+ * 状态标签适配主题：
+ * Element Plus 默认 effect=light 的 el-tag 底色固定是 --el-color-*-light-9（近白），
+ * 深色皮肤上就是一块刺眼白块。改成「语义色 14% 叠在面板上」的淡底，
+ * 文字用语义色与正文色 45:55 混合：浅色皮肤下自动压深成深绿/深橙，
+ * 深色皮肤下自动提亮，两种极端都不会糊在底色里。
+ */
+.el-tag {
+  --aitp-tag-color: var(--el-color-primary);
+  border-color: transparent;
+}
+
+.el-tag--success { --aitp-tag-color: var(--el-color-success); }
+.el-tag--warning { --aitp-tag-color: var(--el-color-warning); }
+.el-tag--danger { --aitp-tag-color: var(--el-color-danger); }
+.el-tag--info { --aitp-tag-color: var(--el-color-info); }
+
+/* 默认浅底态：底色跟着面板走，不再用固定的近白色 */
+.el-tag:not(.el-tag--dark) {
+  background-color: color-mix(in srgb, var(--aitp-tag-color) 14%, transparent);
+  border-color: color-mix(in srgb, var(--aitp-tag-color) 32%, transparent);
+  color: color-mix(in srgb, var(--aitp-tag-color) 45%, var(--aitp-text));
+}
+
+/* 实底态：语义色压暗到 60%，保证白字 4.5:1 以上（默认实底绿/橙压白字只有 2.4:1） */
+.el-tag--dark {
+  background-color: color-mix(in srgb, var(--aitp-tag-color) 60%, #000);
+  border-color: transparent;
+  color: #fff;
+}
+/* 主按钮：底色走 --aitp-primary-strong（保证白字 ≥4.5:1），hover/active 继续加深 */
+.el-button--primary {
+  --el-button-bg-color: var(--aitp-primary-strong);
+  --el-button-border-color: var(--aitp-primary-strong);
+  --el-button-hover-bg-color: var(--aitp-primary-strong-hover);
+  --el-button-hover-border-color: var(--aitp-primary-strong-hover);
+  --el-button-active-bg-color: var(--aitp-primary-strong-hover);
+  --el-button-active-border-color: var(--aitp-primary-strong-hover);
+}
+
+/* plain 按钮的 hover/active：Element 默认把底色换成主色本身，
+   深色皮肤主色提亮后白字只剩 2.6:1，同样改走按钮专用色 */
+.el-button--primary.is-plain {
+  --el-button-hover-bg-color: var(--aitp-primary-strong);
+  --el-button-hover-border-color: var(--aitp-primary-strong);
+  --el-button-active-bg-color: var(--aitp-primary-strong-hover);
+  --el-button-active-border-color: var(--aitp-primary-strong-hover);
+}
+
+/*
+ * 选中态控件的实底也走按钮专用色：
+ * 主色在深色皮肤里被提亮成「文字色」，白字/白勾压上去只有 2.3~3.2:1，
+ * 单选按钮组、单选框、复选框、开关这些带白色图形的实心选中态必须压深。
+ */
+.el-radio-button {
+  --el-radio-button-checked-bg-color: var(--aitp-primary-strong);
+  --el-radio-button-checked-border-color: var(--aitp-primary-strong);
+}
+
+.el-radio__input.is-checked .el-radio__inner {
+  border-color: var(--aitp-primary-strong);
+  background-color: var(--aitp-primary-strong);
+}
+
+.el-checkbox {
+  --el-checkbox-checked-bg-color: var(--aitp-primary-strong);
+  --el-checkbox-checked-input-border-color: var(--aitp-primary-strong);
+}
+
+.el-switch {
+  --el-switch-on-color: var(--aitp-primary-strong);
+}
+
+/* 分页当前页：Element 默认白字压主色，同样改走按钮专用色 */
+.el-pager li.is-active,
+.el-pagination.is-background .el-pager li.is-active {
+  background-color: var(--aitp-primary-strong);
+}
+
+/* 日期面板的选中日期/月份/年份：Element 默认白字压主色，同样改走按钮专用色 */
+.el-date-table td.current:not(.disabled) .el-date-table-cell__text,
+.el-month-table td.current:not(.disabled) .cell,
+.el-year-table td.current:not(.disabled) .cell {
+  background-color: var(--aitp-primary-strong);
 }
 
 .el-alert .el-alert__description p {

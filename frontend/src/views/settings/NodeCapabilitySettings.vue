@@ -3,6 +3,7 @@
     <div class="toolbar node-cap-toolbar">
       <el-button @click="goTree">前往测试节点层级</el-button>
       <el-button :icon="Refresh" :loading="loading" @click="load">刷新角色</el-button>
+      <el-button :loading="restoring" :disabled="loading" @click="restore">恢复默认</el-button>
       <el-button type="primary" :loading="saving" @click="save">保存全局能力</el-button>
     </div>
 
@@ -20,7 +21,6 @@
       <el-collapse-item v-for="role in roles" :key="role.role" :name="role.role">
         <template #title>
           <span class="node-cap-title">{{ role.label }}</span>
-          <span class="muted node-cap-token">{{ role.role }}</span>
         </template>
         <div class="node-cap-grid">
           <div v-for="capability in capabilities" :key="capability.code" class="node-cap-row">
@@ -40,6 +40,7 @@ import { ElMessage } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import { labApi, moduleApi } from '@/api'
 import type { CapabilitySpec } from '@/api/types'
+import { useRestoreDefaults } from '@/composables/useRestoreDefaults'
 
 interface RoleRow {
   role: string
@@ -55,7 +56,7 @@ const loading = ref(false)
 const saving = ref(false)
 
 function goTree(): void {
-  void router.push('/settings/modules')
+  void router.push('/assets/nodes')
 }
 
 async function load(): Promise<void> {
@@ -63,7 +64,7 @@ async function load(): Promise<void> {
   try {
     const [payload, specs] = await Promise.all([moduleApi.roleCapabilities(), labApi.capabilities()])
     roles.value = payload.roles ?? []
-    capabilities.value = (specs as CapabilitySpec[]).filter((item) => item.code !== 'prompt_optimize')
+    capabilities.value = (specs as CapabilitySpec[]).filter((item) => item.bindable !== false)
     const next: Record<string, Record<string, boolean>> = {}
     roles.value.forEach((role) => {
       const enabled = new Set(payload.bindings?.[role.role] ?? [])
@@ -82,6 +83,13 @@ async function load(): Promise<void> {
     loading.value = false
   }
 }
+
+/** 角色×能力矩阵整页恢复默认：删掉全局配置键，读取时回落「全部可绑定能力开启」。 */
+const { restoring, restore } = useRestoreDefaults(
+  'node-capability',
+  load,
+  '层级角色全局能力（恢复后每个角色都开启全部可绑定能力）',
+)
 
 async function save(): Promise<void> {
   saving.value = true
@@ -122,11 +130,6 @@ onMounted(() => {
 
 .node-cap-title {
   font-weight: 600;
-}
-
-.node-cap-token {
-  margin-left: 8px;
-  font-size: 12px;
 }
 
 .node-cap-grid {

@@ -56,6 +56,8 @@ KIND_LABELS: dict[str, str] = {
     "validation.run_all": "案例验证全量跑批",
     "exploratory.run": "Web 探索性测试",
     "scenario.run": "场景自动化执行",
+    "pipeline.run": "需求→用例流水线",
+    "composite.run": "多入口顺序执行",
 }
 
 #: 并发上限配置键；默认 2，单用户本机够用又不至于互相拖死

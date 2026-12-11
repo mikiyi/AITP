@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -183,21 +184,19 @@ def compose_text(text: str, resolved: ResolvedInput) -> str:
 
 
 def adapt_candidates(
-    candidates: list[Any], images: list[str]
+    candidates: list[Any], images: list[str], conn: sqlite3.Connection | None = None
 ) -> tuple[list[Any], list[str], str]:
-    """按模型视觉能力调整候选顺序与图片。
+    """按视觉能力与「图片仅本机」选路调整候选顺序与图片。
 
-    - 有支持视觉的候选：把支持视觉的排前面，图片保留；
-    - 全部不支持：丢弃图片并返回说明，文本链路不阻塞。
+    - auto（默认）：把支持视觉的候选提前，图片保留，行为与旧版一致；
+    - local_only：图片只交给本机视觉档案，没有则丢图并说明，绝不外发；
+    - 全部不支持视觉：丢弃图片并返回说明，文本链路不阻塞。
     """
     if not images:
         return candidates, images, ""
-    vision = [item for item in candidates if bool(getattr(item, "supports_vision", True))]
-    if vision:
-        rest = [item for item in candidates if item not in vision]
-        return vision + rest, images, ""
-    note = "当前模型未标记支持图片输入，本次已跳过图片，仅使用文本与文档内容。"
-    return candidates, [], note
+    from ..ai import vision
+
+    return vision.order_for_images(candidates, images, vision.read_mode(conn))
 
 
 def ensure_not_empty(text: str, resolved: ResolvedInput, message: str) -> None:
@@ -227,7 +226,7 @@ def describe_images(
     from . import lab_service
 
     candidates = lab_service.available_candidates(profile_id)
-    candidates, kept, note = adapt_candidates(candidates, list(images))
+    candidates, kept, note = adapt_candidates(candidates, list(images), conn)
     if not kept:
         return "", note or "当前模型未标记支持图片输入，已跳过图片。"
     if not candidates:

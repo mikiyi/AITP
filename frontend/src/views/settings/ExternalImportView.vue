@@ -96,6 +96,7 @@
         <el-form-item>
           <el-button type="primary" :loading="saving" :disabled="!projectId" @click="saveConfig">保存配置</el-button>
           <el-button :loading="previewing" :disabled="!projectId" @click="doPreview">测试预览</el-button>
+          <el-button :disabled="!projectId" @click="resetConnectForm">恢复默认</el-button>
           <el-button v-if="config" type="danger" plain :disabled="!projectId" @click="removeConfig">删除配置</el-button>
         </el-form-item>
       </el-form>
@@ -104,6 +105,7 @@
     <div class="panel panel-pad ext-block">
       <div class="ext-head">
         <h3>导入</h3>
+        <el-button size="small" @click="resetImportParams">恢复默认</el-button>
       </div>
       <el-form label-width="120px" class="ext-form" @submit.prevent>
         <el-form-item label="导入内容">
@@ -205,7 +207,9 @@
         <el-table-column label="平台" width="100">
           <template #default="{ row }">{{ platformLabel(row.platform) }}</template>
         </el-table-column>
-        <el-table-column prop="kinds" label="内容" width="200" />
+        <el-table-column label="内容" width="200">
+          <template #default="{ row }">{{ kindsText(row.kinds) }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag size="small" :type="statusTag(row.status)" effect="plain">{{ statusLabel(row.status) }}</el-tag>
@@ -231,9 +235,11 @@
         </el-form-item>
         <el-form-item label="设为默认">
           <el-switch v-model="mappingDialog.isDefault" />
+          <el-button link size="small" @click="mappingDialog.isDefault = false">恢复默认</el-button>
         </el-form-item>
         <el-form-item label="映射 JSON">
           <el-input v-model="mappingDialog.json" type="textarea" :rows="14" spellcheck="false" class="ext-json" />
+          <JsonInputTools v-model="mappingDialog.json" />
         </el-form-item>
         <el-button size="small" @click="resetMappingJson">恢复默认映射</el-button>
       </el-form>
@@ -248,7 +254,7 @@
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="批次">#{{ batchDialog.batch.id }}</el-descriptions-item>
           <el-descriptions-item label="状态">{{ statusLabel(batchDialog.batch.status) }}</el-descriptions-item>
-          <el-descriptions-item label="内容">{{ batchDialog.batch.kinds }}</el-descriptions-item>
+          <el-descriptions-item label="内容">{{ kindsText(batchDialog.batch.kinds) }}</el-descriptions-item>
           <el-descriptions-item label="时间">{{ batchDialog.batch.createdAt }}</el-descriptions-item>
         </el-descriptions>
         <h4 class="ext-sub">计数</h4>
@@ -264,6 +270,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import { externalImportApi } from '@/api'
 import type {
   ExternalImportBatch,
@@ -358,6 +365,21 @@ const kindLabel = (key: string): string =>
 const platformLabel = (key: string): string =>
   catalog.value?.platforms.find((p) => p.key === key)?.label ?? key
 
+/** 批次里的内容以逗号串存储（requirements,cases,bugs），展示时逐项转中文。 */
+const BATCH_KIND_LABELS: Record<string, string> = {
+  requirements: '需求',
+  cases: '用例',
+  bugs: '缺陷',
+}
+
+function kindsText(value: string): string {
+  return value
+    .split(',')
+    .filter(Boolean)
+    .map((key) => BATCH_KIND_LABELS[key] ?? kindLabel(key))
+    .join('、')
+}
+
 const previewRows = computed(() =>
   Object.entries(preview.value?.counts ?? {}).map(([key, count]) => ({
     label: kindLabel(key),
@@ -398,6 +420,22 @@ function errorText(errors: Record<string, string[]>): string {
   const entries = Object.entries(errors ?? {})
   if (!entries.length) return '无'
   return entries.map(([key, list]) => `${kindLabel(key)}：\n${list.join('\n')}`).join('\n\n')
+}
+
+/** 连接配置恢复默认：只回填当前表单草稿，需再点「保存配置」才落库。 */
+function resetConnectForm(): void {
+  fillForm(null)
+  ElMessage.info('已回填默认连接配置，点「保存配置」后生效')
+}
+
+/** 导入参数恢复默认：导入内容按平台可选类型全选、映射模板走默认、每类上限 200。 */
+function resetImportParams(): void {
+  selectedKinds.value = platformKinds.value.length
+    ? [...platformKinds.value]
+    : ['requirements', 'cases', 'bugs']
+  mappingId.value = null
+  maxResults.value = 200
+  ElMessage.info('已回填默认导入参数')
 }
 
 function fillForm(cfg: ExternalImportConfig | null): void {

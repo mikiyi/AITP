@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import shutil
 import sys
@@ -220,11 +221,18 @@ def main() -> int:
         bscn = api.data("POST", "/api/v1/api-scenarios", {
             "projectId": pid, "name": "浏览器场景",
             "steps": [{"name": "打开", "type": "browser", "action": "navigate", "url": "http://x.local/"},
+                      {"name": "点击", "type": "browser", "action": "click", "selector": "登录按钮"},
                       {"name": "快照", "type": "browser", "action": "snapshot"}],
         })
-        brun = api.data("POST", f"/api/v1/api-scenarios/{bscn['id']}/run", {})
-        check("浏览器场景步骤通过", brun["passed"] is True and len(brun["runs"][0]["steps"]) == 2,
-              str(brun["passed"]))
+        # 严格桩：未在同一浏览器会话里 navigate 过就拒绝 click，用来守住「多步共享会话」。
+        os.environ["AITP_MCP_REQUIRE_NAV"] = "1"
+        try:
+            brun = api.data("POST", f"/api/v1/api-scenarios/{bscn['id']}/run", {})
+        finally:
+            os.environ.pop("AITP_MCP_REQUIRE_NAV", None)
+        check("浏览器多步场景共享会话",
+              brun["passed"] is True and len(brun["runs"][0]["steps"]) == 3,
+              str([item.get("message") for item in brun["runs"][0]["steps"]]))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 

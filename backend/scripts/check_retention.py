@@ -186,7 +186,8 @@ def main() -> int:
 
         # 1. 配置：默认读取 + 改短保留期
         settings = api.data("GET", f"{V1}/retention/settings")
-        check("配置含八类数据（含评测结果）", len(settings["items"]) == 8, str(settings["items"])[:300])
+        check("配置含九类数据（含评测结果与 MCP 日志）",
+              len(settings["items"]) == 9, str(settings["items"])[:300])
         items = {
             item["dataType"]: {"days": item["days"], "action": item["action"]}
             for item in settings["items"]
@@ -196,6 +197,7 @@ def main() -> int:
             {"dataType": "automation_run", "days": 30, "action": "archive"},
             {"dataType": "evidence", "days": 30, "action": "archive"},
             {"dataType": "log", "days": 30, "action": "archive"},
+            {"dataType": "mcp_log", "days": 30, "action": "archive"},
             {"dataType": "todo", "days": 30, "action": "archive"},
             {"dataType": "bug_screenshot", "days": 30, "action": "archive"},
             {"dataType": "exec_media", "days": 30, "action": "delete"},
@@ -207,7 +209,8 @@ def main() -> int:
 
         # 2. 干跑：只统计不动库
         dry = api.data("POST", f"{V1}/retention/cleanup", {"dryRun": True})
-        check("干跑统计到到期数据", dry["dryRun"] is True and len(dry["types"]) == 8, str(dry)[:300])
+        check("干跑统计到到期数据",
+              dry["dryRun"] is True and len(dry["types"]) == 9, str(dry)[:300])
         check("干跑不动库",
               conn.execute("SELECT COUNT(*) FROM biz_test_run WHERE is_deleted = 0").fetchone()[0] >= 1)
         check("干跑提示被引用证据", any(
@@ -260,6 +263,39 @@ def main() -> int:
             check("原文带轮次字段", "name" in original["original"], str(original)[:300])
         check("归档区按类型过滤",
               api.data("GET", f"{V1}/retention/archives?dataType=evidence").get("total", 0) >= 1)
+
+        # 4.1 归档还原：archive 包裹可还原，物理清理类型明确 skipped
+        run_bundle = next(
+            (item for item in bundles["list"] if item["dataType"] == "test_run"), None,
+        )
+        if run_bundle:
+            run_detail = api.data("GET", f"{V1}/retention/archives/{run_bundle['id']}")
+            ref_id = int(run_detail["items"][0]["refId"])
+            before_deleted = conn.execute(
+                "SELECT is_deleted FROM biz_test_run WHERE id = ?", (ref_id,),
+            ).fetchone()[0]
+            restored = api.data(
+                "POST", f"{V1}/retention/archives/{run_bundle['id']}/restore", {},
+            )
+            check("归档轮次可还原",
+                  restored["restored"] >= 1 and before_deleted == 1, str(restored))
+            check("还原后轮次重新可见",
+                  conn.execute("SELECT is_deleted FROM biz_test_run WHERE id = ?",
+                               (ref_id,)).fetchone()[0] == 0)
+            check("还原留审计",
+                  conn.execute("SELECT COUNT(*) FROM sys_audit_log"
+                               " WHERE resource_type = 'archive_bundle' AND action = 'restore'"
+                               ).fetchone()[0] >= 1)
+        log_bundle = next(
+            (item for item in bundles["list"] if item["dataType"] == "log"), None,
+        )
+        if log_bundle:
+            skipped = api.data(
+                "POST", f"{V1}/retention/archives/{log_bundle['id']}/restore", {},
+            )
+            check("物理清理类型还原明确跳过",
+                  skipped["restored"] == 0 and skipped["skipped"] >= 1
+                  and bool(skipped["reason"]), str(skipped))
 
         # 5. 到期动作「仅留摘要」：证据清正文、执行记录清 stdout
         api.data("PUT", f"{V1}/retention/settings", {

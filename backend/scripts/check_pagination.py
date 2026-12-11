@@ -27,6 +27,7 @@ import ast
 import csv
 import io
 import pathlib
+import re
 import sqlite3
 import sys
 import time
@@ -54,10 +55,8 @@ _failed = 0
 
 #: 已知的「同步导出仍在全量取数」遗留点（GAP-25 未收口，按文件名放行）。
 #: 门禁不因此判红，但会原样打印；出现不在名单里的新站点就判 FAIL。
-KNOWN_UNBOUNDED_EXPORTS = {
-    "knowledge.py": "export_articles 仍走 list_all(limit=10000)",
-    "requirements.py": "export_requirements 仍走 list_all(limit=10000)",
-}
+#: R38 已把需求 / 知识库导出改为 iter_rows 分批，名单清空，任何新站点都直接判红。
+KNOWN_UNBOUNDED_EXPORTS: dict[str, str] = {}
 #: 树接口单批用例上限（api/cases.py TREE_MAX_PAGE_SIZE）
 TREE_MAX_PAGE_SIZE = 1000
 #: 每页取数上限的判定基准：列表类一律按 MAX_PAGE_SIZE，树类按单批上限
@@ -245,6 +244,11 @@ def check_paged_list(api: Api, counts: SqlCount, path: str, label: str,
     check(f"{label} pageSize 被后端收敛",
           num(oversized, "pageSize") <= MAX_PAGE_SIZE,
           f"回显 pageSize={oversized.get('pageSize')}")
+    check(f"{label} 超上限请求带 pageSizeClamped 标记",
+          oversized.get("pageSizeClamped") is True
+          and num(oversized, "pageSizeRequested") == MAX_PAGE_SIZE * 50,
+          f"clamped={oversized.get('pageSizeClamped')} "
+          f"requested={oversized.get('pageSizeRequested')}")
     check(f"{label} total 与库里条数一致",
           num(oversized, "total") == expected_total,
           f"接口 total={oversized.get('total')} 库里={expected_total}（口径：{key}）")
@@ -450,6 +454,17 @@ def check_sync_export_guard() -> None:
     check("同步导出接了行数闸门", not missing, f"缺 guard_sync_rows：{missing}")
 
 
+def check_frontend_page_sizes() -> None:
+    """R35：前端不得再请求超过单页上限的 pageSize（200/500 会被后端静默收敛）。"""
+    offenders: list[str] = []
+    for path in sorted((ROOT / "frontend" / "src").rglob("*.vue")):
+        text = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"pageSize:\s*(200|500)\b", text):
+            line = text.count("\n", 0, match.start()) + 1
+            offenders.append(f"{path.name}:{line}")
+    check("R35-前端不再请求超过单页上限的 pageSize", not offenders, "; ".join(offenders))
+
+
 # ---------------- 主流程 ----------------
 
 def main() -> int:
@@ -490,6 +505,15 @@ def main() -> int:
         api_files = sorted((ROOT / "backend" / "aitp" / "api").glob("*.py"))
         check_static_no_unbounded_lists(api_files)
         check_sync_export_guard()
+        check_frontend_page_sizes()
+
+        normal = api.data("GET", f"{V1}/test-cases", params={
+            "projectId": project_id, "pageSize": MAX_PAGE_SIZE})
+        check("R35-未超上限时不标 pageSizeClamped",
+              normal.get("pageSizeClamped") is False
+              and num(normal, "pageSizeRequested") == MAX_PAGE_SIZE,
+              f"clamped={normal.get('pageSizeClamped')} "
+              f"requested={normal.get('pageSizeRequested')}")
 
         # 筛选后的 total 必须等于该筛选下实际返回的行数（C1 矩阵统计的口径教训）
         filtered = api.data("GET", f"{V1}/test-cases", params={

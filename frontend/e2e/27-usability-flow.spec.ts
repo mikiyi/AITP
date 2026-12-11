@@ -1,6 +1,6 @@
 /** 全站易用性收口：保存语义、未保存保护、停用场景与详情深链。 */
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { api, assertHealthy, attachHealth, data } from './helpers'
+import { api, assertHealthy, attachHealth, clickMenuItem, data } from './helpers'
 
 const button = (scope: Page | Locator, name: string | RegExp, exact = false) =>
   scope.getByRole('button', { name, exact }).first()
@@ -112,7 +112,21 @@ test('轮次先保存本地结果再完成，完成后锁定且摘要可筛选',
   await button(page, '完成轮次').click()
   const confirmation = page.locator('.el-message-box')
   await expect(confirmation).toContainText('完成轮次')
+  // 完成动作内部会先批量保存再 complete：必须等两个写请求都结束，
+  // 不能用按钮 disabled 判断事务已落库（disabled 在 load() 期间就可能生效）。
+  const batchSaved = page.waitForResponse(
+    (res) => res.request().method() === 'POST'
+      && res.url().includes(`/api/v1/test-runs/${runId}/cases/batch`),
+    { timeout: 30_000 },
+  )
+  const completed = page.waitForResponse(
+    (res) => res.request().method() === 'POST'
+      && res.url().includes(`/api/v1/test-runs/${runId}/complete`),
+    { timeout: 30_000 },
+  )
   await button(confirmation, '确定').click()
+  expect((await batchSaved).status(), '完成前的批量保存应成功').toBe(200)
+  expect((await completed).status(), '完成轮次请求应成功').toBe(200)
   await expect(page.getByRole('button', { name: '完成轮次' })).toBeDisabled({ timeout: 30_000 })
 
   const runCases = data(await api('GET', `/test-runs/${runId}/cases?projectId=${projectId}`))
@@ -125,6 +139,66 @@ test('轮次先保存本地结果再完成，完成后锁定且摘要可筛选',
   await expect(row).toHaveCount(1)
   await page.locator('.summary-item--filter', { hasText: '失败' }).click()
   await expect(row).toHaveCount(0)
+  assertHealthy(health)
+})
+
+test('切项目时旧项目的慢响应不能覆盖版本下拉', async ({ page }) => {
+  const stampValue = stamp()
+  const oldName = `E2E 选项竞态旧 ${stampValue}`
+  const newName = `E2E 选项竞态新 ${stampValue}`
+  const oldId = await newProject(oldName)
+  const newId = await newProject(newName)
+  const oldCode = `OLD-${stampValue}`
+  const newCode = `NEW-${stampValue}`
+  data(await api('POST', '/project-versions', {
+    projectId: oldId, versionCode: oldCode, name: '旧项目版本',
+  }))
+  data(await api('POST', '/project-versions', {
+    projectId: newId, versionCode: newCode, name: '新项目版本',
+  }))
+
+  const health = await openPage(page, '/lab/pipeline')
+
+  // 旧项目的版本请求人为挂起，等切到新项目、新版本落地后再放行。
+  let releaseOld: () => void = () => undefined
+  const oldGate = new Promise<void>((resolve) => { releaseOld = resolve })
+  let oldHits = 0
+  await page.route('**/api/v1/project-versions?*', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.searchParams.get('projectId') === String(oldId)) {
+      oldHits += 1
+      await oldGate
+    }
+    await route.continue()
+  })
+
+  await switchProject(page, oldName)
+  await expect.poll(() => oldHits, '旧项目版本请求应已发出并被挂起').toBeGreaterThan(0)
+  await expect(page.locator('.project-switcher__select')).toContainText(oldName)
+
+  const newVersions = page.waitForResponse(
+    (res) => res.request().method() === 'GET'
+      && res.url().includes('/api/v1/project-versions')
+      && new URL(res.url()).searchParams.get('projectId') === String(newId),
+    { timeout: 30_000 },
+  )
+  await switchProject(page, newName)
+  await expect(page.locator('.project-switcher__select')).toContainText(newName)
+  await newVersions
+  const versionSelect = page.locator('.req-left .el-form-item', { hasText: '目标版本' })
+    .locator('.el-select').first()
+  await versionSelect.click()
+  let dropdown = page.locator('.el-select-dropdown:visible').last()
+  await expect(dropdown.getByText(newCode, { exact: true })).toBeVisible({ timeout: 15_000 })
+  releaseOld()
+  await page.waitForTimeout(1_000)
+
+  // 旧响应回来后不能把旧版本塞回当前项目的下拉
+  await page.keyboard.press('Escape')
+  await versionSelect.click()
+  dropdown = page.locator('.el-select-dropdown:visible').last()
+  await expect(dropdown.getByText(newCode, { exact: true })).toBeVisible()
+  await expect(dropdown.getByText(oldCode, { exact: true })).toHaveCount(0)
   assertHealthy(health)
 })
 
@@ -207,7 +281,12 @@ test('停用场景按钮不可点，直接调用执行接口也被后端拒绝',
   const projectName = `E2E 停用场景 ${stamp()}`
   const projectId = await newProject(projectName)
   const scenario = data(await api('POST', '/api-scenarios', {
-    projectId, name: '禁止执行的停用场景', scenarioType: 'api', status: 'disabled', steps: [],
+    projectId,
+    name: '禁止执行的停用场景',
+    scenarioType: 'api',
+    status: 'disabled',
+    // 场景保存要求至少一步；这里用停用状态验证「不可执行」，步骤不会被真正跑到
+    steps: [{ name: '探针请求', type: 'interface', extra: { 请求方式: 'GET', 接口URL: '/health' } }],
   }))
   const rejected = await api('POST', `/api-scenarios/${scenario.id}/run?projectId=${projectId}`, {})
   expect(rejected.code).not.toBe(200000)
@@ -229,7 +308,7 @@ test('设置页配置加载完成前锁定可编辑控件', async ({ page }) => 
     loading?: (scope: Page) => Locator
   }> = [
     {
-      path: '/settings/automation',
+      path: '/environments/automation',
       pattern: /\/api\/v1\/settings\/config\?projectId=/,
       control: (scope) => scope.locator('.settings-block').first().getByRole('button', { name: '保存', exact: true }),
     },
@@ -319,5 +398,58 @@ test('验证沙箱上次结果标签可回看完整比对数据', async ({ page 
   expect(saved.lastResult.passed).toBe(false)
   expect(saved.lastResult.errors.length).toBeGreaterThan(0)
   expect(saved.lastResult.checkedAt).toBeTruthy()
+  assertHealthy(health)
+})
+
+test('失效深链：已删除的跑批、会话与执行记录落到友好空态，不反复报错', async ({ page }) => {
+  const health = await openPage(page, '/evals/runs/999999')
+  // 跑批已不存在：只提示一次并自动回列表，URL 不再指向死编号
+  await expect(
+    page.locator('.el-message', { hasText: '跑批 #999999 已不存在或已被删除' }),
+  ).toBeVisible({ timeout: 15_000 })
+  await expect(page).toHaveURL(/\/evals(\?|$)/)
+
+  await page.goto('/lab/sessions/999999', { waitUntil: 'commit' })
+  await expect(page.locator('.page')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText('会话不存在，可能已被删除')).toBeVisible()
+
+  await page.goto('/lab/records/999999', { waitUntil: 'commit' })
+  await expect(page.locator('.page')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText('执行记录不存在，可能已被删除')).toBeVisible()
+  assertHealthy(health)
+})
+
+test('别处新增的需求在返回 AI 流水线时自动进入需求下拉，且不清空已选', async ({ page }) => {
+  const projectName = `E2E 流水线需求刷新 ${stamp()}`
+  const projectId = await newProject(projectName)
+  await api('POST', '/requirements', { projectId, title: '登录页支持手机验证码', priority: 'P1' })
+
+  const health = await openPage(page, '/lab/pipeline')
+  await switchProject(page, projectName)
+  const reqSelect = page.locator('.req-left .el-select').first()
+  await reqSelect.click()
+  await expect(page.locator('.el-select-dropdown:visible .el-select-dropdown__item')).toHaveCount(1)
+  await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').first().click()
+  await expect(reqSelect).toContainText('登录页支持手机验证码')
+
+  // 走侧边菜单跳转（SPA，不重载文档），keep-alive 缓存才会真正生效
+  await clickMenuItem(page, /^\s*需求\s*$/)
+  await expect(page).toHaveURL(/\/requirements$/)
+  await button(page, '新建需求').click()
+  const dialog = visibleDialog(page)
+  await dialog.getByPlaceholder('例如 手机号+验证码登录').fill('导出中心支持按租户隔离')
+  await button(dialog, '保存').click()
+  await expect(dialog).toHaveCount(0)
+
+  await clickMenuItem(page, 'AI 流水线')
+  await expect(page).toHaveURL(/\/lab\/pipeline$/)
+  await expect(reqSelect, '返回时的增量刷新不能把用户已选的需求清掉').toContainText('登录页支持手机验证码')
+  await reqSelect.click()
+  const dropdown = page.locator('.el-select-dropdown:visible').last()
+  await expect(dropdown.locator('.el-select-dropdown__item', { hasText: '导出中心支持按租户隔离' })).toHaveCount(1)
+  await expect(dropdown.locator('.req-select__header')).toContainText('当前项目共 2 条需求')
+  await button(dropdown, '刷新').click()
+  await expect(dropdown.locator('.el-select-dropdown__item')).toHaveCount(2)
+  await page.keyboard.press('Escape')
   assertHealthy(health)
 })

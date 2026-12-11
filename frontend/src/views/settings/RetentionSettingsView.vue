@@ -11,6 +11,7 @@
         <div class="settings-block__actions retention-actions">
           <el-switch v-model="settings.autoCleanup" active-text="启动自动清理" />
           <el-button @click="loadPreview">到期预览</el-button>
+          <el-button :loading="restoring" @click="restore">恢复默认</el-button>
           <el-button :loading="dryRunning" @click="runDry">干跑统计</el-button>
           <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
           <el-button type="warning" plain :loading="cleaning" @click="runCleanup">立即执行清理</el-button>
@@ -83,9 +84,9 @@
           <template #default="scope">{{ actionLabel(scope.row.action) }}</template>
         </el-table-column>
         <el-table-column prop="itemCount" label="条数" width="70" />
-        <el-table-column label="时间跨度" min-width="150">
+        <el-table-column label="时间跨度" min-width="330">
           <template #default="scope">
-            <span class="muted">{{ shortDate(scope.row.periodFrom) }} ~ {{ shortDate(scope.row.periodTo) }}</span>
+            <span class="muted">{{ dateTimeText(scope.row.periodFrom) }} ~ {{ dateTimeText(scope.row.periodTo) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="大小" width="90">
@@ -94,9 +95,15 @@
         <el-table-column label="创建时间" width="165">
           <template #default="scope">{{ dateTimeText(scope.row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="200" fixed="right">
           <template #default="scope">
             <el-button link type="primary" @click="openBundle(scope.row)">浏览</el-button>
+            <el-button
+              v-if="scope.row.action === 'archive'"
+              link
+              type="success"
+              @click="restoreBundle(scope.row)"
+            >还原</el-button>
             <el-button link type="danger" @click="removeBundle(scope.row)">移除</el-button>
           </template>
         </el-table-column>
@@ -124,7 +131,7 @@
         </el-table-column>
       </el-table>
       <el-drawer v-model="originalVisible" title="归档原文（可复盘）" size="520px" append-to-body>
-        <pre class="original-json">{{ originalJson }}</pre>
+        <JsonViewer :value="originalJson" title="原始数据" />
       </el-drawer>
     </el-drawer>
   </div>
@@ -134,8 +141,10 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import JsonViewer from '@/components/JsonViewer.vue'
 import { Back } from '@element-plus/icons-vue'
 import { retentionApi } from '@/api'
+import { useRestoreDefaults } from '@/composables/useRestoreDefaults'
 import { dateTimeText } from '@/utils/format'
 import type { ArchiveBundle, ArchiveBundleDetail, RetentionItem } from '@/api/types'
 
@@ -146,6 +155,9 @@ const dryRunning = ref(false)
 const cleaning = ref(false)
 const settings = reactive({ items: [] as RetentionItem[], autoCleanup: false, lastRunAt: '' })
 const lastResult = ref<{ totalCleaned?: number; totalProtected?: number } | null>(null)
+
+/** 整页恢复默认：九类保留天数/到期动作 + 启动自动清理开关。 */
+const { restoring, restore } = useRestoreDefaults('retention', loadSettings, '数据留存与归档设置')
 
 const archiveLoading = ref(false)
 const bundles = ref<ArchiveBundle[]>([])
@@ -172,10 +184,6 @@ function typeLabel(value: string): string {
 
 function actionLabel(value: string): string {
   return ACTION_LABELS[value] || value
-}
-
-function shortDate(value: string): string {
-  return value ? value.slice(0, 10) : '-'
 }
 
 function fileSizeText(size: number): string {
@@ -320,6 +328,29 @@ async function removeBundle(row: ArchiveBundle): Promise<void> {
     void loadArchives()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '移除失败')
+  }
+}
+
+async function restoreBundle(row: ArchiveBundle): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `把归档「${row.bundleNo}」（${row.itemCount} 条）还原回库？还原后数据会重新出现在业务列表。`,
+      '还原归档',
+      { type: 'warning', confirmButtonText: '确认还原' },
+    )
+  } catch {
+    return
+  }
+  try {
+    const result = await retentionApi.restoreBundle(row.id)
+    ElMessage.success(
+      result.restored
+        ? `已还原 ${result.restored} 条${result.skipped ? `，跳过 ${result.skipped} 条` : ''}`
+        : (result.reason || '没有可还原的数据'),
+    )
+    void loadArchives()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '还原失败')
   }
 }
 

@@ -1,4 +1,4 @@
-"""发布资产一致性门禁（V2.9.1 发布收尾）。
+"""发布资产一致性门禁。
 
     python backend/scripts/check_release_assets.py
 

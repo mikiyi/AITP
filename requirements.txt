@@ -24,6 +24,9 @@ numpy>=2.1,<3; python_version >= "3.13"
 python-docx==1.2.0
 pypdf==6.5.0
 pillow-heif==1.8.1
+# 本地图片 OCR（本地知识池阶段 5）：纯 CPU onnx 推理，不联网；缺了只跳过 OCR，不影响建索引
+onnxruntime==1.32.0
+rapidocr_onnxruntime==1.4.4
 cryptography==41.0.7
 cffi==2.0.0
 pycparser==2.23

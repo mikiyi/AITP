@@ -559,6 +559,8 @@ export interface AdoptCaseItem {
   tags?: string
   moduleId?: Id | null
   requirementId?: Id | null
+  /** 采纳来源：AI 原样 / 行内改过 / 手工新增，落库后计入修订率。 */
+  origin?: 'ai' | 'ai_edited' | 'manual'
 }
 
 export interface Bug {
@@ -648,9 +650,16 @@ export interface BugLog {
 /** 问答助手回答里引用的知识条目。 */
 export interface AssistantRef {
   marker: string
-  articleId: Id
+  /** 正式库条目 id；本地知识池的资料没有条目 id，点不开条目详情 */
+  articleId?: Id | null
   title: string
   category?: string
+  /** 来源：正式库 / 本地资料（方案 §11：引用卡强制显示来源徽标） */
+  source?: 'kb' | 'pool'
+  poolId?: Id
+  poolName?: string
+  /** 池内资料相对路径，便于用户认出出自哪份文件 */
+  relPath?: string
 }
 
 export interface KnowledgeDraft {
@@ -956,6 +965,10 @@ export interface CapabilitySpec {
   features: Array<{ key: string; label: string }>
   /** 该能力被使用的次数，用于能力卡片右上角标注使用频次。 */
   useCount?: number
+  /** 是否可挂到测试节点；提示词优化等工具型能力为 false */
+  bindable?: boolean
+  /** 接力执行时可由上一步产出自动填充的变量（白名单，手填优先） */
+  upstreamVariables?: string[]
   /** 提示词库里的标题 */
   promptTitle: string
   /** 提示词库里的说明 */
@@ -973,6 +986,8 @@ export interface RouteResult {
   reason: string
   targetModuleId?: Id
   targetModulePath?: string
+  /** 这条候选怎么来的：ai=模型判断，fallback=关键词兜底，manual=用户手选 */
+  source?: 'ai' | 'fallback' | 'manual'
 }
 
 export interface ModuleRouteResult {
@@ -986,6 +1001,10 @@ export interface RouteResponse {
   capabilityRoutes: RouteResult[]
   moduleRoutes: ModuleRouteResult[]
   source: 'ai' | 'fallback'
+  /** 能力路由来源：ai=模型判断，fallback=关键词兜底。 */
+  capabilitySource?: 'ai' | 'fallback'
+  /** 功能点路由来源：none=没做（未选项目或全部低于阈值）。 */
+  moduleSource?: 'ai' | 'fallback' | 'none'
   /** 实际参与匹配的文本：用户文本 + 文档正文 + 图片转写，超长会截断。 */
   effectiveText?: string
   /** 图片转写结果；没有图片或视觉不可用时为空。 */
@@ -998,6 +1017,15 @@ export interface RouteResponse {
   }
   /** 参与匹配的文本是否因超长被截断。 */
   truncated?: boolean
+  /** 本次匹配的 token 用量：calls=0 表示没调模型（关键词兜底）。 */
+  usage?: {
+    promptTokens?: number
+    completionTokens?: number
+    totalTokens?: number
+    estimated?: boolean
+    calls?: number
+    model?: string
+  }
 }
 
 /** 脑图节点：与后端 xmind_parser / testpoint-generation 的输出结构一致。 */
@@ -1043,11 +1071,13 @@ export interface ImageAttachment {
 }
 
 /** 问答助手回答里的知识库引用（[K1] 标记）。 */
-export interface KnowledgeRef {
-  marker: string
+export interface KnowledgeRef {  marker: string
   articleId: Id
   title: string
   category?: string
+  source?: 'kb' | 'pool'
+  poolName?: string
+  relPath?: string
 }
 
 export interface WorkbenchOverview {
@@ -1198,8 +1228,51 @@ export interface AiCandidate {
   priority: number
   isLocal: boolean
   hasApiKey: boolean
+  /** 档案是否开启「支持图片输入」（图片理解能力的判定依据） */
+  supportsVision?: boolean
   source: string
   sourceLabel: string
+}
+
+/** 能力卡里的首选模型摘要（后端保证不含密钥）。 */
+export interface AiCapabilityPrimary {
+  profileId: Id | null
+  profileName: string | null
+  provider: string
+  model: string
+  isLocal: boolean
+  /** none = 不出本机；third_party = 会外发 */
+  egress: string
+}
+
+/** 单类能力的生效状态：对话 / 图片理解 / 向量检索。 */
+export interface AiCapability {
+  kind: string
+  label: string
+  supported: boolean
+  available: boolean
+  reason: string
+  primary?: AiCapabilityPrimary | null
+  candidateCount?: number
+  /** 仅图片理解：本机视觉通道（本地知识池图片入模型的前置条件） */
+  localChannel?: {
+    available: boolean
+    profileName: string | null
+    model: string | null
+  }
+  /** 仅图片理解：图片选路模式 auto / local_only */
+  mode?: string
+  /** 仅图片理解：本次图片实际交给谁（不与对话首选混用） */
+  imageTarget?: AiCapabilityPrimary | null
+  /** 仅图片理解：选了仅本机但没有本机视觉档案，图片被跳过 */
+  localOnlyBlocked?: boolean
+  /** 仅向量检索：嵌入通道口径，与 /knowledge/embedding/status 同源 */
+  protocol?: string
+  baseUrl?: string
+  model?: string
+  local?: boolean
+  enabled?: boolean
+  defaultBaseUrl?: string
 }
 
 /** 当前生效的 AI 配置与各字段来源层。 */
@@ -1218,6 +1291,11 @@ export interface AiStatus {
   sources: Record<string, string>
   sourceLabels: Record<string, string>
   candidates: AiCandidate[]
+  capabilities: {
+    chat?: AiCapability
+    vision?: AiCapability
+    embedding?: AiCapability
+  }
   error: string
 }
 
@@ -1307,9 +1385,92 @@ export interface KnowledgeStorage {
   exists: boolean
 }
 
+/** 本地知识池的状态机取值。 */
+export type KnowledgePoolState = 'empty' | 'indexing' | 'ready' | 'failed'
+
+/** 本地知识池：别名、目录与统计；路径随本机管理接口下发，供设置页回显与修改。 */
+export interface KnowledgePool {
+  id: number
+  name: string
+  /** 池根目录绝对路径：设置页回显与修改用，仅本机管理接口下发。 */
+  rootPath: string
+  /** 参与的资料类型：doc 或 doc,image。 */
+  modalities: string
+  enabled: boolean
+  state: KnowledgePoolState
+  docCount: number
+  chunkCount: number
+  textBytes: number
+  indexBytes: number
+  lastIndexedAt: string | null
+  hasIndex: boolean
+  /** 仅「更换目录」的 PATCH 响应带：旧索引已清除，需要重新建索引。 */
+  reindexRequired?: boolean
+}
+
+/** 常驻内存里的一份池索引。 */
+export interface KnowledgePoolRuntimeItem {
+  poolId: number
+  poolName: string
+  bytes: number
+  idleSeconds: number
+}
+
+/** 常驻内存快照：卡片上的数字、「不会自动释放」与「可手动释放」都来自这里。 */
+export interface KnowledgePoolRuntime {
+  residentBytes: number
+  residentPools: number
+  /** 总常驻上限：2 GB 与可用内存 25% 取小。 */
+  limitBytes: number
+  /** 单池上限 1 GB，超过直接拒绝加载。 */
+  singlePoolLimitBytes: number
+  availableBytes: number
+  /** 空闲多久自动释放（秒），页面文案按它写「15 分钟」。 */
+  idleReleaseSeconds: number
+  items: KnowledgePoolRuntimeItem[]
+}
+
+/** 加载/释放接口的返回。 */
+export interface KnowledgePoolLoaded {
+  poolId: number
+  poolName: string
+  bytes: number
+  residentBytes: number
+  limitBytes: number
+  runtime: KnowledgePoolRuntime
+}
+
+export interface KnowledgePoolReleased {
+  poolId: number
+  freedBytes: number
+  removed: number
+  residentBytes: number
+  runtime: KnowledgePoolRuntime
+}
+
+/** 本地资料参与范围：总开关 + 资料类型 + 问答模式 + 外发方式。 */
+export interface KnowledgePoolSettings {
+  enabled: boolean
+  docs: boolean
+  images: boolean
+  answer_kb: boolean
+  answer_hybrid: boolean
+  egress_masked: boolean
+}
+
+export interface KnowledgePoolSettingsPayload {
+  settings: KnowledgePoolSettings
+  defaults?: KnowledgePoolSettings
+  /** 本机是否有可用的本地视觉模型：决定纯图是否有描述。 */
+  visionAvailable: boolean
+  /** 本机是否装了 OCR 引擎：文字截图靠它取字。 */
+  ocrAvailable?: boolean
+  /** 图片索引能力：ocr+vlm / ocr / vlm / none。 */
+  imageMode?: 'ocr+vlm' | 'ocr' | 'vlm' | 'none'
+}
+
 /** 重建知识库索引的结果。 */
-export interface KnowledgeReindexResult {
-  root: string
+export interface KnowledgeReindexResult {  root: string
   mode: string
   scanned: number
   imported: number
@@ -1567,6 +1728,33 @@ export interface MaskInfo {
   count: number
 }
 
+/** 一条外发脱敏规则：内置默认可改可停用，自定义字段可新增可删除。 */
+export interface MaskRuleItem {
+  /** 类型码，写进 AI 记录与统计，小写字母开头。 */
+  code: string
+  /** 中文名，界面与 AI 记录展示用。 */
+  label: string
+  /** 匹配正则（Python re 语法）。 */
+  pattern: string
+  /** 占位文本，支持 \1 反向引用保留键名。 */
+  replacement: string
+  enabled: boolean
+  /** 是否内置规则（内置不可删除，只能改或停用）。 */
+  builtin: boolean
+  /** 与内置默认不一致时置位，界面标「已定制」。 */
+  customized?: boolean
+}
+
+/** `GET /settings/mask-rules` 返回。 */
+export interface MaskRulesResult {
+  list: MaskRuleItem[]
+  defaults?: MaskRuleItem[]
+  enabled?: boolean
+  /** 当前是否存在定制（含新增自定义字段或改过内置规则）。 */
+  customized?: boolean
+  notes?: string[]
+}
+
 /** 一次 AI 能力执行的结构化记录。 */
 export interface AiRecord {
   id: Id
@@ -1595,6 +1783,8 @@ export interface AiRecord {
   latencyMs: number | null
   /** 本次调用的外发脱敏结果；没有记录时表示未脱敏。 */
   mask: MaskInfo
+  /** 已完成的采纳目标：详情接口回传，用于深链/刷新还原「已采纳」禁用态。 */
+  adoptions?: Array<{ target: string; payload: Record<string, unknown>; updatedAt: string }>
   createdAt: string
   updatedAt: string
 }
@@ -1672,7 +1862,12 @@ export interface PreflightResult {
   auxiliary: string[]
   overallCompleteness: number
   modelReady: boolean
+  /** 首选模型的可读标签（档案名优先，其次模型名）：只显示「模型可用」看不出用的是哪个档案 */
+  modelLabel?: string
   ready: boolean
+  /** 路由零命中：没有可执行步骤，界面要给「换说法/手动选能力」的指引 */
+  zeroHit?: boolean
+  zeroHitHint?: string
   blockers: string[]
   warnings: string[]
 }
@@ -1687,6 +1882,10 @@ export interface PipelineStep {
   taskId?: number
   recordId?: number
   model?: string
+  /** 可读模型标签「档案名（模型）」：轨迹里回答「这一步是谁跑的」 */
+  modelLabel?: string
+  /** 只重跑失败步时沿用上一次执行的成功产出，本次没有重新调用模型 */
+  reused?: boolean
   latencyMs?: number
   summary?: string
   errorMessage?: string
@@ -1772,6 +1971,72 @@ export interface PipelineCaseDraft {
   steps: Array<{ action: string; expected: string }>
   expectedResult: string
   tags: string
+  /** 服务端按 AI 原始快照打的来源标签：原样 / 改过 / 纯人工补。 */
+  origin?: 'ai' | 'ai_edited' | 'manual'
+  /** 编辑过标题后用于认亲的原始标题，回传时原样带上即可。 */
+  _baselineTitle?: string
+}
+
+/** 评审 Markdown 切出来的一条，供逐条判定。 */
+export interface PipelineReviewItem {
+  id: string
+  dimension: string
+  text: string
+  kind: 'item' | 'question' | 'criterion'
+  decision: 'pending' | 'ok' | 'disputed' | 'waived'
+  note?: string
+  decidedAt?: string
+  /** 带修订重跑时从哪一轮沿用过来；没有该字段表示本轮新拆出的条目 */
+  inheritedFrom?: number
+  /** 判定是否仍是上一轮带过来的（本轮人工改判后为 false） */
+  decidedInherited?: boolean
+}
+
+/** 待确认问题：状态与答复回写需求正文。 */
+export interface PipelineOpenQuestion {
+  id: string
+  dimension?: string
+  question: string
+  status: 'pending' | 'clarified' | 'ignored' | 'followup'
+  answer?: string
+  synced?: boolean
+  source?: 'ai' | 'manual'
+}
+
+/** 建议验收标准：可勾选、编辑、人工新增。 */
+export interface PipelineCriterion {
+  id: string
+  text: string
+  source?: 'ai' | 'manual'
+  checked: boolean
+  alreadyCovered?: boolean
+  synced?: boolean
+}
+
+/** 人工介入程度汇总。 */
+export interface PipelineDraftRevision {
+  ai: number
+  aiEdited: number
+  manual: number
+  total: number
+  manualTouched: number
+  revisionRate: number
+}
+
+/** 两轮运行的差异结果。 */
+export interface PipelineRunDiff {
+  fromRunId: Id
+  toRunId: Id
+  cases: {
+    added: PipelineCaseDraft[]
+    removed: PipelineCaseDraft[]
+    changed: Array<{ title?: string; fields: string[] }>
+    unchanged: number
+    beforeTotal: number
+    afterTotal: number
+  }
+  testpoints: { beforeTotal: number; afterTotal: number; added: string[]; removed: string[] }
+  revision: PipelineDraftRevision
 }
 
 /**
@@ -1793,10 +2058,15 @@ export interface PipelineRun {
   versionName?: string
   sessionId: Id | null
   parentTaskId: Id | null
+  /** 带修订重跑时指向上一轮运行。 */
+  parentRunId?: Id | null
+  /** 谱系轮次：首轮为 1。 */
+  revisionRound?: number
+  revisions?: Array<{ id: Id; status: string; round: number; createdAt?: string }>
   templateCode: string
   title: string
   requirementTitle: string
-  status: 'running' | 'awaiting_review' | 'adopted' | 'failed' | 'cancelled'
+  status: 'running' | 'awaiting_review' | 'approved' | 'rejected' | 'adopted' | 'failed' | 'cancelled'
   reviewStatus: 'pending' | 'approved' | 'rejected'
   input: Record<string, unknown>
   steps: Array<{ order: number; capability: string; stepName: string }>
@@ -1807,8 +2077,24 @@ export interface PipelineRun {
     modulesCreated?: number
     casesCreated?: number
     cases?: Array<{ id: number; caseNo: string; moduleId: number | null }>
+    testpoints?: { total: number; adopted: number }
+    caseOrigins?: PipelineDraftRevision
     adoptedAt?: string
   }
+  /** 审阅工作台：逐条评审条目、待确认问题、验收标准与汇总。 */
+  reviewItems?: PipelineReviewItem[]
+  openQuestions?: PipelineOpenQuestion[]
+  acceptanceCriteria?: PipelineCriterion[]
+  decisionSummary?: Record<string, number>
+  clarificationSync?: {
+    requirementId?: number
+    requirementTitle?: string
+    syncedAt?: string
+    questions?: number
+    criteria?: number
+    contentChars?: number
+  }
+  draftRevision?: PipelineDraftRevision
   errorMessage: string
   createdAt?: string
   updatedAt?: string
@@ -2397,6 +2683,8 @@ export interface KnowledgeAnswer {
   sessionId?: number | null
   /** 回答的服务端留档时间，加入知识库与历史回放都用它算同一条记录。 */
   answeredAt?: string
+  /** 本地知识池降级提示（索引缺失/换机/口令错），没有问题时为空串。 */
+  poolWarning?: string
 }
 
 /** 问答助手历史回放里的一条消息（一问一答成对出现）。 */
@@ -2529,7 +2817,13 @@ export interface ApiScenarioRunRecord {
   recordCount: number
   durationMs: number
   createdAt: string
-  summary: { runs: ApiScenarioRun[]; failedRecords?: unknown[] }
+  summary: {
+    runs: ApiScenarioRun[]
+    failedRecords?: unknown[]
+    /** 异步执行失败自动转缺陷时的 id / 待审草稿 id。 */
+    autoBugId?: number | null
+    autoBugDraftId?: number | null
+  }
 }
 
 export interface ApiScenarioRunResult {
@@ -3535,6 +3829,8 @@ export interface ExecutionMatrix {
   statusLabel: string
   cellTotal: number
   cellDone: number
+  /** 最近一次调度的任务号（用于轮询与取消）。 */
+  taskId: number | null
   summary: Record<string, unknown>
   prodConfirmedBy: string
   prodConfirmedAt: string | null
@@ -3803,6 +4099,8 @@ export interface KnowledgeEmbeddingStatus {
     model: string
     local: boolean
     reason: string
+    /** 表单回填建议值（本机 Ollama 默认地址），不参与可用性判定 */
+    defaultBaseUrl?: string
   }
   chunkCount: number
   indexedArticles: number
@@ -3907,11 +4205,37 @@ export interface AppDriverProbeResult {
   message: string
 }
 
-/** MCP 工具定义（tools/list 同款）。 */
+/** MCP 工具定义（tools/list 同款）；设置页额外带 kind 供标注。 */
 export interface McpTool {
   name: string
   description: string
   inputSchema: Record<string, unknown>
+  kind?: 'read' | 'write' | 'execute'
+  /** MCP 工具注解：readOnlyHint=false 即写/执行类工具。 */
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean }
+}
+
+/** MCP 资源（具体 URI）与资源模板。 */
+export interface McpResource {
+  uri: string
+  name: string
+  description?: string
+  mimeType?: string
+}
+
+export interface McpResourceTemplate {
+  uriTemplate: string
+  name: string
+  description?: string
+  mimeType?: string
+}
+
+/** MCP 提示词定义（正文由客户端 prompts/get 拉取）。 */
+export interface McpPromptDefinition {
+  name: string
+  title?: string
+  description?: string
+  arguments?: Array<{ name: string; description?: string; required?: boolean }>
 }
 
 /** MCP 访问令牌记录：只含掩码与元数据，永远不含明文。 */
@@ -3922,6 +4246,8 @@ export interface McpTokenRecord {
   status: string
   /** manual / rotated / replaced / migrated */
   disableReason: string
+  /** 项目白名单；空数组 = 全部项目。 */
+  projectScope: number[]
   createdAt: string
   lastUsedAt: string
   lastClient: string
@@ -3933,15 +4259,25 @@ export interface McpTokenRecord {
 export interface McpSettings {
   enabled: boolean
   allowWrite: boolean
+  allowExecute: boolean
+  /** 是否允许执行类工具在 env_kind=prod 的环境上运行。 */
+  allowProductionExecute: boolean
+  /** 每分钟调用上限；0 = 不限。 */
+  rateLimitPerMin: number
   hasToken: boolean
   /** 是否已启用令牌校验：历史上生成过令牌后一直为 true。 */
   tokenRequired: boolean
   tokenPreview: string
+  /** 当前生效令牌的项目白名单；空 = 全部项目。 */
+  tokenScope: number[]
   lastUsedAt: string
   lastClient: string
   endpoint: string
   protocol: string
   tools: McpTool[]
+  resources: McpResource[]
+  resourceTemplates: McpResourceTemplate[]
+  prompts: McpPromptDefinition[]
   tokens: McpTokenRecord[]
   notes: string[]
 }

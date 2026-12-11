@@ -232,6 +232,9 @@ def vector_hits(
     if project_id is not None:
         where.append("(a.project_id IS NULL OR a.project_id = ?)")
         params.append(int(project_id))
+    else:
+        # 无项目上下文只召回全局知识，避免向量路把其他项目私有条目带进问答
+        where.append("a.project_id IS NULL")
     rows = conn.execute(
         "SELECT e.article_id, e.chunk_index, e.heading_path, e.title, e.text, e.vector"
         " FROM biz_kb_embedding e JOIN biz_knowledge_article a ON a.id = e.article_id"

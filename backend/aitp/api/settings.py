@@ -12,9 +12,17 @@ from urllib.parse import urlparse
 from flask import Blueprint, Response, current_app, request, send_file
 
 from ..ai import cost as ai_cost
+from ..ai import masking as ai_masking
+from ..common import pii
 from ..common.constants import AI_DEFAULT_TIMEOUT, PLANS, PROVIDERS
 from ..common.env_scope import normalize_scope
 from ..common.secret_store import get_store
+from ..common.net import (
+    BlockedOutboundError,
+    assert_outbound_url,
+    is_loopback_url,
+    is_private_outbound_url,
+)
 from ..common.time_utils import utcnow_iso
 from ..common.validators import (
     optional_int,
@@ -49,6 +57,7 @@ from ..services import (
     mcp_service,
     mcp_token_service,
     notification_service,
+    retention_service,
 )
 from .helpers import audit, body, commit, db, keyword_of, page_args, page_payload, path_int, query_filters
 
@@ -68,7 +77,13 @@ CONFIG_HINTS: dict[str, str] = {
     "ai.mask.enabled": (
         "可填 true 或 false，默认 true。true：调用云端模型前自动把手机号、身份证、邮箱、"
         "银行卡号、API Key、账号口令替换成占位文本，AI 记录里只留类型与数量；"
-        "false：原样发送。本地模型不出本机，始终不脱敏。"
+        "false：原样发送。只有回环地址（127.0.0.1 / localhost / ::1）的本机模型不出本机、不做脱敏；远程或局域网地址即使档案标了本地也按云端脱敏。"
+    ),
+    "ai.mask.rules": (
+        "外发脱敏规则集（JSON 数组），留空即内置默认：身份证号 / 手机号 / 邮箱 / 银行卡号 / "
+        "API Key / 账号口令。每条含 code（类型码）、label（名称）、pattern（正则）、"
+        "replacement（占位文本，支持反向引用）、enabled。"
+        "设置页「AI 设置 · 外发脱敏」可编辑规则、新增自定义字段或一键恢复默认。"
     ),
     "backup.auto.enabled": (
         "可填 true 或 false，默认 true。true：按设定的频率与时间自动生成整包备份；"
@@ -91,6 +106,10 @@ CONFIG_HINTS: dict[str, str] = {
     "backup.include_bug_screenshots": (
         "可填 true 或 false，默认 false。true：整包备份、项目资产包与留存归档都包含缺陷截图；"
         "false：三处都不包含（截图仍保留在 data/bug-screenshots/<缺陷编号>/ 下，不受留存清理）。"
+    ),
+    "notify.allow_private_webhook": (
+        "可填 true 或 false，默认 false。false：通知 Webhook 不允许指向本机回环、链路本地或私网地址，"
+        "防止借通知渠道探测内网或把对端响应带回来；true：允许，保存这类渠道时会额外写一条审计。"
     ),
     "home.cards": (
         "首页卡片的显示与顺序，由「设置 → 首页卡片定制」写入，形如 "
@@ -317,6 +336,12 @@ def create_profile() -> Response:
     repo = AIProfileRepository(conn)
     is_local = 1 if (data.get("isLocal") if data.get("isLocal") is not None
                      else (spec.name == "ollama" if spec else False)) else 0
+    if is_local and not is_loopback_url(base_url):
+        raise AppError(
+            ErrorCode.PARAM_ERROR,
+            "只有回环地址（127.0.0.1 / localhost / ::1）可以标记为本地模型；"
+            "远程或局域网地址按云端处理并强制脱敏",
+        )
     new_id = repo.insert({
         "name": name,
         "provider": provider,
@@ -414,6 +439,18 @@ def update_profile(pk: str) -> Response:
     if any(key in data for key in ("useEnvKey", "envKeyName", "envKeyScope")):
         final_provider = str(payload.get("provider") or row.get("provider") or "")
         payload.update(_local_key_rule(PROVIDERS.get(final_provider), _env_key_columns(data, row)))
+    # 「本地」安全边界：远程/局域网地址不能标本地（否则等于绕过脱敏）。
+    # 显式提交 isLocal=true 直接拒绝；历史档案把地址改成远程时自动摘掉本地标记。
+    final_base_url = str(payload.get("base_url") or row.get("base_url") or "")
+    final_is_local = bool(payload["is_local"]) if "is_local" in payload else bool(row.get("is_local"))
+    if final_is_local and not is_loopback_url(final_base_url):
+        if "is_local" in payload:
+            raise AppError(
+                ErrorCode.PARAM_ERROR,
+                "只有回环地址（127.0.0.1 / localhost / ::1）可以标记为本地模型；"
+                "远程或局域网地址按云端处理并强制脱敏",
+            )
+        payload["is_local"] = 0
     # 本地模型跑在自己机器上，不产生云服务费：单价与套餐额度对它都不成立。
     # 这里按「改完之后的档案」判定本地，云端转本地时顺带清掉历史残留的计费值。
     if ai_cost.is_local_profile({**dict(row), **payload}):
@@ -555,6 +592,166 @@ def update_config() -> Response:
     return ok({"updated": updated})
 
 
+#: 「恢复默认」允许的范围 → 该范围可删除的配置键。
+#: 删键而不是写默认值：默认值只保留在后端各服务里，读取时自然回落，
+#: 前端另存一份常量必然与后端漂移（例如 JMeter 参数、留存天数）。
+RESET_SCOPES: dict[str, tuple[str, ...]] = {
+    "mcp": (
+        "mcp.enabled", "mcp.allow_write", "mcp.allow_execute",
+        "mcp.allow_production_execute", "mcp.rate_limit_per_min",
+    ),
+    "performance": (
+        "performance.jmeter.home", "performance.jmeter.args", "performance.load_model",
+        "task.queue.concurrency", "automation.auto_bug_mode", "automation.auto_bug",
+    ),
+    "automation-python": (
+        "automation.python.interpreter", "automation.python.timeout",
+    ),
+    "automation-app": (
+        "automation.appium.command", "automation.appium.server",
+        "automation.adb.command", "automation.hdc.command",
+    ),
+    "backup-auto": (
+        "backup.auto.enabled", "backup.auto.frequency", "backup.auto.time",
+        "backup.auto.weekday", "backup.auto.retention", "backup.auto.min_free_mb",
+    ),
+    "retention": (
+        "retention.cleanup.auto",
+        *(f"retention.{item}.days" for item in retention_service.DATA_TYPES),
+        *(f"retention.{item}.action" for item in retention_service.DATA_TYPES),
+    ),
+    "ai-budget": (
+        "ai.budget.daily_micros", "ai.budget.monthly_micros",
+        "ai.budget.warn_ratio", "ai.budget.call_tokens",
+    ),
+    "ai-mask": (
+        "ai.mask.enabled",
+    ),
+    "ai-call-params": (
+        "ai.degrade.enabled", "ai.timeout.default",
+    ),
+    "ai-embedding": (
+        "ai.embedding.protocol", "ai.embedding.baseUrl",
+        "ai.embedding.model", "ai.embedding.enabled",
+    ),
+    "knowledge": (
+        "knowledge.storage_path", "knowledge.file_mode",
+        "knowledge.auto_reindex", "knowledge.assistant_default_mode",
+    ),
+    "node-capability": (
+        "module.role_capabilities",
+    ),
+    "backup-screenshots": (
+        "backup.include_bug_screenshots",
+    ),
+}
+
+
+@bp.post("/reset/<scope>")
+def reset_settings(scope: str) -> Response:
+    """恢复默认：删除该范围的配置键，读取时回落到后端内置默认值。
+
+    接口不接收具体数值，避免前端成为第二份默认值来源；只允许白名单里的键，
+    防止这个通用入口被用来删任意系统配置。
+    """
+    keys = RESET_SCOPES.get(scope)
+    if keys is None:
+        raise AppError(ErrorCode.PARAM_ERROR, f"未知的恢复范围：{scope}")
+    conn = db()
+    repo = SysConfigRepository(conn)
+    removed = [key for key in keys if repo.delete(key, include_system=True)]
+    # 失败转缺陷档位的库内种子是 review，但代码兜底（两键都缺）是 off；
+    # 只删不写会恢复成「关闭」，与界面标注的「待审（默认）」不一致，这里按后端常量写回。
+    if scope == "performance":
+        repo.set_value(
+            auto_bug_service.CONFIG_AUTO_BUG_MODE,
+            auto_bug_service.DEFAULT_MODE,
+            "string",
+            auto_bug_service.MODE_DESCRIPTION,
+            is_system=1,
+        )
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_CONFIG, audit_service.RESOURCE_SYSTEM_CONFIG, None,
+          "恢复默认设置", {"scope": scope, "keys": removed})
+    return ok({"scope": scope, "removed": removed})
+
+
+@bp.post("/ai/profiles/reset-prices")
+def reset_profile_prices() -> Response:
+    """模型档案单价恢复默认：全部档案单价清零、币种回落 CNY。
+
+    单价是档案表的列而不是系统配置键，不能走删键回落；后端默认就是
+    「未配价 = 0 微元 / CNY」，这里按同一口径写回，避免前端另存一份默认值。
+    """
+    conn = db()
+    repo = AIProfileRepository(conn)
+    rows = repo.list_all(None, None, limit=500)
+    updated = 0
+    for row in rows:
+        repo.update(int(row["id"]), {
+            "price_input_micros": 0,
+            "price_output_micros": 0,
+            "price_currency": "CNY",
+        })
+        updated += 1
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_CONFIG, audit_service.RESOURCE_SYSTEM_CONFIG, None,
+          "恢复默认单价", {"scope": "ai-profile-price", "updated": updated})
+    return ok({"scope": "ai-profile-price", "updated": updated})
+
+
+@bp.get("/mask-rules")
+def get_mask_rules() -> Response:
+    """外发脱敏规则：当前生效集 + 内置默认；?default=1 只回默认，供「恢复默认」预览。"""
+    defaults = ai_masking.default_rule_specs()
+    if str(request.args.get("default") or "") in ("1", "true"):
+        return ok({"list": defaults})
+    conn = db()
+    rules = ai_masking.rule_specs()
+    return ok({
+        "list": rules,
+        "defaults": defaults,
+        "enabled": ai_masking.cloud_mask_enabled(conn),
+        "customized": any(bool(item.get("customized")) for item in rules) or len(rules) != len(defaults),
+        "notes": [
+            "内置规则是默认值，可改占位文本、停用，或新增自定义字段；保存后立即生效，无需重启。",
+            "「恢复默认」清掉全部定制，回到内置规则集（自定义字段会被删除）。",
+            "占位文本支持反向引用，例如账号口令默认写成 \\1=[凭证已脱敏]，保留键名只抹掉值。",
+            "只有回环地址的本机模型不出本机、不做脱敏；远程或局域网地址即使档案标了本地也按云端脱敏。这里只影响发往云端模型的输入。",
+            "规则只处理文本：随请求上传的截图/图片无法按正则抹除，含敏感信息的图片请先自行打码。",
+        ],
+    })
+
+
+@bp.put("/mask-rules")
+def save_mask_rules() -> Response:
+    """保存脱敏规则定制；body {"reset": true} 表示恢复内置默认。"""
+    conn = db()
+    data = body()
+    if data.get("reset"):
+        ai_masking.apply_rules(conn, [])
+        commit(conn)
+        audit(conn, audit_service.AUDIT_ACTION_CONFIG, audit_service.RESOURCE_SYSTEM_CONFIG, None,
+              "外发脱敏规则恢复默认", {"reset": True})
+        return get_mask_rules()
+    rules = data.get("rules")
+    if not isinstance(rules, list):
+        raise AppError(ErrorCode.PARAM_ERROR, "rules 必须是数组")
+    try:
+        normalized = pii.normalize_rules(rules)
+    except pii.RuleError as exc:
+        raise AppError(ErrorCode.PARAM_ERROR, str(exc)) from exc
+    ai_masking.apply_rules(conn, [item.as_dict() for item in normalized])
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_CONFIG, audit_service.RESOURCE_SYSTEM_CONFIG, None,
+          "外发脱敏规则", {
+              "count": len(normalized),
+              "disabled": [item.code for item in normalized if not item.enabled],
+              "custom": [item.code for item in normalized if not item.builtin],
+          })
+    return get_mask_rules()
+
+
 @bp.get("/home-cards")
 def get_home_cards() -> Response:
     """首页卡片布局：固定区 + 可定制区；?default=1 只回默认布局，供「恢复默认」预览。"""
@@ -581,31 +778,66 @@ def update_home_cards() -> Response:
 def list_audit_logs() -> Response:
     conn = db()
     page_num, page_size = page_args()
-    filters = query_filters({
+    # 基础过滤（走 sys_audit_log 表的真实列）
+    base_filters = query_filters({
         "action": "action",
         "resourceType": "resource_type",
         "resourceId": "resource_id",
         "result": "result",
     })
-    repo = AuditLogRepository(conn)
-    page = repo.list(filters, keyword_of() or None, page_num=page_num, page_size=page_size)
-    payload = page_payload(page)
-    payload["list"] = [
-        {
-            "id": row.get("id"),
-            "actor": row.get("actor"),
-            "action": row.get("action"),
-            "resourceType": row.get("resource_type"),
-            "resourceId": row.get("resource_id"),
-            "resourceLabel": row.get("resource_label"),
-            "detail": loads(row.get("detail_json"), {}) or {},
-            "result": row.get("result"),
-            "traceId": row.get("trace_id"),
-            "clientIp": row.get("client_ip"),
-            "createdAt": row.get("created_at"),
-        }
-        for row in payload["list"]
-    ]
+    # 关键字
+    keyword = keyword_of() or None
+    sql = ["SELECT * FROM sys_audit_log WHERE 1=1"]
+    params: list[Any] = []
+    for col, val in base_filters.items():
+        sql.append(f"AND {col} = ?")
+        params.append(val)
+    if keyword:
+        sql.append("AND (actor LIKE ? OR resource_label LIKE ?)")
+        like = f"%{keyword}%"
+        params.extend([like, like])
+    # G4: projectId 过滤——sys_audit_log 表无 project_id 列，projectId 写在 detail_json 里
+    # 用 SQLite JSON1 精确匹配，前面加 created_at >= 近 30 天收窄范围避免全表扫描
+    project_id_raw = str(request.args.get("projectId") or "").strip()
+    if project_id_raw and project_id_raw.isdigit():
+        thirty_days_ago = (
+            datetime.utcnow() - timedelta(days=30)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sql.append("AND created_at >= ? AND json_extract(detail_json, '$.projectId') = ?")
+        params.extend([thirty_days_ago, int(project_id_raw)])
+    sql.append("ORDER BY id DESC")
+    # 计数与列表共用同一套 WHERE；sql[1:-1] 去掉末尾的 ORDER BY，避免拼出 "WHERE AND ..."
+    count_sql = "SELECT COUNT(*) FROM sys_audit_log WHERE 1=1 " + " ".join(sql[1:-1])
+    count_params = list(params)
+    total = int(conn.execute(count_sql, count_params).fetchone()[0])
+    sql.append("LIMIT ? OFFSET ?")
+    params.extend([page_size, (page_num - 1) * page_size])
+    rows = [dict(row) for row in conn.execute(" ".join(sql), params).fetchall()]
+    total_pages = (total + page_size - 1) // page_size if total else 0
+    payload = {
+        "list": [
+            {
+                "id": row.get("id"),
+                "actor": row.get("actor"),
+                "action": row.get("action"),
+                "resourceType": row.get("resource_type"),
+                "resourceId": row.get("resource_id"),
+                "resourceLabel": row.get("resource_label"),
+                "detail": loads(row.get("detail_json"), {}) or {},
+                "result": row.get("result"),
+                "traceId": row.get("trace_id"),
+                "clientIp": row.get("client_ip"),
+                "createdAt": row.get("created_at"),
+            }
+            for row in rows
+        ],
+        "total": total,
+        "pageNum": page_num,
+        "pageSize": page_size,
+        "totalPages": total_pages,
+        # G4: 告诉前端是否应用了 projectId 过滤（调试用）
+        "scopeProjectId": int(project_id_raw) if project_id_raw.isdigit() else None,
+    }
     return ok(payload)
 
 
@@ -749,12 +981,34 @@ def revoke_ci_token() -> Response:
 
 # ---------------- Webhook 通知 ----------------
 
-def _webhook_url(raw: Any) -> str:
+def _webhook_url(raw: Any, conn: Any) -> str:
+    """Webhook 地址：只收 http(s)，且默认拒绝回环/链路本地/私网（SSRF 面收口）。"""
     value = require_str(raw, "webhookUrl", 1000)
     parsed = urlparse(value)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise AppError(ErrorCode.PARAM_ERROR, "Webhook 地址必须是 http:// 或 https:// 开头")
-    return value
+    try:
+        return assert_outbound_url(
+            value, allow_private=notification_service.allow_private_webhook(conn)
+        )
+    except BlockedOutboundError as exc:
+        raise AppError(ErrorCode.PARAM_ERROR, str(exc)) from exc
+
+
+def _audit_private_webhook(conn: Any, channel_id: int, name: str, webhook_url: str,
+                           channel_type: str) -> None:
+    """显式放行内网 Webhook 时补一条审计，便于回查「谁开了这个口子」。"""
+    if channel_type == "email" or not webhook_url:
+        return
+    if not notification_service.allow_private_webhook(conn):
+        return
+    if not is_private_outbound_url(webhook_url):
+        return
+    audit(conn, audit_service.AUDIT_ACTION_CONFIG, audit_service.RESOURCE_NOTIFICATION,
+          channel_id, name, {
+              "privateWebhook": True,
+              "host": urlparse(webhook_url).hostname or "",
+          })
 
 
 def _events_of(raw: Any, fallback: list[str] | None = None) -> list[str]:
@@ -906,7 +1160,7 @@ def create_notification() -> Response:
     project_id = optional_int(data.get("projectId"), "projectId")
     _check_project(conn, project_id)
     channel_type = _notification_type(data.get("channelType"))
-    webhook_url = "" if channel_type == "email" else _webhook_url(data.get("webhookUrl"))
+    webhook_url = "" if channel_type == "email" else _webhook_url(data.get("webhookUrl"), conn)
     config = _notification_config(data.get("config"))
     template = _notification_template(data.get("template"))
     _check_notification_shape(channel_type, webhook_url, config)
@@ -927,6 +1181,7 @@ def create_notification() -> Response:
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_NOTIFICATION, new_id,
           name, {"projectId": project_id, "channelType": channel_type})
+    _audit_private_webhook(conn, new_id, name, webhook_url, channel_type)
     return ok(channel_summary(repo.get(new_id) or {}))
 
 
@@ -950,7 +1205,7 @@ def update_notification(pk: str) -> Response:
         payload["project_id"] = project_id
     webhook_url = current.get("webhookUrl") or ""
     if "webhookUrl" in data:
-        webhook_url = "" if channel_type == "email" else _webhook_url(data["webhookUrl"])
+        webhook_url = "" if channel_type == "email" else _webhook_url(data["webhookUrl"], conn)
         payload["webhook_url"] = webhook_url
     if "channelType" in data:
         payload["channel_type"] = channel_type
@@ -974,6 +1229,8 @@ def update_notification(pk: str) -> Response:
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_NOTIFICATION, target,
           str(payload.get("name", row.get("name", "")) or ""), {"fields": sorted(payload.keys())})
+    _audit_private_webhook(conn, target, str(payload.get("name", row.get("name", "")) or ""),
+                           webhook_url, channel_type)
     return ok(channel_summary(repo.get(target) or {}))
 
 
@@ -1211,28 +1468,69 @@ def _truthy(value: Any) -> bool:
     return str(value or "").strip().lower() in ("1", "true", "on", "yes")
 
 
+# 开关自上而下逐级依赖：开放服务 → 允许写入 → 允许执行 → 允许生产执行
+MCP_SWITCHES: dict[str, tuple[str, str]] = {
+    "enabled": ("mcp.enabled", "是否开放 MCP 服务端"),
+    "allowWrite": ("mcp.allow_write", "MCP 是否允许写操作（只落待审区）"),
+    "allowExecute": ("mcp.allow_execute", "MCP 是否允许执行类工具"),
+    "allowProductionExecute": ("mcp.allow_production_execute", "MCP 是否允许在生产环境执行"),
+}
+_MCP_SWITCH_PARENTS: dict[str, str | None] = {
+    "enabled": None,
+    "allowWrite": "enabled",
+    "allowExecute": "allowWrite",
+    "allowProductionExecute": "allowExecute",
+}
+
+
+def _cascaded_switches(raw: dict[str, bool]) -> dict[str, bool]:
+    """上层为关时下层一并收回，直接改库留下的越权组合也不会生效。"""
+    state: dict[str, bool] = {}
+    for key, upstream in _MCP_SWITCH_PARENTS.items():
+        state[key] = raw[key] if upstream is None else (state[upstream] and raw[key])
+    return state
+
+
+def _stored_switches(repo: SysConfigRepository) -> dict[str, bool]:
+    return {key: _truthy(repo.get_value(config_key, "0"))
+            for key, (config_key, _memo) in MCP_SWITCHES.items()}
+
+
 @bp.get("/mcp")
 def get_mcp_settings() -> Response:
     conn = db()
     repo = SysConfigRepository(conn)
     active, token_required = mcp_token_service.state(conn)
     tokens = [mcp_token_service.to_public(row) for row in mcp_token_service.list_tokens(conn)]
+    try:
+        rate_limit = int(str(repo.get_value("mcp.rate_limit_per_min", "120") or 120))
+    except (TypeError, ValueError):
+        rate_limit = 120
     return ok({
-        "enabled": _truthy(repo.get_value("mcp.enabled", "0")),
-        "allowWrite": _truthy(repo.get_value("mcp.allow_write", "0")),
+        **_cascaded_switches(_stored_switches(repo)),
+        "rateLimitPerMin": max(0, rate_limit),
         "hasToken": active is not None,
         "tokenRequired": token_required,
         "tokenPreview": str(active["preview"]) if active is not None else "",
+        "tokenScope": mcp_token_service.scope_of(active),
         "lastUsedAt": str(active["last_used_at"] or "") if active is not None else "",
         "lastClient": str(active["last_client"] or "") if active is not None else "",
         "endpoint": f"{request.host_url.rstrip('/')}/api/v1/mcp",
-        "protocol": "JSON-RPC 2.0 / MCP 2024-11-05",
-        "tools": mcp_service.tool_definitions(),
+        "protocol": mcp_service.PROTOCOL_LABEL,
+        "tools": [
+            {**tool, "kind": mcp_service.tool_kind(str(tool["name"]))}
+            for tool in mcp_service.tool_definitions()
+        ],
+        "resources": mcp_service.resource_list(conn, []),
+        "resourceTemplates": mcp_service.RESOURCE_TEMPLATES,
+        "prompts": mcp_service.prompt_definitions(),
         "tokens": tokens,
         "notes": [
             "只接受本机回环请求；配置令牌后需在请求头携带 Bearer。",
             "令牌明文只在生成或轮换时展示一次，关闭后只能重新轮换。",
             "写工具只落缺陷待审区，需在 AITP 中人工确认后才生成正式缺陷。",
+            "令牌可绑定项目白名单；绑定后工具只能访问这些项目。",
+            "开关逐级依赖：关闭「开放服务」会同时收回写入 / 执行 / 生产执行，重开需逐项确认。",
         ],
     })
 
@@ -1242,14 +1540,31 @@ def save_mcp_settings() -> Response:
     conn = db()
     data = body()
     repo = SysConfigRepository(conn)
-    if "enabled" in data:
-        repo.set_value("mcp.enabled", "1" if data["enabled"] else "0", "bool", "是否开放 MCP 服务端")
-    if "allowWrite" in data:
-        repo.set_value("mcp.allow_write", "1" if data["allowWrite"] else "0", "bool",
-                       "MCP 是否允许写操作（只落待审区）")
+
+    # 关闭上层必须同时收回下层并落库，否则前端只是置灰、重开执行即直接生效。
+    requested = dict(_stored_switches(repo))
+    requested.update({key: _truthy(data[key]) for key in MCP_SWITCHES if key in data})
+    effective = _cascaded_switches(requested)
+
+    written = [key for key, (config_key, memo) in MCP_SWITCHES.items()
+               if _truthy(repo.get_value(config_key, "0")) != effective[key]]
+    for key in written:
+        config_key, memo = MCP_SWITCHES[key]
+        repo.set_value(config_key, "1" if effective[key] else "0", "bool", memo)
+    if "rateLimitPerMin" in data:
+        try:
+            rate_limit = int(str(data["rateLimitPerMin"]))
+        except (TypeError, ValueError) as exc:
+            raise AppError(ErrorCode.PARAM_ERROR, "rateLimitPerMin 必须是整数") from exc
+        if rate_limit < 0 or rate_limit > 100000:
+            raise AppError(ErrorCode.PARAM_ERROR, "rateLimitPerMin 只能在 0~100000 之间（0 = 不限）")
+        repo.set_value("mcp.rate_limit_per_min", str(rate_limit), "int", "MCP 每分钟调用上限")
     commit(conn)
+    fields = list(written)
+    if "rateLimitPerMin" in data:
+        fields.append("rateLimitPerMin")
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_SYSTEM_CONFIG, None,
-          "MCP 服务设置", {"fields": sorted(item for item in ("enabled", "allowWrite") if item in data)})
+          "MCP 服务设置", {"fields": sorted(fields)})
     return get_mcp_settings()
 
 
@@ -1257,16 +1572,21 @@ def save_mcp_settings() -> Response:
 def create_mcp_token() -> Response:
     """生成或轮换 MCP 令牌；明文只在此响应里返回一次。"""
     conn = db()
-    raw, row, rotated = mcp_token_service.create_token(conn)
+    data = request.get_json(silent=True) or {}
+    # 未显式传 projectIds 时继承当前生效令牌的作用域，避免轮换静默放大权限
+    project_ids = data.get("projectIds") if isinstance(data, dict) and "projectIds" in data else None
+    raw, row, rotated = mcp_token_service.create_token(conn, project_ids=project_ids)
     audit(
         conn,
         audit_service.AUDIT_ACTION_UPDATE if rotated else audit_service.AUDIT_ACTION_GENERATE,
         audit_service.RESOURCE_MCP_TOKEN,
         int(row["id"]),
         "轮换 MCP 令牌" if rotated else "生成 MCP 令牌",
-        {"preview": row["preview"], "rotatedFrom": row["rotated_from"]},
+        {"preview": row["preview"], "rotatedFrom": row["rotated_from"],
+         "projectScope": mcp_token_service.scope_of(row)},
     )
-    return ok({"token": raw, "tokenPreview": row["preview"], "id": row["id"], "rotated": rotated})
+    return ok({"token": raw, "tokenPreview": row["preview"], "id": row["id"],
+               "rotated": rotated, "projectScope": mcp_token_service.scope_of(row)})
 
 
 @bp.post("/mcp/tokens/<pk>/disable")

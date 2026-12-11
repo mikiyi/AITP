@@ -12,6 +12,7 @@
           <el-button size="small" :loading="autoRunning" @click="runAutoBackupNow">
             立即执行一次
           </el-button>
+          <el-button size="small" :loading="restoringPlan" @click="restorePlan">恢复默认</el-button>
           <el-button type="primary" size="small" :loading="autoSaving" @click="saveAutoPlan">
             保存计划
           </el-button>
@@ -148,9 +149,12 @@
     <div class="panel panel-pad settings-block">
       <div class="settings-block__head">
         <h3>备份内容</h3>
-        <el-button type="primary" size="small" :loading="shotSaving" @click="saveShotOption">
-          保存
-        </el-button>
+        <div class="settings-block__actions">
+          <el-button size="small" :loading="restoringShot" :disabled="shotSaving" @click="restoreShot">恢复默认</el-button>
+          <el-button type="primary" size="small" :loading="shotSaving" @click="saveShotOption">
+            保存
+          </el-button>
+        </div>
       </div>
       <el-form label-width="150px" class="auto-backup__form">
         <el-form-item label="备份包含缺陷截图">
@@ -238,6 +242,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
 import { Back, Refresh, Upload } from '@element-plus/icons-vue'
 import { settingsApi } from '@/api'
+import { useRestoreDefaults } from '@/composables/useRestoreDefaults'
 import type { AutoBackupForm, AutoBackupPlan, DbBackup } from '@/api/types'
 import { dateTimeText } from '@/utils/format'
 
@@ -275,6 +280,14 @@ const autoForm = ref<AutoBackupForm>({
 })
 const autoSaving = ref(false)
 const autoRunning = ref(false)
+
+/** 自动备份计划整组恢复默认：启用、频率、星期、时间、保留份数、磁盘保留空间。 */
+const { restoring: restoringPlan, restore: restorePlan } =
+  useRestoreDefaults('backup-auto', loadBackups, '自动备份计划')
+
+/** 备份内容单项恢复默认：缺陷截图包含开关回落「不包含」。 */
+const { restoring: restoringShot, restore: restoreShot } =
+  useRestoreDefaults('backup-screenshots', loadShotOption, '备份包含缺陷截图')
 
 const autoStatusType = computed<'success' | 'warning' | 'danger' | 'info'>(() => {
   switch (autoPlan.value?.lastStatus) {

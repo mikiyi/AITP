@@ -10,7 +10,10 @@
     <div class="panel panel-pad settings-block">
       <div class="settings-block__head">
         <h3>JMeter 启动配置</h3>
-        <el-button type="primary" size="small" :loading="saving" :disabled="configLoading" @click="save">保存</el-button>
+        <div class="settings-block__actions">
+          <el-button size="small" :loading="restoring" :disabled="configLoading" @click="restore">恢复默认</el-button>
+          <el-button type="primary" size="small" :loading="saving" :disabled="configLoading" @click="save">保存</el-button>
+        </div>
       </div>
       <p class="muted settings-block__hint">
         性能测试管理里的脚本由本机 JMeter 命令行执行。填写 JMeter 安装根目录（其下有 bin/jmeter 或 bin/jmeter.bat），
@@ -37,6 +40,7 @@
             type="textarea" :rows="2"
             placeholder='JSON，如 {"threads":10,"rampUp":5,"loops":100,"duration":60}；jmx 用 ${__P(threads,...)} 引用'
           />
+          <JsonInputTools v-model="loadModel" />
         </el-form-item>
         <el-form-item label="执行并发上限">
           <el-input-number v-model="concurrency" :min="1" :max="8" />
@@ -62,7 +66,7 @@
         <el-descriptions-item label="当前生效参数">
           {{ runtime.jmeterArgs.length ? runtime.jmeterArgs.join(' ') : '（无）' }}
         </el-descriptions-item>
-        <el-descriptions-item label="运行环境">{{ runtime.platform }}</el-descriptions-item>
+        <el-descriptions-item label="运行环境">{{ platformText(runtime.platform) }}</el-descriptions-item>
       </el-descriptions>
     </div>
 
@@ -85,10 +89,13 @@ import { onActivated, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import RouteSubNav from '@/components/RouteSubNav.vue'
 import { EXEC_TABS } from '@/router/subnav'
 import { automationApi, settingsApi } from '@/api'
+import { useRestoreDefaults } from '@/composables/useRestoreDefaults'
 import type { AutomationRuntime } from '@/api/types'
+import { platformText } from '@/utils/format'
 
 const router = useRouter()
 
@@ -118,6 +125,9 @@ const saving = ref(false)
 const configLoading = ref(false)
 const runtime = ref<AutomationRuntime | null>(null)
 let configLoadVersion = 0
+
+/** 整页恢复默认：JMeter 根目录/参数/负载模型、并发上限、失败转缺陷档位。 */
+const { restoring, restore } = useRestoreDefaults('performance', load, '性能测试管理设置')
 
 async function loadConfigs(): Promise<void> {
   const version = ++configLoadVersion

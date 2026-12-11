@@ -18,7 +18,7 @@ from typing import Any
 
 from flask import Blueprint, request
 
-from ..common.validators import require_str
+from ..common.validators import optional_int, require_str
 from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..repositories.base import dumps, loads
@@ -27,7 +27,7 @@ from ..repositories.sql_script_repo import (
     sql_script_summary,
 )
 from ..repositories.test_env_repo import TestEnvRepository
-from ..services import audit_service, db_checkpoint_service, nav_badge_service
+from ..services import ai_record_service, audit_service, db_checkpoint_service, nav_badge_service
 from .helpers import (
     audit,
     body,
@@ -37,6 +37,7 @@ from .helpers import (
     keyword_of,
     page_args,
     page_payload,
+    project_scope,
     path_int,
     query_filters,
     reject_project_move,
@@ -135,6 +136,14 @@ def _load_env(conn: Any, script_row: dict[str, Any]) -> dict[str, Any] | None:
 @bp.get("/sql-scripts")
 def list_scripts() -> Any:
     conn = db()
+    # 候选列表必须显式声明作用域：带 projectId 只看本项目（含无归属的全局脚本），
+    # 跨项目总览必须显式 scope=all，避免漏传参数时把别的项目资产当成本项目候选。
+    scope = str(request.args.get("scope") or "").strip().lower()
+    if not str(request.args.get("projectId") or "").strip() and scope != "all":
+        raise AppError(
+            ErrorCode.PARAM_ERROR,
+            "缺少 projectId；如需跨项目查看全部脚本，请显式传 scope=all",
+        )
     page_num, page_size = page_args()
     repo = SqlScriptRepository(conn)
     filters = query_filters(FILTERS)
@@ -142,12 +151,26 @@ def list_scripts() -> Any:
     items = [_public(row) for row in page.list]
     # referenced 是计算字段，从请求串里直接读，不走 FILTERS
     ref_param = str(request.args.get("referenced") or "").strip().lower()
-    if ref_param in ("true", "false"):
-        want = ref_param == "true"
-        items = [item for item in items if bool(item["referenced"]) == want]
     payload = page_payload(page)
-    payload["list"] = items
-    payload["total"] = len(items)
+    if ref_param in ("true", "false"):
+        # 引用过滤无法下推 SQL：有序列出全量后过滤，再按页切片，保证 total 与翻页正确
+        want = ref_param == "true"
+        matched = [
+            item
+            for batch in repo.iter_rows(filters, keyword_of() or None)
+            for row in batch
+            for item in [_public(row)]
+            if bool(item["referenced"]) == want
+        ]
+        size = int(payload.get("pageSize") or page_size)
+        offset = (max(1, page_num) - 1) * size
+        payload["list"] = matched[offset:offset + size]
+        # total / pages 统一用「筛选后命中总数」，与 list() 同口径，翻页按同一分母计算
+        payload["total"] = len(matched)
+        payload["pages"] = (len(matched) + size - 1) // size
+    else:
+        payload["list"] = items
+        payload["total"] = page.total
     payload["totalCount"] = repo.count_by_project(filters.get("project_id"))
     return ok(payload)
 
@@ -168,6 +191,13 @@ def create_script() -> Any:
     conn = db()
     data = body()
     name = require_str(data.get("name"), "name", 200)
+    record_id = optional_int(data.get("recordId"), "recordId")
+    project_id = optional_int(data.get("projectId"), "projectId")
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, "sql_script", project_id=project_id,
+    )
+    if existing is not None:
+        return ok(existing)
     payload: dict[str, Any] = {}
     for field in WRITE_FIELDS:
         if field in data and field not in ("projectId", "envId"):
@@ -200,13 +230,16 @@ def create_script() -> Any:
         if TestEnvRepository(conn).get_by_id(int(payload["env_id"])) is None:
             raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "绑定的执行环境不存在")
     script_id = repo.insert(payload)
+    result = _public(repo.get(script_id) or {})
+    ai_record_service.finish_adoption(
+        conn, record_id, "sql_script", result, note=f"采纳为数据库脚本 {script_no}",
+    )
     if ai:
         nav_badge_service.increase_for(conn, "sql_scripts")
     commit(conn)
-    row = repo.get(script_id) or {}
     audit(conn, audit_service.AUDIT_ACTION_CREATE, _AUDIT_RESOURCE, script_id, name,
           {"scriptNo": script_no, "ai": ai})
-    return ok(_public(row))
+    return ok(result)
 
 
 @bp.put("/sql-scripts/<pk>")
@@ -263,6 +296,7 @@ def delete_script(pk: str) -> Any:
     row = repo.get(target)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "数据库脚本不存在")
+    guard_project_scope(row, project_scope(), "数据库脚本")
     refs = repo.refs_of(target)
     repo.soft_delete(target)
     commit(conn)
@@ -326,6 +360,7 @@ def execute_script(pk: str) -> Any:
     row = SqlScriptRepository(conn).get(target)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "数据库脚本不存在")
+    guard_project_scope(row, project_scope(), "数据库脚本")
     if str(row.get("status") or "") != "ready":
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "脚本已停用，先启用再执行")
     data = body() or {}

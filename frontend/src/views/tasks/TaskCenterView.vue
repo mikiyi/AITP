@@ -125,11 +125,11 @@
         </div>
         <div class="detail-block">
           <h4>输入</h4>
-          <pre class="detail-pre">{{ pretty(current.payload) }}</pre>
+          <JsonViewer :value="current.payload" title="输入" />
         </div>
         <div v-if="Object.keys(current.result ?? {}).length" class="detail-block">
           <h4>结果</h4>
-          <pre class="detail-pre">{{ pretty(current.result) }}</pre>
+          <JsonViewer :value="current.result" title="结果" />
         </div>
       </template>
       <template #footer>
@@ -143,6 +143,7 @@
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import JsonViewer from '@/components/JsonViewer.vue'
 import { Refresh, RefreshLeft } from '@element-plus/icons-vue'
 import MetricCard from '@/components/MetricCard.vue'
 import { useAutoQuery } from '@/composables/useAutoQuery'
@@ -185,14 +186,6 @@ function statusType(value: string): 'success' | 'warning' | 'info' | 'danger' {
 
 function isFinished(row: QueueTask): boolean {
   return ['success', 'failed', 'cancelled'].includes(row.status)
-}
-
-function pretty(value: unknown): string {
-  try {
-    return JSON.stringify(value ?? {}, null, 2)
-  } catch {
-    return String(value)
-  }
 }
 
 async function load(): Promise<void> {

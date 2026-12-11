@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import os
 import queue
 import re
 import shlex
@@ -26,6 +27,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -262,19 +264,23 @@ class McpClient:
         self.timeout = float(timeout)
         self._id = 0
         self._tools: list[str] = []
+        self._stderr_tail: list[str] = []
         self._queue: queue.Queue[str] = queue.Queue()
         try:
-            # MCP 协议是 UTF-8 JSON，必须显式指定 encoding：Windows 上 text=True 默认走 GBK，
-            # 子进程输出含非 ASCII 字节会 UnicodeDecodeError 把读循环线程搞死 → 30s 超时假失败。
+            # MCP 协议是 UTF-8 JSON，父子两端都必须用 UTF-8：Windows 上默认走 GBK，
+            # 中文选择器/快照会解码错乱甚至把读循环线程搞死 → 30s 超时假失败。
             self.proc = subprocess.Popen(
                 argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, encoding="utf-8",
                 errors="replace", bufsize=1,
+                env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
             )
         except (OSError, ValueError) as exc:
             raise McpError(f"MCP 服务启动失败：{exc}") from exc
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
+        self._err_reader = threading.Thread(target=self._err_loop, daemon=True)
+        self._err_reader.start()
 
     def _read_loop(self) -> None:
         assert self.proc.stdout is not None
@@ -283,36 +289,81 @@ class McpClient:
             if text:
                 self._queue.put(text)
 
-    def _request(self, method: str, params: dict[str, Any]) -> Any:
-        if self.proc.poll() is not None:
-            raise McpError("MCP 服务进程已退出")
-        self._id += 1
-        message = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}
+    def _err_loop(self) -> None:
+        """抽干 stderr：既不丢失败诊断，也避免子进程写满 64KB 管道后阻塞。"""
+        assert self.proc.stderr is not None
+        for line in self.proc.stderr:
+            text = line.strip()
+            if not text:
+                continue
+            self._stderr_tail.append(text)
+            del self._stderr_tail[:-20]
+
+    def _stderr_hint(self) -> str:
+        if not self._stderr_tail:
+            return ""
+        tail = " | ".join(self._stderr_tail[-3:])
+        return f"（stderr: {tail[:400]}）"
+
+    def _write(self, message: dict[str, Any]) -> None:
         assert self.proc.stdin is not None
         try:
             self.proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
             self.proc.stdin.flush()
         except (OSError, ValueError) as exc:
             raise McpError(f"MCP 写入失败：{exc}") from exc
-        try:
-            line = self._queue.get(timeout=self.timeout)
-        except queue.Empty:
-            raise McpError(f"MCP 响应超时（{self.timeout}s）：{method}")
-        try:
-            response = json.loads(line)
-        except (TypeError, ValueError) as exc:
-            raise McpError(f"MCP 响应不是合法 JSON：{line[:200]}") from exc
-        if isinstance(response, dict) and response.get("error"):
-            err = response["error"]
-            raise McpError(f"MCP 错误：{err.get('message') or err}")
-        return response.get("result") if isinstance(response, dict) else None
+
+    def _notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        """JSON-RPC 通知（无 id）：按规范不等待响应。"""
+        if self.proc.poll() is not None:
+            return
+        self._write({"jsonrpc": "2.0", "method": method, "params": params or {}})
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                return
+
+    def _request(self, method: str, params: dict[str, Any]) -> Any:
+        if self.proc.poll() is not None:
+            raise McpError(f"MCP 服务进程已退出{self._stderr_hint()}")
+        self._id += 1
+        request_id = self._id
+        self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        deadline = time.monotonic() + self.timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                # 迟到的响应一旦留在队列里，会被下一次调用误当成自己的结果。
+                self._drain()
+                raise McpError(f"MCP 响应超时（{self.timeout:g}s）：{method}{self._stderr_hint()}")
+            try:
+                line = self._queue.get(timeout=remaining)
+            except queue.Empty:
+                continue
+            try:
+                response = json.loads(line)
+            except (TypeError, ValueError) as exc:
+                raise McpError(f"MCP 响应不是合法 JSON：{line[:200]}") from exc
+            if not isinstance(response, dict):
+                continue
+            # 通知与上一条超时请求的迟到响应都要跳过；只认本次 id。
+            if response.get("id") != request_id:
+                continue
+            if response.get("error"):
+                err = response["error"]
+                raise McpError(f"MCP 错误：{err.get('message') or err}")
+            return response.get("result")
 
     def initialize(self) -> dict[str, Any]:
         result = self._request("initialize", {
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": "2025-06-18",
             "capabilities": {},
             "clientInfo": {"name": "aitp-exploratory", "version": "1.0"},
         })
+        self._notify("notifications/initialized", {})
         return result if isinstance(result, dict) else {}
 
     def list_tools(self) -> list[str]:
@@ -354,9 +405,18 @@ class McpClient:
 
 
 def _tool_payload(result: Any) -> dict[str, Any]:
-    """MCP tools/call 的 content 块 → 解析后的 JSON 字典。"""
+    """MCP tools/call 的 content 块 → 解析后的 JSON 字典。
+
+    工具级失败用 ``isError=true`` 表达（规范服务器的常见做法），必须当成错误，
+    否则探索步骤会拿着错误文案当正常结果、在空快照上继续判通过。
+    """
     if isinstance(result, dict):
         content = result.get("content")
+        if result.get("isError"):
+            text = ""
+            if isinstance(content, list) and content and isinstance(content[0], dict):
+                text = str(content[0].get("text") or "")
+            raise McpError(f"MCP 工具执行失败：{text[:400] or '未知错误'}")
         if isinstance(content, list) and content:
             first = content[0]
             if isinstance(first, dict) and first.get("type") == "text":

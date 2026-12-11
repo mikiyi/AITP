@@ -10,7 +10,7 @@
 
     <RouteSubNav :items="EXEC_TABS" />
 
-    <div class="panel panel-pad settings-block">
+    <div v-loading="loading" class="panel panel-pad settings-block">
       <div class="settings-block__head">
         <h3>环境清单</h3>
         <span class="muted">首页环境健康监测会按这里配置的目标做本机可达性探测</span>
@@ -20,7 +20,16 @@
         这些信息用于本机健康监测与<strong>只读查询检查点</strong>（接口 db: 断言、场景数据库步骤），不会发给任何大模型。
       </p>
 
-      <el-table v-if="envs.length" :data="envs" border size="small">
+      <el-alert
+        v-if="loadError"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="`环境清单加载失败：${loadError}`"
+      >
+        <el-button link type="primary" @click="load">重试</el-button>
+      </el-alert>
+      <el-table v-else-if="envs.length" :data="envs" border size="small">
         <el-table-column label="环境" min-width="180">
           <template #default="{ row }">
             <div class="env-name">
@@ -76,6 +85,7 @@
           <el-option v-for="item in envs" :key="item.id" :label="item.name" :value="item.id" />
         </el-select>
         <el-input v-model="authForm.role" placeholder="角色，如 admin / user" style="width: 180px" />
+        <el-button link size="small" @click="authForm.role = 'admin'">恢复默认</el-button>
         <el-button type="primary" :loading="authSaving" @click="saveAuthSession">导入登录态</el-button>
       </div>
       <el-input
@@ -163,10 +173,12 @@
         <el-form-item label="环境变量">
           <el-input v-model="form.variablesText" type="textarea" :rows="3"
                     placeholder='JSON，如 {"tenant":"acme"}；注入接口/场景的 {{var}} 占位符' />
+          <JsonInputTools v-model="form.variablesText" />
         </el-form-item>
         <el-form-item label="全局变量">
           <el-input v-model="globalVarsText" type="textarea" :rows="3"
                     placeholder='项目级 JSON 变量，所有环境共享；环境变量优先覆盖' />
+          <JsonInputTools v-model="globalVarsText" />
         </el-form-item>
         <el-form-item label="设为默认">
           <el-switch v-model="form.isDefault" />
@@ -207,6 +219,9 @@
           <el-select v-model="form.db.type" @change="onDbTypeChange">
             <el-option v-for="t in dbTypes" :key="t" :label="dbTypeLabel(t)" :value="t" />
           </el-select>
+          <div class="muted form-hint">
+            检查点查询支持：MySQL/PostgreSQL 协议族（含 OceanBase、TiDB、GBase、金仓、瀚高、OpenGauss、GaussDB、神通）、达梦、ClickHouse、Oracle、SQL Server、SQLite、MongoDB、Redis；Elasticsearch / Cassandra / InfluxDB 及其他类型暂不支持。
+          </div>
         </el-form-item>
         <el-form-item label="主机">
           <el-input v-model="form.db.host" placeholder="数据库主机或 IP" />
@@ -234,6 +249,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
+        <el-button @click="resetForm">恢复默认</el-button>
         <el-button @click="dialogVisible = false">取消</el-button>
         <el-button :loading="probingDraft" @click="probeDraft">试连</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
@@ -247,6 +263,7 @@ import { onActivated, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back, Lock, Plus } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import RouteSubNav from '@/components/RouteSubNav.vue'
 import { EXEC_TABS } from '@/router/subnav'
 import { authSessionApi, testEnvApi, settingsApi } from '@/api'
@@ -256,6 +273,8 @@ import { useAppStore } from '@/stores/app'
 const router = useRouter()
 
 const envs = ref<TestEnv[]>([])
+const loading = ref(false)
+const loadError = ref('')
 const dbTypes = ref<string[]>([])
 const dbTypeLabels = ref<Record<string, string>>({})
 const dbDefaultPorts = ref<Record<string, number>>({})
@@ -326,6 +345,8 @@ function parseVars(text: string): Record<string, string> {
 }
 
 async function load(): Promise<void> {
+  loading.value = true
+  loadError.value = ''
   try {
     const result: TestEnvListResult = await testEnvApi.list()
     envs.value = result.list
@@ -334,7 +355,11 @@ async function load(): Promise<void> {
     dbDefaultPorts.value = result.dbDefaultPorts
     await loadAuthSessions()
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载环境配置失败')
+    // 失败不能落成「还没有环境」，否则会诱导用户重复新建
+    loadError.value = err instanceof Error ? err.message : '加载环境配置失败'
+    ElMessage.error(loadError.value)
+  } finally {
+    loading.value = false
   }
 }
 

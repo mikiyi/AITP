@@ -119,6 +119,19 @@ def read_archive_item_api(pk: str, ref: str) -> Response:
     return ok({"original": original})
 
 
+@bp.post("/archives/<pk>/restore")
+def restore_archive_api(pk: str) -> Response:
+    """把归档包裹里的数据还原回库；不可还原的类型返回 skipped 与原因。"""
+    conn = db()
+    target = path_int(pk)
+    result = retention_service.restore_bundle(conn, target)
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_RESTORE, "archive_bundle", target,
+          f"还原归档 #{target}",
+          {"restored": result["restored"], "skipped": result["skipped"]})
+    return ok(result)
+
+
 @bp.delete("/archives/<pk>")
 def delete_archive_api(pk: str) -> Response:
     """删除归档包裹与索引（不删本机 zip，避免误删；仅移出检索区）。"""

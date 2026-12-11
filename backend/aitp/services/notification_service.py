@@ -14,9 +14,11 @@ import sqlite3
 from email.message import EmailMessage
 from typing import Any
 
+from ..common.net import assert_outbound_url
 from ..common.secret_store import get_store
 from ..common.time_utils import utcnow_iso
 from ..repositories.ci_repo import NOTIFICATION_FAILED, NOTIFICATION_PENDING, NOTIFICATION_SUCCESS, NotificationChannelRepository, NotificationLogRepository, channel_summary
+from ..repositories.sys_config_repo import SysConfigRepository
 from ..repositories.test_run_repo import TestRunRepository, run_summary
 from . import job_queue
 import urllib.error
@@ -53,6 +55,16 @@ SUBSCRIBABLE_EVENTS: tuple[str, ...] = (
 KIND = "notification.webhook"
 MAX_RESPONSE_CHARS = 500
 DEFAULT_TIMEOUT = 10
+
+#: 放行内网 Webhook 的开关（默认关闭）；开启后保存与投递都放行，并在保存时写审计。
+ALLOW_PRIVATE_CONFIG_KEY = "notify.allow_private_webhook"
+
+
+def allow_private_webhook(conn: sqlite3.Connection) -> bool:
+    """读取「是否允许 Webhook 指向内网」开关；未配置或非真值一律按关闭处理。"""
+    raw = SysConfigRepository(conn).get_value(ALLOW_PRIVATE_CONFIG_KEY, "")
+    return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
 
 #: V2.7.0 通知渠道类型：webhook 保留原始 JSON（兼容旧渠道），其余按平台协议组装。
 CHANNEL_TYPES: tuple[str, ...] = ("webhook", "dingtalk", "wecom", "feishu", "email")
@@ -323,8 +335,14 @@ def notify(
     return created
 
 
-def send_webhook(url: str, payload: dict[str, Any], timeout: int = DEFAULT_TIMEOUT) -> tuple[int, str]:
-    """同步 POST 一次；HTTP 非 2xx 抛 ``HTTPError``，网络错误抛 ``URLError``。"""
+def send_webhook(url: str, payload: dict[str, Any], timeout: int = DEFAULT_TIMEOUT,
+                 *, allow_private: bool = False) -> tuple[int, str]:
+    """同步 POST 一次；HTTP 非 2xx 抛 ``HTTPError``，网络错误抛 ``URLError``。
+
+    投递前再次校验目标地址：保存时被放行的内网地址，一旦开关被关掉就立即拒绝，
+    避免「先存下来再翻墙」绕过出口策略。
+    """
+    assert_outbound_url(url, allow_private=allow_private)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         url,
@@ -341,13 +359,14 @@ def send_webhook(url: str, payload: dict[str, Any], timeout: int = DEFAULT_TIMEO
 
 
 def dispatch(channel: dict[str, Any], payload: dict[str, Any],
-             timeout: int = DEFAULT_TIMEOUT) -> tuple[int, str]:
+             timeout: int = DEFAULT_TIMEOUT, *, allow_private: bool = False) -> tuple[int, str]:
     """按渠道类型投递一次：邮件走 SMTP，其余走 HTTP（协议体已在 render_channel 组装）。"""
     subject, text, body = render_channel(channel, payload)
     if normalize_channel_type(channel.get("channel_type")) == "email":
         return send_email(_channel_config(channel), _channel_password(channel),
                           subject, text, timeout)
-    return send_webhook(str(channel.get("webhook_url") or ""), body, timeout)
+    return send_webhook(str(channel.get("webhook_url") or ""), body, timeout,
+                        allow_private=allow_private)
 
 
 def deliver(conn: sqlite3.Connection, log_id: int) -> dict[str, Any]:
@@ -370,14 +389,14 @@ def deliver(conn: sqlite3.Connection, log_id: int) -> dict[str, Any]:
 
     payload = json.loads(str(log.get("payload_json") or "{}"))
     try:
-        http_status, response_text = dispatch(channel, payload)
+        http_status, _ = dispatch(channel, payload,
+                                  allow_private=allow_private_webhook(conn))
     except urllib.error.HTTPError as exc:
         message = f"HTTP {exc.code}"
         repo.update(log_id, {
             "status": NOTIFICATION_FAILED,
             "attempts": attempts,
             "http_status": int(exc.code),
-            "response_text": (exc.read(MAX_RESPONSE_CHARS).decode("utf-8", errors="replace")),
             "error_message": message,
         })
         conn.commit()
@@ -395,7 +414,6 @@ def deliver(conn: sqlite3.Connection, log_id: int) -> dict[str, Any]:
         "status": NOTIFICATION_SUCCESS,
         "attempts": attempts,
         "http_status": http_status,
-        "response_text": response_text,
         "error_message": "",
         "finished_at": utcnow_iso(),
     })
@@ -427,12 +445,12 @@ def send_test(conn: sqlite3.Connection, channel_id: int) -> dict[str, Any]:
         "created_at": utcnow_iso(),
     })
     try:
-        http_status, response_text = dispatch(channel, payload)
+        http_status, _ = dispatch(channel, payload,
+                                  allow_private=allow_private_webhook(conn))
     except urllib.error.HTTPError as exc:
         NotificationLogRepository(conn).update(log_id, {
             "status": NOTIFICATION_FAILED,
             "http_status": int(exc.code),
-            "response_text": exc.read(MAX_RESPONSE_CHARS).decode("utf-8", errors="replace"),
             "error_message": f"HTTP {exc.code}",
             "finished_at": utcnow_iso(),
         })
@@ -447,10 +465,9 @@ def send_test(conn: sqlite3.Connection, channel_id: int) -> dict[str, Any]:
     NotificationLogRepository(conn).update(log_id, {
         "status": NOTIFICATION_SUCCESS,
         "http_status": http_status,
-        "response_text": response_text,
         "finished_at": utcnow_iso(),
     })
-    return {"success": True, "httpStatus": http_status, "message": response_text[:300]}
+    return {"success": True, "httpStatus": http_status, "message": f"HTTP {http_status}"}
 
 
 def notify_run_completed(conn: sqlite3.Connection, run_id: int) -> list[dict[str, Any]]:

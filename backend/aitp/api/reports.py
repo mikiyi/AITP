@@ -19,11 +19,12 @@ from ..repositories.project_repo import ProjectRepository
 from ..repositories.report_repo import ReportRepository
 from ..repositories.test_run_repo import RESULT_LABELS, RUN_FAILED
 from ..services import nav_badge_service
+from ..services import ai_record_service
 from ..services import (audit_service, execution_protocol, report_exporter,
                         report_fragment_service, report_source_service, report_trends)
 from .helpers import (attach_version_codes, audit, body, check_ref_project, commit, db,
-                     guard_project_scope, keyword_of, page_args, page_payload, path_int, query_filters,
-                     reject_project_move, require_project, scope_arg)
+                     guard_project_scope, keyword_of, page_args, page_payload, path_int,
+                     project_scope, query_filters, reject_project_move, require_project, scope_arg)
 
 bp = Blueprint("reports", __name__)
 
@@ -243,6 +244,21 @@ def _build_generated_items(stats: dict[str, Any], project_name: str,
     ]
 
 
+def _apply_template_sections(
+    items: list[dict[str, Any]], sections: list[str],
+) -> list[dict[str, Any]]:
+    """按模板章节过滤并重排；未知章节忽略，全部不匹配时回落默认章节。"""
+    if not sections:
+        return items
+    known = {str(item.get("section")): item for item in items}
+    picked = [known[name] for name in sections if name in known]
+    if not picked:
+        return items
+    for index, item in enumerate(picked):
+        item["sortOrder"] = index
+    return picked
+
+
 # ---------------------------------------------------------------- 失败样本与执行证据（GAP-35）
 
 
@@ -450,16 +466,22 @@ def _run_case_ids_of(raw: Any) -> list[int] | None:
 
 def _failure_samples(
     conn: Any, report_row: dict[str, Any], run_case_ids: list[int] | None = None, *,
-    strict: bool = False,
+    strict: bool = False, sample_limit: int = FAILURE_SAMPLE_LIMIT,
 ) -> dict[str, Any]:
     """报告维度的失败样本快照：范围统计 + 所选子集 + 每条的证据摘要。
 
     ``strict=True``（保存选择时）越界的样本 id 直接报错；读取侧保持宽容——
     报告的版本 / 区间改了、或选中的轮次用例被删，都回落到全量口径，
     不能让「详情打不开」或「导出悄悄丢证据」发生。
+
+    ``sample_limit`` 允许调用方覆盖默认的 50 条展示上限（max 500）。不传时行为完全不变。
+    返回体里的 ``truncated`` 标记本函数是否因 LIMIT 截断了行集——便于前端在 UI 上提示
+    「仅显示前 N 条」，不把截断样本当成"全量"。
     """
     scope = _report_scope(report_row)
-    all_rows, total = _failed_run_case_rows(conn, scope)
+    limit = min(max(1, sample_limit), 500)
+    all_rows, total = _failed_run_case_rows(conn, scope, limit=limit)
+    truncated = (len(all_rows) < total)
     selected = run_case_ids if run_case_ids is not None else _selected_ids(conn, int(report_row["id"] or 0))
     chosen_rows = all_rows
     if selected:
@@ -481,6 +503,7 @@ def _failure_samples(
     return {
         "scope": scope,
         "total": total,
+        "truncated": truncated,
         "selected": sorted(int(row["run_case_id"]) for row in chosen_rows) if selected else [],
         "list": samples,
         "hint": "" if samples else report_exporter.FAILURE_EMPTY_TEXT,
@@ -518,6 +541,7 @@ def get_report(pk: str) -> Response:
     payload["failureTotal"] = failure["total"]
     payload["failureSamples"] = failure["list"]
     payload["failureSelected"] = failure["selected"]
+    payload["failureSampleTruncated"] = failure["truncated"]
     payload["evidenceHint"] = failure["hint"]
     payload["evidenceSection"] = report_exporter.failure_markdown_section(failure["list"])
     return ok(payload)
@@ -536,11 +560,16 @@ def list_failure_samples(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "报告不存在")
     guard_project_scope(row, scope_arg(), "报告")
-    failure = _failure_samples(conn, row, _run_case_ids_of(request.args.get("runCaseIds")))
+    sample_limit = require_int(request.args.get("sampleLimit"), "sampleLimit", FAILURE_SAMPLE_LIMIT)
+    failure = _failure_samples(
+        conn, row, _run_case_ids_of(request.args.get("runCaseIds")),
+        sample_limit=sample_limit,
+    )
     return ok({
         "reportId": target,
         "scope": failure["scope"],
         "total": failure["total"],
+        "truncated": failure["truncated"],
         "selected": failure["selected"],
         "list": failure["list"],
         "evidenceCount": sum(1 for item in failure["list"] if item["hasEvidence"]),
@@ -900,6 +929,10 @@ def insert_report_fragment(pk: str) -> Response:
     conn = db()
     data = body()
     target = path_int(pk)
+    report = ReportRepository(conn).get(target)
+    if not report:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "报告不存在")
+    guard_project_scope(report, project_scope(data), "报告")
     fragment_id = require_int(data.get("fragmentId"), "fragmentId")
     result = report_fragment_service.insert_into_report(
         conn, target, fragment_id, optional_str(data.get("operator"), "operator", 64) or ""
@@ -914,6 +947,10 @@ def insert_report_fragment(pk: str) -> Response:
 def remove_report_fragment(pk: str, fragment_id: int) -> Response:
     conn = db()
     target = path_int(pk)
+    report = ReportRepository(conn).get(target)
+    if not report:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "报告不存在")
+    guard_project_scope(report, project_scope(), "报告")
     result = report_fragment_service.remove_from_report(conn, target, fragment_id)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_REPORT, target, "",
@@ -1098,6 +1135,18 @@ def generate_report() -> Response:
     report_type = check_choice(data.get("reportType"), REPORT_TYPE, "reportType", "summary") or "summary"
     project_row = ProjectRepository(conn).get(project_id)
     project_name = str((project_row or {}).get("name") or f"项目 {project_id}")
+    template_id = optional_int(data.get("templateId"), "templateId")
+    template_sections: list[str] = []
+    if template_id:
+        from ..repositories.report_repo import ReportTemplateRepository
+
+        template = ReportTemplateRepository(conn).get(int(template_id))
+        if template is None or not int(template.get("is_active") or 0):
+            raise AppError(ErrorCode.PARAM_ERROR, "报告模板不存在或已停用")
+        template_sections = [
+            str(item) for item in (loads(template.get("sections_json"), []) or [])
+            if isinstance(item, str)
+        ]
     source_type = report_source_service.normalize(data.get("sourceType"))
     source_id = optional_int(data.get("sourceId"), "sourceId")
     source_run_id = optional_int(data.get("sourceRunId"), "sourceRunId")
@@ -1113,7 +1162,8 @@ def generate_report() -> Response:
         stats = source["stats"]
     else:
         stats = _project_stats(conn, project_id)
-    items = _build_generated_items(stats, project_name, source)
+    items = _apply_template_sections(_build_generated_items(stats, project_name, source),
+                                     template_sections)
     default_title = (f"{project_name} {source['sourceLabel']} 测试报告" if source
                      else f"{project_name} 测试报告")
     title = (optional_str(data.get("title"), "title", 500) or default_title)[:500]
@@ -1140,7 +1190,7 @@ def generate_report() -> Response:
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_REPORT, new_id, title,
           {"source": "generate", "sections": len(items),
-           "sourceType": source_type, "sourceId": source_id})
+           "sourceType": source_type, "sourceId": source_id, "templateId": template_id})
     result = _to_public(repo.get_detail(new_id) or {})
     result["items"] = repo.list_items(new_id)
     result["knowledgeRefs"] = _knowledge_refs(conn, new_id)
@@ -1157,6 +1207,12 @@ def adopt_report() -> Response:
     report_type = check_choice(data.get("reportType"), REPORT_TYPE, "reportType", "summary") or "summary"
     content = optional_str(data.get("content"), "content", 500000) or ""
     sections = report_exporter.parse_sections(content)
+    record_id = optional_int(data.get("recordId"), "recordId")
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, "report", project_id=project_id,
+    )
+    if existing is not None:
+        return ok(existing)
 
     repo = ReportRepository(conn)
     new_id = repo.insert({
@@ -1183,11 +1239,14 @@ def adopt_report() -> Response:
             }
             for index, section in enumerate(sections)
         ])
+    result = _to_public(repo.get_detail(new_id) or {})
+    result["items"] = repo.list_items(new_id)
+    result["knowledgeRefs"] = _knowledge_refs(conn, new_id)
+    ai_record_service.finish_adoption(
+        conn, record_id, "report", result, note=f"采纳为报告 #{new_id}",
+    )
     nav_badge_service.increase_for(conn, "reports")
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_REPORT, new_id, title,
           {"source": "ai_adopt", "sections": len(sections)})
-    result = _to_public(repo.get_detail(new_id) or {})
-    result["items"] = repo.list_items(new_id)
-    result["knowledgeRefs"] = _knowledge_refs(conn, new_id)
     return ok(result)

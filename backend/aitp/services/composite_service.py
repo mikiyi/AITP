@@ -16,7 +16,12 @@ import sqlite3
 from collections.abc import Callable
 from typing import Any
 
-from ..ai.capability_codes import CAP_COMPOSITE, label_of, spec_of
+from ..ai.capability_codes import (
+    CAP_COMPOSITE,
+    label_of,
+    spec_of,
+    upstream_variables_of,
+)
 from ..ai.masking import info_from_counts
 from ..common.time_utils import utcnow_iso
 from ..errors import AppError, ErrorCode
@@ -25,6 +30,7 @@ from ..repositories.ai_record_repo import AIRecordRepository
 from ..repositories.ai_session_repo import AITaskRepository
 from ..repositories.ai_step_repo import AIStepRepository, step_summary
 from ..repositories.base import dumps
+from ..repositories.module_repo import ModuleRepository
 from . import ai_record_service, lab_service
 
 #: 父任务类型
@@ -94,11 +100,14 @@ def _missing_variables(prompt_code: str, variables: dict[str, Any]) -> list[str]
     return missing
 
 
-def _validate_steps(steps: list[dict[str, Any]]) -> None:
+def _validate_steps(steps: list[dict[str, Any]], *, chain: bool = False) -> None:
     """执行前体检：能力存在、必填变量齐全。
 
     两条入口（直接跑流水线、按编排入口跑）都走这道校验，
     保证「缺料」在开跑前就被指出来，而不是跑到一半才失败。
+
+    `chain=True` 表示第二步起会接力上一步产出：白名单里的变量由运行时填充，
+    这里不能再报缺失，否则用户开了接力开关反而被拦在门外。
     """
     for index, step in enumerate(steps, start=1):
         capability = str(step.get("capability") or "")
@@ -107,6 +116,9 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
             raise AppError(ErrorCode.PARAM_ERROR, f"steps[{index}] 的能力不存在：{capability}")
         variables = step.get("variables") or {}
         missing = _missing_variables(spec.prompt_code, variables)
+        if chain and index > 1:
+            relayed = set(upstream_variables_of(capability))
+            missing = [name for name in missing if name not in relayed]
         if missing:
             raise AppError(
                 ErrorCode.PARAM_ERROR,
@@ -115,7 +127,7 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
             )
 
 
-def normalize_steps(raw: Any) -> list[dict[str, Any]]:
+def normalize_steps(raw: Any, *, chain: bool = False) -> list[dict[str, Any]]:
     """校验并规整前端传来的步骤表。
 
     校验放在执行前：能力不存在、必填变量没给，都在开跑之前就拦下来，
@@ -145,8 +157,70 @@ def normalize_steps(raw: Any) -> list[dict[str, Any]]:
             "moduleId": item.get("moduleId"),
             "variables": {str(k): v for k, v in variables.items()},
         })
-    _validate_steps(steps)
+    _validate_steps(steps, chain=chain)
     return steps
+
+
+def _reuse_outputs(
+    conn: sqlite3.Connection,
+    retry_of: int,
+    steps: list[dict[str, Any]],
+    project_id: int | None,
+) -> dict[int, dict[str, Any]]:
+    """取出上一次执行里已成功步骤的全文产出，供「只重跑失败步」复用。
+
+    前端拿到的轨迹只有 200 字摘要，真接力需要完整产出，所以只能由后端从
+    子任务的 `result_json.output` 取。步骤被改过就不再复用：顺序/能力对不上
+    时明显是另一条流水线，硬套旧产出只会把错的内容喂给后面的步骤。
+    """
+    previous = AITaskRepository(conn).get_detail(int(retry_of))
+    if not previous:
+        raise AppError(ErrorCode.PARAM_ERROR, "上一次执行不存在，无法只重跑失败步骤")
+    if str(previous.get("task_type") or "") != COMPOSITE_TASK:
+        raise AppError(ErrorCode.PARAM_ERROR, "只能复用顺序执行任务的产出")
+    previous_project = previous.get("project_id")
+    if (project_id is not None and previous_project is not None
+            and int(previous_project) != int(project_id)):
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "上一次执行属于其它项目，无法复用其产出")
+    previous_steps = (previous.get("result") or {}).get("steps") or []
+    if len(previous_steps) != len(steps):
+        raise AppError(
+            ErrorCode.PARAM_ERROR,
+            "步骤数量与上次执行不一致，无法只重跑失败步骤，请整体重新执行",
+        )
+    by_order: dict[int, dict[str, Any]] = {}
+    for item in previous_steps:
+        if isinstance(item, dict):
+            by_order[int(item.get("order") or 0)] = item
+    for index, step in enumerate(steps, start=1):
+        row = by_order.get(index)
+        if row is None or str(row.get("capability")) != str(step["capability"]):
+            raise AppError(
+                ErrorCode.PARAM_ERROR,
+                f"第 {index} 步与上次执行不一致，无法只重跑失败步骤，请整体重新执行",
+            )
+    task_repo = AITaskRepository(conn)
+    reused: dict[int, dict[str, Any]] = {}
+    for index, row in by_order.items():
+        if str(row.get("status")) != "success":
+            continue
+        child_id = int(row.get("taskId") or 0)
+        if not child_id:
+            continue
+        child = task_repo.get_detail(child_id) or {}
+        output = str((child.get("result") or {}).get("output") or "")
+        if not output:
+            continue
+        reused[index] = {
+            "output": output,
+            "recordId": int(row.get("recordId") or 0) or None,
+            "taskId": child_id,
+            "model": str(row.get("model") or ""),
+            "modelLabel": str(row.get("modelLabel") or row.get("model") or ""),
+            "latencyMs": row.get("latencyMs"),
+            "reviewRequired": bool(row.get("reviewRequired")),
+        }
+    return reused
 
 
 def run_composite(
@@ -162,24 +236,45 @@ def run_composite(
     continue_on_error: bool = False,
     variable_resolver: Callable[[dict[str, Any], dict[int, str]], dict[str, Any]] | None = None,
     step_success_hook: Callable[[dict[str, Any], Any], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    chain: bool = False,
+    progress_hook: Callable[[int, int], None] | None = None,
+    retry_of: int | None = None,
 ) -> dict[str, Any]:
     """按顺序跑一条能力流水线，返回父任务与每一步的结果。
 
     `variable_resolver` / `step_success_hook` 是 V2.9.0 需求流水线的扩展点：
     前者在每步执行前把 `{{steps.N.output}}`、`artifact:*` 解析成真实输入；
     后者在模型成功返回后立即落步骤产物。普通顺序执行不传这两个回调，行为不变。
+
+    `chain=True` 是自由编排的「接力执行」开关：第二步起，把上一步产出填进
+    `UPSTREAM_VARIABLES` 白名单里且用户没手填的变量；手填值永远优先。
+
+    `progress_hook(done, total)` 用于长任务队列汇报进度，每跑完一步回调一次。
+
+    `retry_of` 是「只重跑失败步」：复用上一次执行里成功步骤的全文产出（不重新
+    调用模型、不重复计费），只执行失败与跳过的步骤；复用产出同样参与接力，
+    否则后续步骤会拿不到上一步输入。
     """
-    _validate_steps(steps)
+    _validate_steps(steps, chain=chain)
+    # 复用映射必须在建父任务之前算：步骤对不上要直接报错，不能留下空的任务壳
+    reused = _reuse_outputs(conn, retry_of, steps, project_id) if retry_of else {}
     task_repo = AITaskRepository(conn)
     step_repo = AIStepRepository(conn)
+    # 节点可能已被删除（历史编排/工作台入口存的是旧 id）：收敛成「无绑定」继续跑，
+    # 否则每一步都会在能力绑定解析处报「功能点不存在」。
+    module_repo = ModuleRepository(conn)
+    inherited_module_id = module_repo.active_id(module_id, project_id)
 
     parent_task_id = task_repo.start(
         COMPOSITE_TASK,
         session_id=session_id,
         profile_id=profile_id,
-        module_id=module_id,
+        module_id=inherited_module_id,
+        # 顺序执行的产物必须带项目归属，否则按项目过滤的待审池和统计都查不到
+        project_id=project_id,
         capability=COMPOSITE_CAPABILITY,
-        request_json=dumps({"steps": steps, "title": title}),
+        request_json=dumps({"steps": steps, "title": title, "retryOf": retry_of}),
     )
     conn.commit()
 
@@ -196,12 +291,47 @@ def run_composite(
         variables = dict(step.get("variables") or {})
         if variable_resolver is not None:
             variables = variable_resolver(step, step_outputs)
-        step_module_id = step.get("moduleId") or module_id
+        if chain and index > 1:
+            # 接力执行：只填白名单字段，且只在用户没手填时填——手填永远优先。
+            upstream_output = step_outputs.get(index - 1, "")
+            if upstream_output:
+                for name in upstream_variables_of(capability):
+                    if not str(variables.get(name, "") or "").strip():
+                        variables[name] = upstream_output
+        step_module_id = module_repo.active_id(
+            step.get("moduleId") or inherited_module_id, project_id
+        )
         step_name = str(step.get("name") or label_of(capability))
+
+        # 只重跑失败步：已成功的步骤沿用上次产出，不新建子任务、不调模型、不重复计费
+        if index in reused:
+            item = reused[index]
+            reused_output = str(item["output"])
+            step_outputs[index] = reused_output
+            outputs.append(f"【{step_name}】\n{reused_output}")
+            trajectories.append({
+                "order": index,
+                "capability": capability,
+                "label": label_of(capability),
+                "stepName": step_name,
+                "status": "success",
+                "reused": True,
+                "taskId": item["taskId"],
+                "recordId": item["recordId"],
+                "model": item["model"],
+                "modelLabel": item["modelLabel"],
+                "latencyMs": item["latencyMs"],
+                "summary": _summarize(reused_output),
+                "reviewRequired": item["reviewRequired"],
+            })
+            if progress_hook is not None:
+                progress_hook(index, len(steps))
+            continue
 
         # 每一步边界重读父任务状态：用户在别的请求里点了取消，
         # 这里就得停下来，否则剩下的步骤会继续跑、继续计费。
-        if str((task_repo.get(parent_task_id) or {}).get("status")) == "cancelled":
+        if (str((task_repo.get(parent_task_id) or {}).get("status")) == "cancelled"
+                or (cancel_check is not None and cancel_check())):
             error_message = "用户取消"
             break
 
@@ -210,6 +340,7 @@ def run_composite(
             session_id=session_id,
             profile_id=profile_id,
             module_id=step_module_id,
+            project_id=project_id,
             parent_id=parent_task_id,
             capability=capability,
             request_json=dumps(variables),
@@ -251,6 +382,8 @@ def run_composite(
             })
             failed = True
             error_message = message
+            if progress_hook is not None:
+                progress_hook(index, len(steps))
             if not continue_on_error:
                 break
             continue
@@ -261,7 +394,8 @@ def run_composite(
             model=result.model,
             latency_ms=result.latency_ms,
         )
-        task_repo.finish(child_task_id, "success", {
+        # 模型跑完 ≠ 审核通过：需人工复核的子任务终态写 awaiting_review（迁移 096 口径）
+        task_repo.finish(child_task_id, "awaiting_review" if result.review_required else "success", {
             "output": result.output,
             "model": result.model,
             "usage": result.usage,
@@ -307,15 +441,21 @@ def run_composite(
             "taskId": child_task_id,
             "recordId": record_id,
             "model": result.model,
+            "modelLabel": result.model_label or result.model,
             "latencyMs": result.latency_ms,
             "summary": _summarize(result.output),
             "reviewRequired": result.review_required,
         })
         conn.commit()
+        if progress_hook is not None:
+            progress_hook(index, len(steps))
 
     # 取消可能发生在最后一步执行期间：收尾前再读一次父任务状态，
     # 否则会把用户明确叫停的流水线写成 success。
-    if not failed and str((task_repo.get(parent_task_id) or {}).get("status")) == "cancelled":
+    if not failed and (
+        str((task_repo.get(parent_task_id) or {}).get("status")) == "cancelled"
+        or (cancel_check is not None and cancel_check())
+    ):
         error_message = "用户取消"
 
     skipped = len(steps) - len(trajectories)

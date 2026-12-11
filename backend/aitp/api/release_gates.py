@@ -9,7 +9,10 @@ from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..repositories.release_gate_repo import ReleaseGateRepository, gate_summary
 from ..services import audit_service, notification_service, release_gate_service
-from .helpers import attach_version_codes, audit, body, commit, db, keyword_of, page_args, page_payload, path_int, query_filters
+from .helpers import (
+    attach_version_codes, audit, body, commit, db, guard_project_scope, keyword_of,
+    page_args, page_payload, path_int, project_scope, query_filters, scope_arg,
+)
 
 bp = Blueprint("release_gates", __name__)
 
@@ -35,6 +38,12 @@ def list_gates() -> Response:
     return ok(payload)
 
 
+@bp.get("/threshold-defaults")
+def threshold_defaults() -> Response:
+    """发布准入六项阈值的后端默认值，供「恢复默认」读取，避免前端另存一份常量。"""
+    return ok(release_gate_service.DEFAULT_THRESHOLDS)
+
+
 @bp.get("/<pk>")
 def get_gate(pk: str) -> Response:
     conn = db()
@@ -42,6 +51,7 @@ def get_gate(pk: str) -> Response:
     row = repo.get_detail(path_int(pk))
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "发布准入记录不存在")
+    guard_project_scope(row, scope_arg(), "发布准入记录")
     payload = gate_summary(row)
     return ok(attach_version_codes(conn, [payload])[0])
 
@@ -94,6 +104,7 @@ def delete_gate(pk: str) -> Response:
     row = repo.get_detail(target)
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "发布准入记录不存在")
+    guard_project_scope(row, project_scope(), "发布准入记录")
     repo.soft_delete(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_RELEASE_GATE, target,

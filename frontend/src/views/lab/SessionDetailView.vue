@@ -8,7 +8,14 @@
       </div>
     </div>
 
-    <div v-loading="loading" class="panel panel-pad session-panel">
+    <el-empty
+      v-if="!loading && notFound"
+      description="会话不存在，可能已被删除"
+    >
+      <el-button @click="router.push('/lab/sessions')">回到列表</el-button>
+    </el-empty>
+
+    <div v-if="!notFound" v-loading="loading" class="panel panel-pad session-panel">
       <el-empty v-if="!loading && !messages.length" description="该会话没有消息" />
       <div v-for="message in messages" :key="message.id" class="session-message">
         <div class="session-message__head">
@@ -36,6 +43,7 @@ import { ElMessage } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import { labApi } from '@/api'
+import { ApiError, ErrorCode } from '@/api/request'
 import type { AiMessage, AiSession } from '@/api/types'
 import { dateTimeText } from '@/utils/format'
 import { useLabStore } from '@/stores/lab'
@@ -45,6 +53,7 @@ const router = useRouter()
 const labStore = useLabStore()
 
 const loading = ref(false)
+const notFound = ref(false)
 const session = ref<AiSession | null>(null)
 const messages = ref<AiMessage[]>([])
 
@@ -56,7 +65,11 @@ onMounted(async () => {
     session.value = detail
     messages.value = detail.messages ?? []
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载会话失败')
+    if (err instanceof ApiError && err.code === ErrorCode.RESOURCE_NOT_FOUND) {
+      notFound.value = true
+    } else {
+      ElMessage.error(err instanceof Error ? err.message : '加载会话失败')
+    }
   } finally {
     loading.value = false
   }

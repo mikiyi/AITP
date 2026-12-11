@@ -106,7 +106,7 @@
             {{ record.latencyMs != null ? `${record.latencyMs} ms` : '-' }}
           </el-descriptions-item>
         </el-descriptions>
-        <pre v-if="hasInput" class="record-pre">{{ prettyInput }}</pre>
+        <JsonViewer v-if="hasInput" :value="prettyInput" title="输入参数" />
         <p v-else class="muted">本次执行没有记录输入变量。</p>
       </div>
 
@@ -157,6 +157,19 @@
           <el-table-column label="分" width="80" align="right">
             <template #default="scope">
               {{ scope.row.score != null ? Math.round(scope.row.score * 100) : '-' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="来源" width="110">
+            <template #default="scope">
+              <el-tag
+                v-if="scope.row.source"
+                size="small"
+                effect="plain"
+                :type="scope.row.source === 'ai' ? 'success' : scope.row.source === 'fallback' ? 'warning' : 'info'"
+              >
+                {{ routeSourceText(scope.row.source) }}
+              </el-tag>
+              <span v-else class="muted">-</span>
             </template>
           </el-table-column>
           <el-table-column prop="reason" label="理由" min-width="220" />
@@ -232,10 +245,18 @@
             />
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" :loading="submitting" @click="submitReview">
+            <el-button
+              type="primary"
+              :loading="submitting"
+              :disabled="record.reviewStatus !== 'pending'"
+              @click="submitReview"
+            >
               提交复核结论
             </el-button>
-            <span v-if="record.reviewedAt" class="muted" style="margin-left: 12px">
+            <span v-if="record.reviewStatus !== 'pending'" class="muted" style="margin-left: 12px">
+              该记录已{{ record.reviewStatus === 'rejected' ? '驳回' : '审核通过' }}（终态，不能翻案；需要改结论请重新生成新记录）
+            </span>
+            <span v-else-if="record.reviewedAt" class="muted" style="margin-left: 12px">
               最近复核：{{ record.reviewedAt }}
             </span>
           </el-form-item>
@@ -251,6 +272,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
+import JsonViewer from '@/components/JsonViewer.vue'
 import { recordApi } from '@/api'
 import type { AiRecord, AiRecordMissing } from '@/api/types'
 import { dateTimeText, riskLevelTagType as riskTagType, riskLevelText as riskText } from '@/utils/format'
@@ -329,6 +351,16 @@ const usageEntries = computed(() =>
     value: typeof value === 'object' ? JSON.stringify(value) : String(value),
   })),
 )
+
+/** 路由出处：模型判断和关键词兜底的可信度不一样，产物页要能看出来。 */
+function routeSourceText(source: string): string {
+  const labels: Record<string, string> = {
+    ai: '模型判断',
+    fallback: '关键词兜底',
+    manual: '手动指定',
+  }
+  return labels[source] || source
+}
 
 function stepStatusText(status: string): string {
   const labels: Record<string, string> = {

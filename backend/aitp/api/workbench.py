@@ -41,13 +41,13 @@ QUICK_ENTRY_LIMIT = 10
 
 def _all_shortcuts() -> list[dict[str, Any]]:
     items = [
-        {"key": "modules", "label": "功能点", "path": "/settings/modules", "group": "结构"},
+        {"key": "modules", "label": "功能点", "path": "/assets/nodes", "group": "结构"},
         {"key": "cases", "label": "测试用例", "path": "/test-cases", "group": "资产"},
         {"key": "bugs", "label": "缺陷", "path": "/bugs", "group": "资产"},
         {"key": "knowledge", "label": "知识库", "path": "/knowledge", "group": "资产"},
         {"key": "reports", "label": "测试报告", "path": "/reports", "group": "资产"},
         {"key": "requirements", "label": "需求", "path": "/requirements", "group": "资产"},
-        {"key": "settings", "label": "操作日志", "path": "/settings", "group": "系统"},
+        {"key": "settings", "label": "操作日志", "path": "/audit-logs", "group": "系统"},
     ]
     for code, spec in CAPABILITIES.items():
         items.append({
@@ -368,6 +368,18 @@ def publish_entry(pk: str) -> Response:
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_WORKBENCH_ENTRY,
           target, str(detail.get("name") or ""), {"version": detail.get("version")})
+    return ok(entry_summary(detail))
+
+
+@bp.post("/entries/<pk>/archive")
+def archive_entry(pk: str) -> Response:
+    """归档编排：草稿与已发布都可归档，归档后锁定编辑，可在状态筛选「已归档」中找回。"""
+    conn = db()
+    target = path_int(pk)
+    detail = workbench_service.archive_entry(conn, target)
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_TRANSITION, audit_service.RESOURCE_WORKBENCH_ENTRY,
+          target, str(detail.get("name") or ""), {"status": "archived"})
     return ok(entry_summary(detail))
 
 

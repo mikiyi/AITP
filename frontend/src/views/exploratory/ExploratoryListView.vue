@@ -4,7 +4,7 @@
       <h2 class="page-title">Web 探索性测试</h2>
       <div class="toolbar" style="margin: 0">
         <ProjectSwitcher />
-        <el-button :icon="Setting" @click="router.push('/settings/exploratory')">探索设置</el-button>
+        <el-button :icon="Setting" @click="router.push('/environments/exploratory')">探索设置</el-button>
         <el-button :icon="Refresh" @click="load">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">新建探索</el-button>
       </div>
@@ -71,7 +71,9 @@
 
       <div class="pager">
         <el-pagination v-model:current-page="page.pageNum" v-model:page-size="page.pageSize"
-                       :total="page.total" layout="total, prev, pager, next" @current-change="load" />
+                       :total="page.total" :page-sizes="[10, 20, 50, 100]"
+                       layout="total, sizes, prev, pager, next" @current-change="load"
+                       @size-change="onPageSizeChange" />
       </div>
     </div>
 
@@ -97,10 +99,10 @@
             <el-table-column label="动作" width="150">
               <template #default="scope">
                 <el-select v-model="scope.row.action" size="small">
-                  <el-option label="导航 navigate" value="navigate" />
-                  <el-option label="点击 click" value="click" />
-                  <el-option label="输入 type" value="type" />
-                  <el-option label="快照 snapshot" value="snapshot" />
+                  <el-option label="导航" value="navigate" />
+                  <el-option label="点击" value="click" />
+                  <el-option label="输入" value="type" />
+                  <el-option label="快照" value="snapshot" />
                 </el-select>
               </template>
             </el-table-column>
@@ -181,6 +183,11 @@ async function loadMeta(): Promise<void> {
     statusOptions.value = meta.statuses
     driverOptions.value = meta.drivers
   } catch { /* 枚举失败不阻塞列表 */ }
+}
+
+function onPageSizeChange(): void {
+  page.pageNum = 1
+  void load()
 }
 
 async function load(): Promise<void> {

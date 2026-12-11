@@ -65,6 +65,59 @@ class Api:
         return result
 
 
+def _menu_entry_groups(menu: str) -> dict[str, str]:
+    """从 MENU_NODES 取「导航入口 path -> 所属分组 key」，一级直达项分组为空串。"""
+    mapping: dict[str, str] = {}
+    key = ""
+    for line in menu.splitlines():
+        group = re.match(r"\s*key: '([\w-]+)',", line)
+        if group:
+            key = group.group(1)
+            continue
+        item = re.match(r"\s*type: 'item', path: '([^']+)',", line)
+        if item:
+            key = ""
+            mapping[item.group(1)] = key
+            continue
+        entry = re.match(r"\s*\{ path: '([^']+)', title:", line)
+        if entry:
+            mapping[entry.group(1)] = key
+    return mapping
+
+
+def _routed_paths(router: str) -> set[str]:
+    return set(re.findall(r"\n    path: '([^']+)',", router))
+
+
+def _settings_prefix_matches_menu(router: str, menu: str) -> bool:
+    """「设置」分组的入口、导航入口、路由表三处的 /settings 前缀口径必须完全一致。"""
+    routed = {path for path in _routed_paths(router) if path.startswith("/settings")}
+    entries = _menu_entry_groups(menu)
+    grouped = {path for path, group in entries.items() if group == "settings"}
+    prefixed = {path for path in entries if path.startswith("/settings")}
+    return routed == grouped == prefixed
+
+
+def _segment_matches(entry: str, route: str) -> bool:
+    if not route.startswith(":"):
+        return entry == route
+    options = route[route.index("(") + 1:route.index(")")] if "(" in route else ""
+    return not options or entry in options.split("|")
+
+
+def _menu_entries_resolve(router: str, menu: str) -> list[str]:
+    """返回导航里指向不存在路由的入口，用于兜住改路径时只改一处的漏网。"""
+    routed = [path.split("/") for path in _routed_paths(router)]
+    return sorted(
+        path for path in _menu_entry_groups(menu)
+        if not any(
+            len(path.split("/")) == len(pattern)
+            and all(_segment_matches(entry, route) for entry, route in zip(path.split("/"), pattern))
+            for pattern in routed
+        )
+    )
+
+
 def build_app(workdir: pathlib.Path) -> Flask:
     db_path = workdir / "usability.db"
     init_db(db_path)
@@ -101,7 +154,10 @@ def section_backend(api: Api, conn: sqlite3.Connection) -> None:
                ErrorCode.PARAM_ERROR, {"status": "passed"})
 
     scenario = api.data("POST", f"{V1}/api-scenarios", {
-        "projectId": pid, "name": "停用场景", "scenarioType": "api", "status": "disabled", "steps": [],
+        "projectId": pid, "name": "停用场景", "scenarioType": "api", "status": "disabled",
+        # 场景保存要求至少一步；这里只验证「停用不能执行」，步骤不会跑到
+        "steps": [{"name": "占位", "type": "interface",
+                   "extra": {"请求方式": "GET", "接口URL": "/health"}}],
     })
     api.expect("停用场景不能绕过页面直接执行", "POST",
                f"{V1}/api-scenarios/{int(scenario['id'])}/run?projectId={pid}",
@@ -138,7 +194,7 @@ def section_backend(api: Api, conn: sqlite3.Connection) -> None:
           str(normal)[:180])
     check("已撤销知识有独立恢复入口", revoked_id in {int(row["id"]) for row in revoked["list"]},
           str(revoked)[:180])
-    api.data("POST", f"{V1}/knowledge/articles/{revoked_id}/restore")
+    api.data("POST", f"{V1}/knowledge/articles/{revoked_id}/restore?projectId={pid}")
     after_restore = api.data("GET", f"{V1}/knowledge/articles?projectId={pid}&pageSize=50")
     check("恢复后知识重新进入正式库", revoked_id in {int(row["id"]) for row in after_restore["list"]},
           str(after_restore)[:180])
@@ -160,6 +216,99 @@ def section_backend(api: Api, conn: sqlite3.Connection) -> None:
     api.data("POST", f"{V1}/test-runs/{run_id}/complete?projectId={pid}", {})
     api.expect("已完成轮次结果保持冻结", "PUT", f"{V1}/test-runs/{run_id}/cases/{run_case_id}?projectId={pid}",
                ErrorCode.ILLEGAL_OPERATION, {"result": "failed"})
+
+    # 接力执行口径：关掉时第二步按缺必填阻断，打开时该必填由上游产出填充
+    pair = ["testpoint_generation", "case_generation"]
+    plain = api.data("POST", f"{V1}/lab/preflight", {"capabilities": pair})
+    chained = api.data("POST", f"{V1}/lab/preflight", {"capabilities": pair, "chain": True})
+    check("未开接力时第二步按缺必填阻断",
+          "requirement" in plain["tasks"][1]["missing"], str(plain["tasks"][1]["missing"]))
+    second = chained["tasks"][1]
+    check("开启接力后第二步由上游产出填充",
+          "requirement" in second["fromUpstream"]
+          and "requirement" not in second["missing"]
+          and "projectName" in second["missing"],
+          str(second))
+
+    # 功能点路由必须跟着项目走：没选项目就不做匹配，也不替用户挑一个项目
+    no_project = api.data("POST", f"{V1}/lab/route", {
+        "text": "支付回调重复推送导致金额翻倍", "topK": 3,
+    })
+    check("未选项目时不做功能点路由", not no_project.get("moduleRoutes"),
+          str(no_project.get("moduleRoutes"))[:200])
+    check("能力与功能点路由来源分开回传",
+          no_project.get("capabilitySource") == "fallback"
+          and no_project.get("moduleSource") == "none",
+          str({key: no_project.get(key) for key in ("capabilitySource", "moduleSource")}))
+
+    # 跨项目归属：别的项目的功能点不能出现在当前项目的候选里，也不能被带进执行
+    from aitp.repositories.module_repo import (  # noqa: PLC0415
+        ModuleCapabilityRepository,
+        ModuleRepository,
+    )
+
+    other_project = api.data("POST", f"{V1}/projects", {
+        "code": "UF-FOREIGN", "name": "易用性门禁-另一个项目",
+    })
+    foreign_module = int(ModuleRepository(conn).create_node(
+        int(other_project["id"]), "支付回调",
+    ))
+    conn.commit()
+    routed = api.data("POST", f"{V1}/lab/route", {
+        "text": "支付回调重复推送导致金额翻倍", "projectId": pid, "topK": 3,
+    })
+    check("功能点候选只来自当前项目",
+          all(int(item["moduleId"]) != foreign_module for item in routed.get("moduleRoutes") or []),
+          str(routed.get("moduleRoutes"))[:200])
+    cross = api.data("POST", f"{V1}/lab/preflight", {
+        "capabilities": ["bug_analysis"], "moduleId": foreign_module, "projectId": pid,
+    })
+    check("跨项目功能点在预检阶段被阻断",
+          any("不属于当前项目" in item for item in cross.get("blockers") or []),
+          str(cross.get("blockers"))[:220])
+    api.expect("跨项目功能点不能带进顺序执行", "POST", f"{V1}/lab/composite/run",
+               ErrorCode.ILLEGAL_OPERATION, {
+                   "projectId": pid,
+                   "moduleId": foreign_module,
+                   "steps": [{
+                       "capability": "bug_analysis",
+                       "variables": {
+                           "bugTitle": "支付回调重复推送", "bugDescription": "重复入账",
+                           "reproSteps": "重复推送", "expectedResult": "只入账一次",
+                           "actualResult": "入账两次",
+                       },
+                   }],
+               })
+
+    # 辅助任务不因功能点未启用被整条阻断：只降级成提示
+    disabled_module = int(ModuleRepository(conn).create_node(pid, "未开能力的功能点"))
+    ModuleCapabilityRepository(conn).set_binding(disabled_module, "case_generation", enabled=False)
+    ModuleCapabilityRepository(conn).set_binding(disabled_module, "bug_analysis", enabled=False)
+    conn.commit()
+    aux = api.data("POST", f"{V1}/lab/preflight", {
+        "capabilities": ["case_generation", "bug_analysis"],
+        "variables": {
+            "requirement": "支付回调重复推送要保证只入账一次",
+            "projectName": "易用性门禁项目",
+            "bugTitle": "支付回调重复推送导致金额翻倍",
+            "bugDescription": "支付回调收到两次相同推送",
+            "reproSteps": "1. 触发支付回调 2. 重复推送同一条报文",
+            "expectedResult": "只入账一次",
+            "actualResult": "入账两次",
+        },
+        "moduleId": disabled_module,
+        "projectId": pid,
+    })
+    primary_task, aux_task = aux["tasks"][0], aux["tasks"][1]
+    check("功能点未启用能力时主任务被阻断",
+          any("未启用" in item or "已停用" in item for item in primary_task["blockers"]),
+          str(primary_task)[:240])
+    # 「没有可用模型」是全局前提，任何任务都会带，不算这条降级口径的一部分
+    aux_blockers = [item for item in aux_task["blockers"] if "没有可用的 AI 模型" not in item]
+    check("辅助任务只降级为提示不阻断整条计划",
+          not aux_blockers
+          and any("辅助任务仅提示" in item for item in aux_task["warnings"]),
+          str(aux_task)[:240])
 
 
 def section_frontend() -> None:
@@ -221,8 +370,80 @@ def section_frontend() -> None:
           and "场景已停用，请先启用后再执行" in scenario)
     scripts = source("views/automation/DbScriptView.vue")
     check("非关系库不展示可执行的假入口", 'value="nonrelational" disabled' in scripts
-          and 'description="功能开发中' in scripts)
+          and "暂不支持" in scripts and "只读检查点" in scripts)
     check("只读 SQL 执行按钮如实标注", "只读" in scripts)
+
+    # 第三批产品完整性：入口与口径必须与后端真实能力对应
+    samples_panel = source("views/lab/TestDataSamplesPanel.vue")
+    check("清理过期前先预览并二次确认",
+          "cleanupPreview" in samples_panel and "确认清理" in samples_panel)
+    retention_view = source("views/settings/RetentionSettingsView.vue")
+    check("归档包裹提供还原入口", "restoreBundle" in retention_view and "还原" in retention_view)
+    matrix_view = source("views/execution/ExecutionMatrixDetailView.vue")
+    check("矩阵对比禁用给出原因",
+          "compareTip" in matrix_view and "el-tooltip" in matrix_view)
+    case_detail = source("views/cases/CaseDetailView.vue")
+    check("用例详情提供执行证据入口",
+          "EvidenceDrawer" in case_detail and "查看执行证据" in case_detail)
+    report_list = source("views/reports/ReportListView.vue")
+    check("报告生成可选章节模板", "章节模板" in report_list and "templateId" in report_list)
+    trace_view = source("views/execution/TraceabilityView.vue")
+    check("追溯页提供功能点覆盖入口",
+          "功能点覆盖" in trace_view and "traceabilityApi.modules" in trace_view)
+    env_view = source("views/settings/EnvironmentSettingsView.vue")
+    check("环境 DB 类型标注检查点支持范围",
+          "检查点查询支持" in env_view and "Elasticsearch / Cassandra / InfluxDB" in env_view
+          and "暂不支持" in env_view)
+
+    # 第四批体验：防丢输入、失败态、截断提示、时间格式与分页
+    for view in ("views/projects/ProjectListView.vue",
+                 "views/requirements/RequirementListView.vue",
+                 "views/reports/ReportListView.vue",
+                 "views/settings/AiSettingsView.vue"):
+        src = source(view)
+        check(f"弹窗关闭前有未保存确认：{view}",
+              "before-close" in src and "confirmDiscard" in src)
+    attachment = source("components/AttachmentManager.vue")
+    check("附件加载失败保留旧列表并提供重试",
+          "loadError" in attachment and "重试" in attachment)
+    check("环境清单区分加载失败与空态",
+          'v-loading="loading"' in env_view and "环境清单加载失败" in env_view)
+    validation_view = source("views/workbench/ValidationView.vue")
+    check("验证案例超量有截断提示", "仅展示最近 100 条案例" in validation_view)
+    check("验证案例删除二次确认",
+          "ElMessageBox.confirm" in validation_view and "删除后不可恢复" in validation_view)
+    heal_view = source("views/automation/UiHealEventView.vue")
+    check("自愈事件超量有截断提示", "仅展示最近 100 条事件" in heal_view)
+    fix_view = source("views/fix-suggestions/FixSuggestionListView.vue")
+    check("修复建议加载失败显式提示", "loadError" in fix_view and "加载失败：" in fix_view)
+    app_store_src = source("stores/app.ts")
+    switcher = source("components/ProjectSwitcher.vue")
+    check("项目加载失败可重试且不误报空项目",
+          "projectLoadFailed" in app_store_src and "项目加载失败，点击重试" in switcher)
+    for view in ("views/bugs/BugListView.vue",
+                 "views/automation/UiHealEventView.vue",
+                 "views/settings/McpSettingsView.vue",
+                 "views/fix-suggestions/FixSuggestionListView.vue"):
+        check(f"时间展示走统一格式：{view}", "dateTimeText" in source(view))
+    for view in ("views/execution/ExecutionMatrixListView.vue",
+                 "views/exploratory/ExploratoryListView.vue",
+                 "views/settings/DocTemplateSettingsView.vue"):
+        check(f"列表分页支持每页条数：{view}", "page-sizes" in source(view))
+
+    # 第五批 P0：Web 场景校验、看板回写主键、入池项目归属
+    scenario_view = source("views/automation/ApiScenarioView.vue")
+    check("Web 场景保存支持浏览器动作",
+          "s.type === 'browser'" in scenario_view
+          and "s.action !== 'type'" in scenario_view
+          and "step.action === 'type'" in scenario_view)
+    plan_overview = source("views/execution/PlanOverviewPanel.vue")
+    check("计划看板拖拽按轮次用例 id 回写",
+          "recordCase(kanbanRunId.value, item.id" in plan_overview)
+    knowledge_view_src = source("views/knowledge/KnowledgeView.vue")
+    add_dialog = source("components/AddToKnowledgeDialog.vue")
+    check("手工录入与通用入池带当前项目",
+          "projectId: appStore.currentProjectId" in knowledge_view_src
+          and "projectId: appStore.currentProjectId" in add_dialog)
 
     eval_view = source("views/eval/EvalView.vue")
     eval_constants = source("constants/eval.ts")
@@ -251,6 +472,27 @@ def section_frontend() -> None:
           "返回按钮必须叫返回AI评测，不能有尖括号图标且必须使用纯色主按钮")
     pipeline = source("views/lab/PipelineView.vue")
     check("流水线重跑前清除旧成功结果", "result.value = null" in pipeline)
+    confirm_at = pipeline.find("重新生成步骤")
+    check("重新生成步骤前先确认覆盖", confirm_at >= 0
+          and pipeline.find("steps.value = []", confirm_at) > confirm_at,
+          "已有步骤时直接 steps=[] 会静默丢掉用户配置，必须先弹确认")
+    smart = source("components/SmartEntry.vue")
+    check("按计划执行禁用时就地说明原因", "smart-entry__plan-blocked" in smart
+          and "blockedReason" in smart and "localizedNote(item)" in smart,
+          "disabled 按钮不触发 click，原因必须挂在按钮旁并换成中文标签")
+    check("功能点归属卡片只切换不跳转", "selectModule(item.moduleId)" in smart
+          and '@click="openModule(item)"' not in smart
+          and "query.moduleId = String(selectedModuleId.value)" in smart,
+          "点归属卡片应改计划归属，跳转会让用户以为已选中")
+    check("切换项目后清空旧计划与归属", "resetAnalysis()" in smart
+          and "currentProjectId" in smart and "clearLabSnapshot" in smart,
+          "切项目后旧功能点归属属于上一个项目，继续执行会落错项目")
+    check("路由来源对用户可见", "模型判断" in smart and "关键词兜底" in smart
+          and "sourceTag" in smart,
+          "模型判断与关键词兜底的可信度不同，用户必须看得出来")
+    check("未选项目时不谎称没匹配到", "moduleEmptyHint" in smart
+          and "未选择项目，未做功能点匹配" in smart,
+          "没做匹配和没匹配到是两件事，不能共用一句话")
     fix = source("views/fix-suggestions/FixSuggestionListView.vue")
     bug_editor = source("views/bugs/BugListView.vue")
     check("修复建议的采纳动作有真实异常处理", "fixSuggestionApi.adopt" in fix
@@ -260,21 +502,27 @@ def section_frontend() -> None:
     check("SQL 分析详情可分享", "path: '/sql-analyses/:id'" in router)
     check("修复建议详情可分享", "path: '/fix-suggestions/:id'" in router)
     check("评测跑批详情可分享", "path: '/evals/runs/:id'" in router)
-    check("设置根路由明确为操作日志", "path: '/settings'" in router
+    check("操作日志路由不再挂 /settings 前缀", "path: '/audit-logs'" in router
+          and "path: '/settings'," not in router
           and "meta: { title: '操作日志'" in router,
-          "/settings 不是设置总览，文案与帮助不能再把它当设置首页")
+          "操作日志属数据治理域，不能再占用 /settings 根路径")
     settings_log = source("views/settings/SettingsView.vue")
     check("操作日志页面不再自称设置总览", "操作日志" in settings_log and "设置总览" not in settings_log)
     exec_tabs = source("router/subnav.ts")
-    check("执行环境子页签指向真实设置路由", all(
+    check("执行环境子页签指向真实路由", all(
         f"path: '{path}', label: '{label}'" in exec_tabs
         for path, label in (
-            ("/settings/environments", "测试环境"),
-            ("/settings/automation", "自动化"),
-            ("/settings/performance", "性能"),
-            ("/settings/exploratory", "探索性"),
+            ("/environments", "测试环境"),
+            ("/environments/automation", "自动化"),
+            ("/environments/performance", "性能"),
+            ("/environments/exploratory", "探索性"),
         )
-    ), "测试环境、自动化、性能与探索性必须保持各自真实路由")
+    ), "测试环境、自动化、性能与探索性必须保持 /environments 下的各自真实路由")
+    check("/settings 前缀与「设置」分组一一对应", _settings_prefix_matches_menu(router, source("router/menu.ts")),
+          "挂在其他导航分组下的页面不得用 /settings 前缀，设置组内页面必须用 /settings 前缀")
+    dangling = _menu_entries_resolve(router, source("router/menu.ts"))
+    check("导航入口全部命中真实路由", not dangling,
+          f"侧栏点了会 404 的入口：{dangling}")
     precheck = (ROOT / "backend/aitp/services/execution_precheck_service.py").read_text(encoding="utf-8")
     check("执行预检指向真实测试环境与登录态入口",
           "执行与探索 → 执行环境 → 测试环境" in precheck
@@ -296,7 +544,7 @@ def section_frontend() -> None:
         text = source(relative)
         check(f"设置子页返回使用浏览器历史：{relative}",
               '@click="router.back()">返回</el-button>' in text
-              and "router.push('/settings')" not in text,
+              and "router.push('/audit-logs')" not in text,
               "返回按钮不能再去操作日志页")
     home = source("views/workbench/HomeView.vue")
     check("首页近期记录可下钻", "router.push" in home
@@ -334,7 +582,7 @@ def section_frontend() -> None:
           and "function isOverdue" in badge_store,
           "待办是实时状态，不能走进入页面清零的未读累加")
     check("任务中心同时覆盖折叠分组与展开子项角标",
-          "appStore.sidebarCollapsed && groupBadgeCount(node)" in layout
+          "!appStore.isSidebarExpanded && groupBadgeCount(node)" in layout
           and 'data-badge-section="todos"' in layout
           and "badgeStore.countOf(child.path)" in layout
           and "menu-badge--group" in layout,

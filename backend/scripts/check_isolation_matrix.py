@@ -453,6 +453,22 @@ def make_regression(ctx: dict[str, Any], project_key: str, title: str, version_c
     return int(API.create(f"{V1}/regressions", payload, "regression")["id"])
 
 
+def make_knowledge(ctx: dict[str, Any], project_key: str, title: str) -> int:
+    """建一条项目内知识并审核通过：用于验证全局搜索的知识分组按项目收敛。"""
+    draft = API.create(f"{V1}/knowledge/drafts", {
+        "projectId": ctx[project_key], "title": title,
+        "content": f"{title} 的审计知识正文：登录验证码时效与订单回调幂等排查。",
+        "category": "测试方法", "sourceType": "manual",
+    })
+    approved = API.data("POST", f"{V1}/knowledge/drafts/{int(draft['id'])}/review", {
+        "action": "approve", "projectId": ctx[project_key], "reviewer": "iso-audit",
+    })
+    article_id = approved.get("articleId")
+    if not article_id:
+        raise AssertionError(f"知识草稿审核通过后未返回 articleId：{brief(approved)}")
+    return int(article_id)
+
+
 def build_fixtures(ctx: dict[str, Any]) -> None:
     tag = ctx["tag"]
     print(f"  [SETUP] 审计项目前缀 ISOAUDIT-{tag}（服务：{BASE_URL}）")
@@ -469,6 +485,10 @@ def build_fixtures(ctx: dict[str, Any]) -> None:
     ctx["mAc"] = make_module(ctx, "pa", "ISOA-手机号登录", "submodule", "mA")
     ctx["mAf"] = make_module(ctx, "pa", "ISOA-验证码时效", "feature", "mAc")
     ctx["mB"] = make_module(ctx, "pb", "ISOB-订单模块", "module")
+
+    # 知识：A/B 各一条同关键词的项目内正式知识，验证全局搜索不会跨项目串
+    ctx["kA"] = make_knowledge(ctx, "pa", f"ISOA-知识-{tag}")
+    ctx["kB"] = make_knowledge(ctx, "pb", f"ISOB-知识-{tag}")
 
     # 需求：A=4（v1×2、v2×1、未挂×1），B=2（v1×1、未挂×1）
     ctx["rA1"] = make_requirement(ctx, "pa", f"ISOA-需求1-{tag}", "va1")
@@ -954,11 +974,10 @@ def s_stats_charts(ctx: dict[str, Any]) -> None:
           metrics.get("aiTaskTotal") in (None, 0),
           f"实际 aiTaskTotal={metrics.get('aiTaskTotal')}（biz_ai_task 无 project_id 列，"
           f"workbench.py:123）", S2)
-    check("workbench/overview：knowledgeTotal 不得是全库已发布数",
-          assets.get("knowledge") == 0,
-          f"实际 assets.knowledge={assets.get('knowledge')}、knowledgeTotal="
-          f"{metrics.get('knowledgeTotal')}（knowledge_repo.published_count() 不分项目，"
-          f"workbench.py:176/187）", S1)
+    check("workbench/overview：knowledgeTotal 只算本项目已发布知识",
+          assets.get("knowledge") == 1 and metrics.get("knowledgeTotal") == 1,
+          f"期望 A 项目已发布知识=1｜实际 assets.knowledge={assets.get('knowledge')}、"
+          f"knowledgeTotal={metrics.get('knowledgeTotal')}（全库口径会把 B 项目也算进来）", S1)
     check("workbench/overview：assets.project 是全局项目数（误导为项目内资产）",
           assets.get("project") in (None, 2),
           f"实际 assets.project={assets.get('project')}（ProjectRepository.count()，"
@@ -1016,11 +1035,16 @@ def s_stats_charts(ctx: dict[str, Any]) -> None:
 
     kb_a = API.get(f"{V1}/knowledge/articles", {"projectId": pa}) or {}
     kb_b = API.get(f"{V1}/knowledge/articles", {"projectId": pb}) or {}
-    check("knowledge/articles：projectId 必须在白名单里（A/B 结果应不同）",
-          kb_a.get("total") != kb_b.get("total") or kb_a.get("total") == 0,
-          f"A total={kb_a.get('total')}｜B total={kb_b.get('total')}｜"
-          f"ARTICLE_FILTERS 无 projectId（knowledge.py:43），但 biz_knowledge_article 有 project_id 列", S1)
-    kb_foreign = [row for row in rows_of(kb_a) if row.get("projectId") not in (None, pa)]
+    _articles_a = rows_of(kb_a)
+    _articles_b = rows_of(kb_b)
+    check("knowledge/articles：projectId=A 只返回 A 的文章",
+          id_set(_articles_a) == {int(ctx["kA"])},
+          f"期望 {{{ctx['kA']}}}｜实际 {sorted(id_set(_articles_a))}", S1)
+    check("knowledge/articles：projectId=B 只返回 B 的文章",
+          id_set(_articles_b) == {int(ctx["kB"])},
+          f"期望 {{{ctx['kB']}}}｜实际 {sorted(id_set(_articles_b))}", S1)
+    kb_foreign = [row for row in _articles_a
+                  if row.get("projectId") not in (None, pa)]
     check("knowledge/articles：返回体里不得出现别的项目的文章",
           not kb_foreign,
           f"projectId=A 时返回 {len(kb_foreign)} 条 projectId 不属于 A 的文章："
@@ -1038,22 +1062,47 @@ def s_stats_charts(ctx: dict[str, Any]) -> None:
 
     search_a = API.get(f"{V1}/search", {"q": "ISOA-需求1", "projectId": pa}) or {}
     search_b = API.get(f"{V1}/search", {"q": "ISOA-需求1", "projectId": pb}) or {}
-    check("search：projectId=B 时不得命中 A 项目的内容",
-          int(search_b.get("total") or 0) == 0,
-          f"q=ISOA-需求1&projectId=B 命中 {search_b.get('total')} 条：{brief(search_b.get('groups'))[:200]}", S1)
+
+    def _search_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
+        return [item for group in payload.get("groups") or []
+                for item in group.get("list") or []]
+
+    # 全局知识（project_id 为空）与语义召回（有嵌入模型时按 RRF 融合）都会参与检索，
+    # 因此不能再用 total==0 判断隔离；这里校验 B 的结果里不出现归属 A 项目的条目。
+    leaked_b = [item for item in _search_items(search_b) if item.get("projectId") == pa]
+    check("search：projectId=B 时不得命中 A 项目的私有内容",
+          not leaked_b,
+          f"q=ISOA-需求1&projectId=B 命中 A 项目 {len(leaked_b)} 条："
+          f"{brief([(i.get('type'), i.get('id'), i.get('projectId')) for i in leaked_b[:8]])}", S1)
+    note(f"search 允许返回全局知识（projectId=null）与同项目语义召回："
+         f"B 共命中 {search_b.get('total')} 条，其中归属 A 项目 0 条即视为隔离通过。")
     check("search：projectId=A 时应能命中 A 的需求", int(search_a.get("total") or 0) >= 1,
           f"实际 total={search_a.get('total')}", S4)
-    kb_search_all = API.get(f"{V1}/search", {"q": "测试", "types": "knowledge", "projectId": pa,
-                                             "limit": 50}) or {}
-    kb_search_b = API.get(f"{V1}/search", {"q": "测试", "types": "knowledge", "projectId": pb,
-                                          "limit": 50}) or {}
-    if int(kb_search_all.get("total") or 0) > 0:
-        check("search：知识分组必须遵守 projectId（search_service 未传项目）",
-              json.dumps(kb_search_all, sort_keys=True) != json.dumps(kb_search_b, sort_keys=True),
-              f"types=knowledge 时 projectId=A 与 B 命中完全相同（{kb_search_all.get('total')} 条）："
-              f"search_service.py:152-174 search_knowledge 无 project 条件", S1)
-    else:
-        note("search：当前库里没有命中知识分组的条目，未对知识分组做判定。")
+    kb_query = f"知识-{ctx['tag']}"
+    kb_search_a = API.get(f"{V1}/search", {"q": kb_query, "types": "knowledge",
+                                         "projectId": pa, "limit": 50}) or {}
+    kb_search_b = API.get(f"{V1}/search", {"q": kb_query, "types": "knowledge",
+                                         "projectId": pb, "limit": 50}) or {}
+
+    def _knowledge_ids(payload: dict[str, Any]) -> set[int]:
+        for group in payload.get("groups") or []:
+            if group.get("type") == "knowledge":
+                return {int(item["id"]) for item in group.get("list") or [] if item.get("id")}
+        return set()
+
+    ids_a = _knowledge_ids(kb_search_a)
+    ids_b = _knowledge_ids(kb_search_b)
+    check("search：知识分组按项目收敛（A 不命中 B 的知识）",
+          int(ctx["kA"]) in ids_a and int(ctx["kB"]) not in ids_a,
+          f"projectId=A 命中 knowledge ids={sorted(ids_a)}；"
+          f"A 知识={ctx['kA']}，B 知识={ctx['kB']}", S1)
+    check("search：知识分组按项目收敛（B 不命中 A 的知识）",
+          int(ctx["kB"]) in ids_b and int(ctx["kA"]) not in ids_b,
+          f"projectId=B 命中 knowledge ids={sorted(ids_b)}；"
+          f"A 知识={ctx['kA']}，B 知识={ctx['kB']}", S1)
+    check("search：知识分组 A/B 结果集必须不同",
+          ids_a != ids_b,
+          f"A={sorted(ids_a)}｜B={sorted(ids_b)}", S1)
 
 
 # ---------------- 场景 7：导出 ----------------
@@ -1186,6 +1235,12 @@ def s_cleanup(ctx: dict[str, Any]) -> None:
         code = int(body.get("code") or -1)
         if code not in (ErrorCode.SUCCESS, ErrorCode.RESOURCE_NOT_FOUND):
             residue.append((kind, pk, f"http={status} code={code} msg={body.get('message')}"))
+
+    # 0) 知识文章：先撤销，避免 published 条目残留在全局搜索里（草稿无删除接口，随项目软删隐藏）
+    for article_key, owner_project_key in (("kA", "pa"), ("kB", "pb")):
+        if ctx.get(article_key):
+            API.code("POST", f"{V1}/knowledge/articles/{ctx[article_key]}/revoke",
+                     {"projectId": ctx[owner_project_key]})
 
     # 1) 业务资产（不含模块/版本/项目）
     asset_kinds = [k for k in KIND_ORDER if k not in ("module", "project_version", "project")]

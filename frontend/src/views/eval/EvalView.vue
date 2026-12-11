@@ -593,6 +593,7 @@
             class="json-area"
             placeholder='{"question": "退款多久到账？", "context": "用户已通过退款审核"}'
           />
+          <JsonInputTools v-model="caseForm.inputText" :show-status="false" />
           <div class="field-line">
             <span class="muted form-hint">发给 AI 的内容，必须是 JSON 对象；键名随业务自定义（如 question / messages / input）。</span>
             <span class="field-actions">
@@ -613,6 +614,7 @@
             class="json-area"
             placeholder='{"must_contain": ["T+1"], "forbidden_contains": ["无法处理"], "max_chars": 600}'
           />
+          <JsonInputTools v-model="caseForm.assertionsText" :show-status="false" />
           <div class="field-line">
             <span class="muted form-hint">判断「答得对不对」的规则，必须是 JSON 对象；文本类字段填字符串数组，数字/布尔按字段要求填。</span>
             <span class="field-actions">
@@ -653,6 +655,7 @@
             class="json-area"
             placeholder='{"dimensions": [{"key": "accuracy", "weight": 1, "scale": 5, "criteria": "事实准确"}], "must_pass": ["accuracy"], "pass_threshold": 3.5}'
           />
+          <JsonInputTools v-model="caseForm.rubricText" :show-status="false" />
           <div class="field-line">
             <span class="muted form-hint">可选：不启用就填 []。必须是 JSON 对象（不是数组）；结构见下方说明。</span>
             <span class="field-actions">
@@ -1114,6 +1117,7 @@
       />
       <template #footer>
         <el-button @click="gateDialog = false">取消</el-button>
+        <el-button @click="restoreGateDefaults">恢复默认</el-button>
         <el-button type="primary" :loading="gateSaving" @click="saveGate">保存</el-button>
       </template>
     </el-dialog>
@@ -1193,7 +1197,9 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Download, Plus, Refresh, Setting, Upload } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import { evalApi } from '@/api/eval'
+import { ApiError, ErrorCode } from '@/api/request'
 import type {
   EvalCaseDetail,
   EvalCompareResult,
@@ -2246,6 +2252,24 @@ function judgeBasisText(basis: string): string {
   return '点估计（该指标无置信区间）'
 }
 
+/**
+ * 跑批已不存在（库回滚/清理后仍打开的旧列表或书签深链）：关抽屉、清深链、刷新列表，
+ * 只提示一次并给出追踪号，避免用户反复点击同一行反复报错。
+ */
+async function handleMissingRun(runId: number, traceId: string): Promise<void> {
+  runDetailVisible.value = false
+  runDetail.value = null
+  humanDrafts.value = {}
+  humanSaveStates.value = {}
+  ElMessage.warning(
+    `跑批 #${runId} 已不存在或已被删除，列表已刷新${traceId ? `（追踪号 ${traceId}）` : ''}`,
+  )
+  if (routeEval.path.startsWith('/evals/runs/')) {
+    await routerEval.replace({ path: '/evals', query: evalContextQuery() })
+  }
+  await loadRuns()
+}
+
 async function loadRunDetail(runId: number): Promise<EvalRunDetail | null> {
   runDetailLoading.value = true
   try {
@@ -2263,6 +2287,10 @@ async function loadRunDetail(runId: number): Promise<EvalRunDetail | null> {
     }
     return detail
   } catch (err) {
+    if (err instanceof ApiError && err.code === ErrorCode.RESOURCE_NOT_FOUND) {
+      await handleMissingRun(runId, err.traceId)
+      return null
+    }
     ElMessage.error(err instanceof Error ? err.message : '加载跑批详情失败')
     return null
   } finally {
@@ -2560,6 +2588,37 @@ function gateThresholdSummary(row: EvalGate): string {
   const minExplore = thresholds.minExplore ?? 30
   const minPublish = thresholds.minPublish ?? 200
   return `${keys.length} 项规则（${keys.slice(0, 3).join('、')}${keys.length > 3 ? '…' : ''}）；样本 ${minExplore}/${minPublish}`
+}
+
+/**
+ * 门禁恢复默认：阈值以「后端 /evals/meta 的 thresholdDefaults」为准，
+ * 不在前端另存第二份默认值；只回填当前弹窗草稿，保存后才写库。
+ */
+async function restoreGateDefaults(): Promise<void> {
+  try {
+    const meta = await evalApi.meta()
+    const defaults = (meta.thresholdDefaults ?? {}) as Record<string, unknown>
+    gateForm.minExplore = typeof defaults.minExplore === 'number' ? defaults.minExplore : 30
+    gateForm.minPublish = typeof defaults.minPublish === 'number' ? defaults.minPublish : 200
+    gateForm.isHard = true
+    gateForm.enabled = true
+    gateForm.baselineRunId = null
+    initGateRules()
+    gateForm.rules.forEach((rule) => {
+      const raw = defaults[rule.thresholdKey]
+      if (raw && typeof raw === 'object') {
+        rule.enabled = true
+        const record = raw as Record<string, unknown>
+        if (typeof record.min === 'number') rule.limit = record.min
+        if (typeof record.max === 'number') rule.limit = record.max
+      } else {
+        rule.enabled = false
+      }
+    })
+    ElMessage.info('已按后端默认阈值回填门禁规则，点「保存」后生效')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '读取门禁默认值失败')
+  }
 }
 
 async function saveGate(): Promise<void> {

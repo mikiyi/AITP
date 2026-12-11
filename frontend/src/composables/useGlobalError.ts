@@ -73,9 +73,20 @@ export function useGlobalError() {
  * 资源加载失败（图片/脚本 404）也会触发 window 的 error 事件，但那不是 ErrorEvent，
  * 兜底页不该因为一张图挂了就把整个界面盖住，所以只收 ErrorEvent。
  */
+/** Vue 抛出的 info 是英文短语，兜底页上要转成中文，避免中文页面里混入英文。 */
+const VUE_INFO_LABELS: Record<string, string> = {
+  'setup function': '初始化',
+  'render function': '渲染',
+  'watcher callback': '侦听回调',
+  'component event handler': '组件事件',
+  'lifecycle hook': '生命周期',
+  'native event handler': '原生事件',
+}
+
 export function installGlobalErrorGuard(app: App): void {
   app.config.errorHandler = (err, _instance, info) => {
-    reportGlobalError(err, `页面渲染（${info}）`)
+    const where = VUE_INFO_LABELS[String(info)] ?? '页面渲染'
+    reportGlobalError(err, `页面渲染（${where}）`)
   }
   window.addEventListener('error', (event) => {
     if (event instanceof ErrorEvent) {

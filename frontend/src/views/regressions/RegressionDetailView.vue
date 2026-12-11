@@ -421,6 +421,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Back, Collection, MagicStick, Plus, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import { caseApi, projectVersionApi, regressionApi, testEnvApi } from '@/api'
 import { dateTimeText } from '@/utils/format'
+import { fetchAllPages } from '@/utils/fetchAll'
 import { CASE_PRIORITY_OPTIONS } from '@/constants/enums'
 import { useAppStore } from '@/stores/app'
 import type {
@@ -795,11 +796,14 @@ async function loadPickers(): Promise<void> {
   const projectId = detail.value?.projectId
   caseLoading.value = true
   try {
+    // 候选用例是全量语义：逐页取完（后端单页上限 100），不能只取第一页当全量
     const cases = projectId
-      ? await caseApi.list({ projectId: Number(projectId), caseType: 'interface', pageSize: 200 })
+      ? await fetchAllPages((pageNum, pageSize) => caseApi.list({
+          projectId: Number(projectId), caseType: 'interface', pageNum, pageSize,
+        }))
       : null
     const envs = await testEnvApi.list()
-    caseOptions.value = (cases?.list ?? []).map((item) => ({
+    caseOptions.value = (cases ?? []).map((item) => ({
       label: `${item.caseNo} ${item.title}`,
       value: Number(item.id),
     }))

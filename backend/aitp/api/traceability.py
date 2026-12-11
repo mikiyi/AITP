@@ -15,7 +15,9 @@ from ..common.validators import optional_int, require_int
 from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..services import audit_service, tabular_export, traceability_service
-from .helpers import audit, db, download_response, require_project, tabular_format_of
+from .helpers import (
+    audit, db, download_response, require_project, scope_arg, tabular_format_of,
+)
 
 bp = Blueprint("traceability", __name__)
 
@@ -298,11 +300,30 @@ def module_drill(module_id: str) -> Response:
     ).fetchone()
     if node_row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "功能点不存在或已删除")
+    # 跨项目下钻一律按「不存在」处理；projectId 保持可选，兼容内部直调
+    scope = scope_arg()
+    if scope is not None and int(node_row["project_id"] or 0) != int(scope):
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "功能点不存在或已删除")
     include_subtree = str(request.args.get("includeSubtree") or "1") not in ("0", "false")
     nodes = _module_nodes(conn, int(node_row["project_id"]))
     ids = _subtree_ids(nodes, target) if include_subtree else {target}
     marks = ",".join("?" for _ in ids)
     params = list(ids)
+    # 下钻列表按「总数 + 分页」返回：默认上限 500 只用于展示，不再假装是全部。
+    req_offset = max(0, require_int(request.args.get("reqOffset"), "reqOffset", 0))
+    req_limit = min(max(1, require_int(request.args.get("reqLimit"), "reqLimit", 500)), 500)
+    case_offset = max(0, require_int(request.args.get("caseOffset"), "caseOffset", 0))
+    case_limit = min(max(1, require_int(request.args.get("caseLimit"), "caseLimit", 500)), 500)
+    req_total = int(conn.execute(
+        f"SELECT COUNT(*) FROM biz_requirement r"
+        f" WHERE r.module_id IN ({marks}) AND r.is_deleted = 0",
+        params,
+    ).fetchone()[0])
+    case_total = int(conn.execute(
+        f"SELECT COUNT(*) FROM biz_test_case c"
+        f" WHERE c.module_id IN ({marks}) AND c.is_deleted = 0",
+        params,
+    ).fetchone()[0])
     requirements = [
         {
             "id": int(row["id"]),
@@ -318,8 +339,9 @@ def module_drill(module_id: str) -> Response:
             f" (SELECT COUNT(*) FROM biz_test_case c"
             f"   WHERE c.requirement_id = r.id AND c.is_deleted = 0) AS case_count"
             f" FROM biz_requirement r"
-            f" WHERE r.module_id IN ({marks}) AND r.is_deleted = 0 ORDER BY r.req_no ASC LIMIT 500",
-            params,
+            f" WHERE r.module_id IN ({marks}) AND r.is_deleted = 0"
+            f" ORDER BY r.req_no ASC LIMIT ? OFFSET ?",
+            [*params, req_limit, req_offset],
         ).fetchall()
     ]
     cases = [
@@ -340,10 +362,12 @@ def module_drill(module_id: str) -> Response:
             f" (SELECT MAX(e.id) FROM biz_execution_evidence e"
             f"    WHERE e.case_id = c.id AND e.is_deleted = 0) AS evidence_id"
             f" FROM biz_test_case c WHERE c.module_id IN ({marks}) AND c.is_deleted = 0"
-            f" ORDER BY c.case_no ASC LIMIT 500",
-            params,
+            f" ORDER BY c.case_no ASC LIMIT ? OFFSET ?",
+            [*params, case_limit, case_offset],
         ).fetchall()
     ]
+    req_truncated = req_offset + len(requirements) < req_total
+    case_truncated = case_offset + len(cases) < case_total
     return ok({
         "module": {
             "moduleId": target,
@@ -355,4 +379,10 @@ def module_drill(module_id: str) -> Response:
         "requirements": requirements,
         "cases": cases,
         "counts": {"requirement": len(requirements), "case": len(cases)},
+        "totals": {"requirement": req_total, "case": case_total},
+        "requirementsTotal": req_total,
+        "casesTotal": case_total,
+        "requirementsTruncated": req_truncated,
+        "casesTruncated": case_truncated,
+        "truncated": req_truncated or case_truncated,
     })

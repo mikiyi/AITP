@@ -224,7 +224,6 @@ def import_sample(
 
 
 def list_samples(conn: Any, project_id: int) -> list[dict[str, Any]]:
-    cleanup_expired(conn)
     return TestDataSampleRepository(conn).list_for_project(project_id)
 
 
@@ -271,14 +270,18 @@ def read_sample(
     )
 
 
-def cleanup_expired(conn: Any, db_path: Path | None = None) -> list[dict[str, Any]]:
-    """到期样本：删脱敏副本、软删记录，返回被清理的样本摘要。"""
+def cleanup_expired(conn: Any, db_path: Path | None = None,
+                    project_id: int | None = None) -> list[dict[str, Any]]:
+    """软删到期样本并返回摘要。
+
+    只改库不删文件：调用方必须先 commit，再调 ``purge_expired_copies`` 删除副本，
+    避免出现「文件已删但软删被回滚、列表仍显示且下载 404」的半完成状态。
+    ``project_id`` 非空时只清理本项目样本。
+    """
     repo = TestDataSampleRepository(conn)
     removed: list[dict[str, Any]] = []
-    root = samples_root(db_path)
-    for row in repo.expired(utcnow_iso()):
+    for row in repo.expired(utcnow_iso(), project_id=project_id):
         sample_id = int(row["id"])
-        shutil.rmtree(_sample_dir(root, sample_id), ignore_errors=True)
         conn.execute(
             "UPDATE biz_test_data_sample SET status = 'expired', is_deleted = 1, updated_at = ?"
             " WHERE id = ?",
@@ -288,8 +291,15 @@ def cleanup_expired(conn: Any, db_path: Path | None = None) -> list[dict[str, An
     return removed
 
 
-def cleanup_preview(conn: Any) -> list[dict[str, Any]]:
+def purge_expired_copies(sample_ids: list[int], db_path: Path | None = None) -> None:
+    """软删提交成功后再删脱敏副本目录。"""
+    root = samples_root(db_path)
+    for sample_id in sample_ids:
+        shutil.rmtree(_sample_dir(root, int(sample_id)), ignore_errors=True)
+
+
+def cleanup_preview(conn: Any, project_id: int | None = None) -> list[dict[str, Any]]:
     return [
         {"id": int(row["id"]), "name": str(row.get("name") or ""), "expiresAt": row.get("expires_at")}
-        for row in TestDataSampleRepository(conn).expired(utcnow_iso())
+        for row in TestDataSampleRepository(conn).expired(utcnow_iso(), project_id=project_id)
     ]

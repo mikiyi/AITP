@@ -305,6 +305,15 @@ def save_settings(
 
 
 def _submit(conn: sqlite3.Connection, *, trigger: str, now: datetime) -> dict[str, Any]:
+    """提交整包备份；已有排队/执行中的同类型任务时直接复用，避免并行打两份包。"""
+    active = conn.execute(
+        "SELECT id FROM sys_task WHERE kind = ? AND status IN (?, ?) ORDER BY id DESC LIMIT 1",
+        (KIND, job_queue.TASK_QUEUED, job_queue.TASK_RUNNING),
+    ).fetchone()
+    if active is not None:
+        reused = job_queue.get_task(conn, int(active["id"])) or {}
+        reused["reused"] = True
+        return reused
     task = job_queue.submit(
         conn,
         kind=KIND,

@@ -16,6 +16,10 @@ export interface PagePayload<T> {
   pageSize: number
   total: number
   pages: number
+  /** 请求的 pageSize 超过后端上限被收敛时为 true（上限 MAX_PAGE_SIZE=100）。 */
+  pageSizeClamped?: boolean
+  /** 请求时填的 pageSize（用于提示「你要 500，实际只给 100」）。 */
+  pageSizeRequested?: number
 }
 
 /** 业务错误码。 */
@@ -122,7 +126,9 @@ export function explainCode(code: number, fallback: string): string {
     case ErrorCode.RESOURCE_REFERENCED:
       return fallback.includes('引用') ? fallback : '该条目被下游引用，无法删除或撤销'
     case ErrorCode.ILLEGAL_OPERATION:
-      return '当前状态不允许该操作'
+      // 后端多数是具体拦截原因（如某测试节点未启用某 AI 能力），
+      // 用笼统文案盖掉会让用户无从下手
+      return fallback && fallback !== '请求失败' ? fallback : '当前状态不允许该操作'
     case ErrorCode.AI_CREDENTIAL_MISSING:
       return '未配置可用的 AI 模型，请到「设置 → AI 设置」点「新增AI档案」'
     case ErrorCode.AUTH_REQUIRED:
@@ -163,7 +169,7 @@ function withTrace(message: string, traceId: string): string {
 }
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   query?: Record<string, string | number | boolean | undefined | null>
   body?: unknown
   signal?: AbortSignal

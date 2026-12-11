@@ -995,6 +995,8 @@ def execute_script(
             stdout += (assert_summary["stdout"] or "")
             stderr += (assert_summary["stderr"] or "")
             if not assert_summary["passed"]:
+                # 断言失败必须落 failed：否则页面显示通过、轮次回写 passed、也不会触发自动缺陷
+                status = RUN_STATUS_FAILED
                 error_message = "结果断言未通过，详见 stderr"
         else:
             status = RUN_STATUS_FAILED
@@ -1301,8 +1303,12 @@ def _run_db_refs(
             summary["details"].append({"ref": token, "ok": False, "error": "未绑定执行环境"})
             continue
         try:
+            # 引用的数据库脚本要像手动执行那样先渲染 {{变量}}，否则带变量的脚本必失败
+            from ..api.sql_scripts import _resolve_statement
+
+            statement, _ = _resolve_statement(conn, row)
             result = db_checkpoint_service.run_statement(
-                conn, target_env, str(row.get("content") or ""),
+                conn, target_env, statement,
                 allow_write=allow_write,
             )
             summary["stdout"] += (

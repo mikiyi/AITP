@@ -39,6 +39,17 @@ REVIEW_APPROVED = "approved"
 REVIEW_REJECTED = "rejected"
 REVIEW_STATUSES = (REVIEW_PENDING, REVIEW_APPROVED, REVIEW_REJECTED)
 
+#: 允许的审核状态迁移：通过/驳回后都是终态，翻案走「重新生成新记录」。
+#: 同状态重复提交按幂等处理，不覆盖既有意见与时间。
+REVIEW_TRANSITIONS: dict[str, set[str]] = {
+    REVIEW_PENDING: {REVIEW_APPROVED, REVIEW_REJECTED},
+    REVIEW_APPROVED: {REVIEW_APPROVED},
+    REVIEW_REJECTED: {REVIEW_REJECTED},
+}
+
+#: 采纳幂等表里占位 payload；只有真正建完资产才写正式返回值。
+_ADOPTION_PENDING_JSON = "{}"
+
 #: 引用标记：[K1] 指向本次知识库检索结果
 _K_MARKER_RE = re.compile(r"\[K(\d+)\]")
 #: 业务编号
@@ -420,30 +431,238 @@ def _dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _review_log(
+    conn: sqlite3.Connection,
+    record_id: int,
+    action: str,
+    from_status: str,
+    to_status: str,
+    note: str,
+    reviewer: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO biz_ai_record_review_log"
+        " (record_id, action, from_status, to_status, note, reviewer, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (record_id, action, from_status, to_status, note, reviewer, utcnow_iso()),
+    )
+
+
 def apply_review(
     conn: sqlite3.Connection,
     record_id: int,
     status: str,
     note: str = "",
+    reviewer: str = "",
+    *,
+    action: str = "review",
 ) -> dict[str, Any]:
-    """写入人工复核结论。"""
+    """写入人工复核/采纳结论：校验源状态、同状态幂等、乐观并发 + 审核轨迹。"""
     if status not in REVIEW_STATUSES or status == REVIEW_PENDING:
         raise AppError(ErrorCode.PARAM_ERROR, "复核结论只能是 approved 或 rejected")
     row = conn.execute(
-        "SELECT id, capability, review_status FROM biz_ai_record WHERE id = ? AND is_deleted = 0",
+        "SELECT id, capability, review_status, review_note, reviewed_at, reviewer"
+        " FROM biz_ai_record WHERE id = ? AND is_deleted = 0",
         (record_id,),
     ).fetchone()
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
+    current = str(row["review_status"] or REVIEW_PENDING)
+    if current == status:
+        # 终态幂等：不覆盖首次意见与复核时间，避免重复提交改写历史
+        return {
+            "id": record_id,
+            "reviewStatus": current,
+            "reviewNote": str(row["review_note"] or ""),
+            "reviewedAt": row["reviewed_at"],
+            "reviewer": str(row["reviewer"] or ""),
+            "idempotent": True,
+        }
+    if status not in REVIEW_TRANSITIONS.get(current, set()):
+        raise AppError(
+            ErrorCode.ILLEGAL_OPERATION,
+            f"审核状态不能从「{current}」改为「{status}」；已通过/已驳回为终态，"
+            "如需翻案请重新生成一条新记录",
+        )
+    name = str(reviewer or "operator")[:64]
     now = utcnow_iso()
-    conn.execute(
+    cursor = conn.execute(
         "UPDATE biz_ai_record SET review_status = ?, review_note = ?, reviewed_at = ?,"
-        " updated_at = ? WHERE id = ?",
-        (status, note, now, now, record_id),
+        " reviewer = ?, updated_at = ? WHERE id = ? AND review_status = ?",
+        (status, note, now, name, now, record_id, current),
     )
+    if cursor.rowcount == 0:
+        raise AppError(
+            ErrorCode.ILLEGAL_OPERATION,
+            "该产出已被其他操作处理，请刷新后再试",
+        )
+    _review_log(conn, record_id, action, current, status, note, name)
     return {
         "id": record_id,
         "reviewStatus": status,
         "reviewNote": note,
         "reviewedAt": now,
+        "reviewer": name,
     }
+
+
+def _adoption_row(
+    conn: sqlite3.Connection, record_id: int, target: str
+) -> sqlite3.Row | None:
+    row: sqlite3.Row | None = conn.execute(
+        "SELECT record_id, target, payload_json FROM biz_ai_record_adoption"
+        " WHERE record_id = ? AND target = ?",
+        (record_id, target),
+    ).fetchone()
+    return row
+
+
+def _check_adoption_project(
+    conn: sqlite3.Connection,
+    record: sqlite3.Row,
+    project_id: int | None,
+) -> None:
+    """校验执行记录与采纳目标的项目归属，阻断跨项目 recordId 重放。
+
+    记录表没有 project_id：优先取任务项目，其次取任务功能点所属项目。
+    任务没有明确项目时，再看同一会话下任务的项目集合。完全没有项目线索的
+    历史记录保持兼容；一旦能确定归属，缺少 projectId 或跨项目都按不存在处理。
+    """
+    owner = record["task_project_id"] or record["module_project_id"]
+    allowed: list[int] = []
+    if owner is not None:
+        allowed = [int(owner)]
+    elif record["session_id"] is not None:
+        rows = conn.execute(
+            "SELECT DISTINCT COALESCE(t.project_id, m.project_id) AS project_id"
+            " FROM biz_ai_task t LEFT JOIN biz_module m ON m.id = t.module_id"
+            " WHERE t.session_id = ? AND t.is_deleted = 0"
+            " AND COALESCE(t.project_id, m.project_id) IS NOT NULL",
+            (record["session_id"],),
+        ).fetchall()
+        allowed = [int(row["project_id"]) for row in rows]
+        if len(allowed) > 1:
+            # 同一会话跨多个项目时无法证明这条记录属于哪个项目，不能任选一个放行。
+            raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
+    if not allowed:
+        return
+    if project_id is None or int(project_id) not in allowed:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
+
+
+def check_record_project(
+    conn: sqlite3.Connection,
+    record_id: int,
+    project_id: int,
+) -> None:
+    """按 id 审核/操作记录前，先确认记录归属；跨项目按「不存在」处理。"""
+    record = conn.execute(
+        "SELECT r.id, r.review_status, r.session_id,"
+        " t.project_id AS task_project_id, m.project_id AS module_project_id"
+        " FROM biz_ai_record r"
+        " LEFT JOIN biz_ai_task t ON t.id = r.task_id"
+        " LEFT JOIN biz_module m ON m.id = t.module_id"
+        " WHERE r.id = ? AND r.is_deleted = 0",
+        (record_id,),
+    ).fetchone()
+    if record is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
+    _check_adoption_project(conn, record, project_id)
+
+
+def claim_adoption(
+    conn: sqlite3.Connection,
+    record_id: int | None,
+    target: str,
+    project_id: int | None = None,
+) -> dict[str, Any] | None:
+    """采纳前占位：返回已完成的旧结果实现幂等；并发占位返回 140105。
+
+    ``record_id`` 为空时保持旧行为（不承诺幂等），前端能力卡路径始终会带。
+    项目校验必须先于幂等结果返回，否则其他项目可借已完成的 recordId 读取资产结果。
+    """
+    if not record_id:
+        return None
+    record = conn.execute(
+        "SELECT r.id, r.review_status, r.session_id,"
+        " t.project_id AS task_project_id, m.project_id AS module_project_id"
+        " FROM biz_ai_record r"
+        " LEFT JOIN biz_ai_task t ON t.id = r.task_id"
+        " LEFT JOIN biz_module m ON m.id = t.module_id"
+        " WHERE r.id = ? AND r.is_deleted = 0",
+        (record_id,),
+    ).fetchone()
+    if record is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
+    _check_adoption_project(conn, record, project_id)
+    if str(record["review_status"] or REVIEW_PENDING) == REVIEW_REJECTED:
+        raise AppError(
+            ErrorCode.ILLEGAL_OPERATION,
+            "该产出已被驳回，不能采纳；请重新生成一条新记录",
+        )
+    existing = _adoption_row(conn, record_id, target)
+    if existing is not None:
+        payload: dict[str, Any] = json.loads(existing["payload_json"] or "{}")
+        if payload:
+            return payload
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "该产出正在采纳处理中，请稍后刷新")
+    now = utcnow_iso()
+    cursor = conn.execute(
+        "INSERT OR IGNORE INTO biz_ai_record_adoption"
+        " (record_id, target, payload_json, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (record_id, target, _ADOPTION_PENDING_JSON, now, now),
+    )
+    if cursor.rowcount == 0:
+        existing = _adoption_row(conn, record_id, target)
+        payload = json.loads(existing["payload_json"] or "{}") if existing is not None else {}
+        if payload:
+            return payload
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "该产出正在采纳处理中，请稍后刷新")
+    return None
+
+
+def finish_adoption(
+    conn: sqlite3.Connection,
+    record_id: int | None,
+    target: str,
+    payload: dict[str, Any],
+    *,
+    note: str = "",
+    reviewer: str = "adopt",
+) -> None:
+    """资产落库后写回幂等结果，并把 AI 记录标成已采纳（审核轨迹留痕）。"""
+    if not record_id:
+        return
+    now = utcnow_iso()
+    conn.execute(
+        "INSERT INTO biz_ai_record_adoption"
+        " (record_id, target, payload_json, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?)"
+        " ON CONFLICT(record_id, target) DO UPDATE SET"
+        " payload_json = excluded.payload_json, updated_at = excluded.updated_at",
+        (record_id, target, json.dumps(payload, ensure_ascii=False), now, now),
+    )
+    apply_review(
+        conn,
+        record_id,
+        REVIEW_APPROVED,
+        note or f"采纳为 {target}",
+        reviewer=reviewer,
+        action="adopt",
+    )
+
+
+def release_adoption(
+    conn: sqlite3.Connection,
+    record_id: int | None,
+    target: str,
+) -> None:
+    """资产创建失败时释放占位，避免把这条记录永久卡在「处理中」。"""
+    if not record_id:
+        return
+    conn.execute(
+        "DELETE FROM biz_ai_record_adoption"
+        " WHERE record_id = ? AND target = ? AND payload_json = ?",
+        (record_id, target, _ADOPTION_PENDING_JSON),
+    )

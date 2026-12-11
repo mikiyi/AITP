@@ -24,7 +24,7 @@
             <div class="draft-detail">
               <div><strong>描述：</strong>{{ row.description || '-' }}</div>
               <div><strong>实际结果：</strong>{{ row.actualResult || '-' }}</div>
-              <div><strong>来源：</strong>{{ row.source }}{{ row.sourceRef ? ` · ${row.sourceRef}` : '' }}</div>
+              <div><strong>来源：</strong>{{ draftSourceLabel(row.source) }}{{ row.sourceRef ? ` · ${row.sourceRef}` : '' }}</div>
             </div>
           </template>
         </el-table-column>
@@ -39,7 +39,9 @@
             <el-tag :type="severityTag(row.severity)" size="small" effect="plain">{{ row.severity }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="createdAt" label="提交时间" width="180" />
+        <el-table-column label="提交时间" width="180">
+          <template #default="{ row }">{{ dateTimeText(row.createdAt) }}</template>
+        </el-table-column>
         <el-table-column label="操作" width="160" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :loading="draftActionId === row.id" @click="confirmDraft(row)">
@@ -177,7 +179,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -186,11 +188,12 @@ import BaseExportMenu from '@/components/BaseExportMenu.vue'
 import AddToKnowledgeDialog from '@/components/AddToKnowledgeDialog.vue'
 import AttachmentManager from '@/components/AttachmentManager.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
-import { BUG_SEVERITY_OPTIONS } from '@/constants/enums'
+import { BUG_SEVERITY_OPTIONS, BUG_TYPE_OPTIONS } from '@/constants/enums'
 import { bugApi, moduleApi, projectVersionApi } from '@/api'
 import type { Bug, BugDraft, ModuleOption } from '@/api/types'
 import { useProjectScope } from '@/composables/useProjectScope'
 import { useDirtyGuard } from '@/composables/useDirtyGuard'
+import { dateTimeText } from '@/utils/format'
 import {
   useProjectExtraQuery,
   useProjectModuleOptions,
@@ -317,16 +320,7 @@ const bugStatusOptions = [
   { label: '已拒绝', value: 'rejected' },
 ]
 
-const bugTypeOptions = [
-  { label: '功能', value: 'functional' },
-  { label: '接口', value: 'interface' },
-  { label: '边界', value: 'boundary' },
-  { label: '安全', value: 'security' },
-  { label: 'UI', value: 'ui' },
-  { label: '异常', value: 'exception' },
-  { label: '性能', value: 'performance' },
-  { label: '其他', value: 'other' },
-]
+const bugTypeOptions = BUG_TYPE_OPTIONS
 
 const extraQuery = useProjectExtraQuery()
 const { moduleOptions, loadModuleOptions } = useProjectModuleOptions()
@@ -629,7 +623,7 @@ const formModuleLoading = ref(false)
 /** 请求回来时项目可能已经换过一次，只认最后一次请求的项目。 */
 const formScopeProjectId = ref<number | null>(null)
 
-watch(() => form.projectId, async (pid) => {
+async function loadFormOptions(pid: number | null): Promise<void> {
   formScopeProjectId.value = pid ?? null
   if (!pid) {
     formVersionOptions.value = []
@@ -665,7 +659,19 @@ watch(() => form.projectId, async (pid) => {
   } finally {
     formModuleLoading.value = false
   }
-}, { immediate: true })
+}
+
+watch(() => form.projectId, (pid) => void loadFormOptions(pid), { immediate: true })
+
+// keep-alive 缓存下返回本页不会重新挂载：别处新增的版本/功能点要靠激活时重拉
+let formOptionsActivated = false
+onActivated(() => {
+  if (!formOptionsActivated) {
+    formOptionsActivated = true
+    return
+  }
+  void loadFormOptions(form.projectId ?? null)
+})
 
 /** 表单里换了项目，版本和功能点都会挂到别的项目上，必须一起清掉。 */
 function onProjectChange(): void {

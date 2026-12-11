@@ -52,8 +52,14 @@ class SysConfigRepository:
             (key, value, value_type, scope, description, is_system, now, now),
         )
 
-    def delete(self, key: str) -> bool:
-        cursor = self.conn.execute(
-            "DELETE FROM sys_config WHERE config_key = ? AND is_system = 0", (key,)
-        )
+    def delete(self, key: str, *, include_system: bool = False) -> bool:
+        """删除配置键，读取时回落调用方的兜底值。
+
+        include_system=True 只给「恢复默认」用：计划类键（如 backup.auto.*）落库时
+        带 is_system=1，普通删除删不掉，会导致点了恢复默认却没有任何变化。
+        """
+        sql = "DELETE FROM sys_config WHERE config_key = ?"
+        if not include_system:
+            sql += " AND is_system = 0"
+        cursor = self.conn.execute(sql, (key,))
         return cursor.rowcount > 0

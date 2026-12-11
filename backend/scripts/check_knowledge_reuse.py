@@ -135,10 +135,12 @@ def main() -> int:
         private_id = seed_article(db_path, a_id, "仅 A 项目内部约定", "这条不提升，B 不能直接引用。")
 
         # ---------- 1. 提升为全局 ----------
+        # 刚创建项目 B 时 scope 被切到 B；读 A 的条目要显式回到 A，读接口按项目校验归属
+        client.scope_project_id = a_id
         body = call(client, "GET", f"{V1}/knowledge/articles/{article_id}")
         check("提升前归属 A 项目", body["data"]["projectId"] == a_id, str(body.get("data", {}).get("projectId")))
         promoted = call(client, "POST", f"{V1}/knowledge/articles/{article_id}/promote",
-                        {"operator": "pm"})
+                        {"projectId": a_id, "operator": "pm"})
         check("提升为全局成功", promoted.get("code") == SUCCESS, str(promoted.get("message")))
         data = promoted.get("data") or {}
         check("来源项目保留", data.get("sourceProjectId") == a_id)
@@ -150,7 +152,8 @@ def main() -> int:
         check("提升时间已落库", bool(detail.get("promotedAt")))
         check("提升人已落库", detail.get("promotedBy") == "pm")
 
-        again = call(client, "POST", f"{V1}/knowledge/articles/{article_id}/promote", {})
+        again = call(client, "POST", f"{V1}/knowledge/articles/{article_id}/promote",
+                     {"projectId": a_id})
         check("重复提升被拒绝", again.get("code") == ErrorCode.ILLEGAL_OPERATION, str(again.get("message")))
 
         body = call(client, "GET", f"{V1}/knowledge/articles?scope=global&pageSize=50")
@@ -226,11 +229,13 @@ def main() -> int:
         check("片段回显来源报告", fragment["data"]["sourceReportTitle"] == "A 项目测试报告")
 
         rejected = call(client, "POST", f"{V1}/reports/{report_b_id}/fragments",
-                        {"fragmentId": fragment_id})
+                        {"projectId": b_id, "fragmentId": fragment_id})
         check("未提升片段禁止跨项目插入", rejected.get("code") == ErrorCode.ILLEGAL_OPERATION,
               str(rejected.get("message")))
 
-        promoted_fragment = call(client, "POST", f"{V1}/reports/fragments/{fragment_id}/promote", {})
+        promoted_fragment = call(
+            client, "POST",
+            f"{V1}/reports/fragments/{fragment_id}/promote?projectId={a_id}", {})
         check("片段提升为全局", promoted_fragment.get("code") == SUCCESS
               and promoted_fragment["data"]["isGlobal"] is True, str(promoted_fragment.get("data")))
 
@@ -239,13 +244,13 @@ def main() -> int:
               str(available.get("data")))
 
         inserted = call(client, "POST", f"{V1}/reports/{report_b_id}/fragments",
-                        {"fragmentId": fragment_id, "operator": "pm"})
+                        {"projectId": b_id, "fragmentId": fragment_id, "operator": "pm"})
         check("全局片段可插入项目 B 报告", inserted.get("code") == SUCCESS, str(inserted.get("message")))
         used = inserted["data"]["fragments"]
         check("报告回显使用中的片段", len(used) == 1 and used[0]["id"] == fragment_id, str(used))
 
         inserted_again = call(client, "POST", f"{V1}/reports/{report_b_id}/fragments",
-                              {"fragmentId": fragment_id})
+                              {"projectId": b_id, "fragmentId": fragment_id})
         check("重复插入幂等", len(inserted_again["data"]["fragments"]) == 1)
 
         client.scope_project_id = a_id
@@ -288,10 +293,13 @@ def main() -> int:
         body = call(client, "GET", f"{V1}/reports/fragments?scope=global")
         check("全局片段清单含片段", any(int(row["id"]) == fragment_id for row in body["data"]))
 
-        removed = call(client, "DELETE", f"{V1}/reports/{report_b_id}/fragments/{fragment_id}")
+        removed = call(
+            client, "DELETE",
+            f"{V1}/reports/{report_b_id}/fragments/{fragment_id}?projectId={b_id}")
         check("从报告移除片段成功", removed.get("code") == SUCCESS
               and not removed["data"]["fragments"], str(removed.get("data")))
-        deleted = call(client, "DELETE", f"{V1}/reports/fragments/{fragment_id}")
+        deleted = call(client, "DELETE",
+                       f"{V1}/reports/fragments/{fragment_id}?projectId={a_id}")
         check("未被使用后可删除片段", deleted.get("code") == SUCCESS, str(deleted.get("message")))
         body = call(client, "GET", f"{V1}/reports/fragments?projectId={b_id}")
         check("删除后不再出现在可用清单",

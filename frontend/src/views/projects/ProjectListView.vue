@@ -44,7 +44,12 @@
       </BaseProTable>
     </div>
 
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑项目' : '新建项目'" width="480px">
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editing ? '编辑项目' : '新建项目'"
+      width="480px"
+      :before-close="(done: () => void) => requestClose(done)"
+    >
       <el-form :model="form" label-width="80px">
         <el-form-item label="编号" required>
           <el-input v-model="form.code" placeholder="例如 ECOM" />
@@ -76,7 +81,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="requestClose()">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -85,6 +90,7 @@
 
 <script setup lang="ts">
 import { onActivated, onMounted, reactive, ref } from 'vue'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -136,9 +142,9 @@ onMounted(() => {
 /** 「项目与版本」页签：项目/干系人/版本共用入口，切 tab 走各自路由。 */
 function onTopTab(name: string | number): void {
   if (String(name) === 'versions') {
-    void router.push({ path: '/settings/versions', query: tabQuery() })
+    void router.push({ path: '/projects/versions', query: tabQuery() })
   } else if (String(name) === 'stakeholders') {
-    void router.push({ path: '/settings/stakeholders', query: tabQuery() })
+    void router.push({ path: '/projects/stakeholders', query: tabQuery() })
   }
 }
 const injectingDemo = ref(false)
@@ -192,10 +198,26 @@ const form = reactive({
   description: '',
   status: 'active',
 })
+/** 弹窗打开时的表单快照：关闭前比对，防止误点遮罩/取消丢输入。 */
+const formBaseline = ref('')
+function formSnapshot(): string {
+  return JSON.stringify({ ...form })
+}
+const { confirmDiscard } = useDirtyGuard(() => formSnapshot() !== formBaseline.value)
+
+async function requestClose(done?: () => void): Promise<void> {
+  if (!(await confirmDiscard())) return
+  if (done) {
+    done()
+  } else {
+    dialogVisible.value = false
+  }
+}
 
 function openCreate(): void {
   editing.value = null
   Object.assign(form, { code: '', name: '', owner: '', description: '', status: 'active' })
+  formBaseline.value = formSnapshot()
   dialogVisible.value = true
 }
 
@@ -208,6 +230,7 @@ function openEdit(row: Project): void {
     description: row.description ?? '',
     status: row.status ?? 'active',
   })
+  formBaseline.value = formSnapshot()
   dialogVisible.value = true
 }
 

@@ -37,18 +37,25 @@ def _parse(ts: str | None) -> datetime | None:
         return None
 
 
-def run_scenario_job(conn: sqlite3.Connection, payload: dict[str, Any],
-                     task: dict[str, Any], db_path: Path) -> dict[str, Any]:
+def run_scenario_job(conn: sqlite3.Connection, task: dict[str, Any],
+                     payload: dict[str, Any], db_path: Path) -> dict[str, Any]:
     from ..repositories.api_scenario_repo import ApiScenarioRepository
     from . import api_scenario_service
 
     scenario = ApiScenarioRepository(conn).get(int(payload.get("scenarioId") or 0))
     if scenario is None:
         raise ValueError("调度目标场景不存在")
+    # 手动执行可指定环境，定时任务沿用场景自身绑定的环境
+    env_id = int(payload["envId"]) if payload.get("envId") else scenario.get("env_id")
     result = api_scenario_service.run_with_data(
-        conn, dict(scenario), scenario.get("env_id"), db_path
+        conn, dict(scenario), env_id, db_path
     )
-    return {"passed": result["passed"], "runNo": result["runNo"]}
+    return {
+        "runId": result["runId"],
+        "runNo": result["runNo"],
+        "passed": result["passed"],
+        "durationMs": result["durationMs"],
+    }
 
 
 job_queue.register(KIND_SCENARIO, run_scenario_job)

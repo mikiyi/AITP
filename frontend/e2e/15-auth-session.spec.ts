@@ -46,7 +46,7 @@ test('导入登录态 → 预检可用 → 过期被拦 → 清除', async ({ pa
   expect(session.expired).toBe(false)
   expect(session.cookieCount).toBe(1)
 
-  const health = await open(page, '/settings/environments')
+  const health = await open(page, '/environments')
   const panel = page.locator('.panel', { hasText: '登录态档案' })
   await expect(panel).toBeVisible()
   const row = panel.locator('.el-table__row', { hasText: role })

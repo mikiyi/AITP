@@ -160,7 +160,7 @@ def check_create_defaults(api: Api, project_id: int) -> None:
         "projectId": project_id, "title": "子树保护用例", "moduleId": mid["id"],
         "caseType": "ui", "priority": "P2",
     })
-    _, blocked = api.call("DELETE", f"/api/v1/modules/{mid['id']}")
+    _, blocked = api.call("DELETE", f"/api/v1/modules/{mid['id']}?projectId={project_id}")
     check("子树挂用例时整棵拒绝删除", blocked.get("code") == ErrorCode.RESOURCE_REFERENCED,
           str(blocked)[:200])
     _, batch_blocked = api.call("POST", "/api/v1/modules/batch-delete", {
@@ -169,9 +169,9 @@ def check_create_defaults(api: Api, project_id: int) -> None:
     check("批量删除同样校验子树数据", batch_blocked.get("code") == ErrorCode.RESOURCE_REFERENCED,
           str(batch_blocked)[:200])
     api.data("DELETE", f"/api/v1/test-cases/{case_row['id']}?projectId={project_id}")
-    removed = api.data("DELETE", f"/api/v1/modules/{leaf['id']}")
+    removed = api.data("DELETE", f"/api/v1/modules/{leaf['id']}?projectId={project_id}")
     check("清空数据后叶子节点可删除", removed.get("deleted") is True, str(removed)[:200])
-    _, again = api.call("DELETE", f"/api/v1/modules/{leaf['id']}")
+    _, again = api.call("DELETE", f"/api/v1/modules/{leaf['id']}?projectId={project_id}")
     check("删除不存在的节点返回 404", again.get("code") == ErrorCode.RESOURCE_NOT_FOUND,
           str(again)[:200])
 
@@ -184,7 +184,8 @@ def check_create_defaults(api: Api, project_id: int) -> None:
     api.data("POST", "/api/v1/modules", {
         "projectId": project_id, "name": "级联孙", "parentId": cascade_mid["id"],
     })
-    cascaded = api.data("DELETE", f"/api/v1/modules/{cascade_root['id']}")
+    cascaded = api.data(
+        "DELETE", f"/api/v1/modules/{cascade_root['id']}?projectId={project_id}")
     check("空子树级联删除", cascaded.get("deleted") is True and cascaded.get("nodes") == 3,
           str(cascaded)[:200])
 

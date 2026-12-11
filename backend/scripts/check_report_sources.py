@@ -305,6 +305,46 @@ def main() -> int:
               and batch_metric["failed"] == 1, str(batch_metric))
         check("场景批次报告带执行次数", "近 2 次执行" in batch["sourceLabel"], batch["sourceLabel"])
 
+        # ---- 报告模板：章节取舍与顺序生效，未知章节回落默认，停用模板被拒 ----
+        conn = sqlite3.connect(db_path)
+        now_tpl = utcnow_iso()
+        template_id = int(conn.execute(
+            "INSERT INTO biz_report_template (name, code, description, sections_json,"
+            " is_default, is_active, created_at, updated_at, is_deleted)"
+            " VALUES ('精简模板', 'RPT-TPL-TEST', '', '[\"bug\", \"overview\"]', 0, 1, ?, ?, 0)",
+            (now_tpl, now_tpl),
+        ).lastrowid or 0)
+        unknown_tpl = int(conn.execute(
+            "INSERT INTO biz_report_template (name, code, description, sections_json,"
+            " is_default, is_active, created_at, updated_at, is_deleted)"
+            " VALUES ('未知章节模板', 'RPT-TPL-UNKNOWN', '', '[\"bogus\"]', 0, 1, ?, ?, 0)",
+            (now_tpl, now_tpl),
+        ).lastrowid or 0)
+        inactive_tpl = int(conn.execute(
+            "INSERT INTO biz_report_template (name, code, description, sections_json,"
+            " is_default, is_active, created_at, updated_at, is_deleted)"
+            " VALUES ('停用模板', 'RPT-TPL-OFF', '', '[\"case\"]', 0, 0, ?, ?, 0)",
+            (now_tpl, now_tpl),
+        ).lastrowid or 0)
+        conn.commit()
+        conn.close()
+
+        templ_report = api.data("POST", f"{V1}/reports/generate", {
+            "projectId": project_id, "reportType": "iteration", "templateId": template_id,
+        })
+        templ_sections = [item["section"] for item in templ_report["items"]]
+        check("模板决定章节取舍与顺序", templ_sections == ["bug", "overview"],
+              str(templ_sections))
+        fallback = api.data("POST", f"{V1}/reports/generate", {
+            "projectId": project_id, "reportType": "iteration", "templateId": unknown_tpl,
+        })
+        fallback_sections = [item["section"] for item in fallback["items"]]
+        check("模板章节全部未知时回落默认章节",
+              fallback_sections == ["overview", "case", "bug", "conclusion"],
+              str(fallback_sections))
+        api.expect("停用模板被拒", "POST", f"{V1}/reports/generate", ErrorCode.PARAM_ERROR,
+                   {"projectId": project_id, "templateId": inactive_tpl})
+
         # ---- 非法/越权来源 ----
         api.expect("非法来源类型被拒", "POST", f"{V1}/reports/generate", ErrorCode.PARAM_ERROR,
                    {"projectId": project_id, "sourceType": "bogus", "sourceId": 1})

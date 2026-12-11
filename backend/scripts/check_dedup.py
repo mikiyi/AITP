@@ -1154,8 +1154,11 @@ def section_frontend() -> None:
           "function toggleAdoptSuspects" in view
           and "const adoptSuspectsRestored" in view
           and "@click=\"toggleAdoptSuspects\"" in view)
+    # R3 起采纳还会按条目判定过滤「有异议」：允许先由勾选集派生 adoptable，
+    # 但下限仍是「来源必须是 adoptSelection，不能回落到全量 adoptRows」
     check("提交采纳的是勾选集而不是全量",
-          re.search(r"cases:\s*adoptSelection\.value", view) is not None
+          re.search(r"const\s+adoptable\s*=\s*adoptSelection\.value\.filter\(", view) is not None
+          and re.search(r"cases:\s*adoptable,", view) is not None
           and re.search(r"cases:\s*adoptRows\.value", view) is None)
     check("勾选条数即时反映在按钮上（用户看得见少了哪几条）",
           re.search(r"采纳 \{\{\s*adoptSelection\.length\s*\}\} 条", view) is not None
@@ -1212,7 +1215,8 @@ def _section_pipeline_frontend(types: str) -> None:
     check("空勾选被前端拦住（不发空采纳）",
           "至少勾选一条用例草稿再采纳" in view)
     check("采纳回传勾选草稿下标而不是全量",
-          re.search(r"adoptPipelineRun\(\s*run\.id,\s*useSelection\s*\?\s*\{\s*caseIndexes:", view)
+          re.search(r"adoptPipelineRun\(\s*run\.id,\s*run\.projectId,\s*useSelection\s*\?\s*\{"
+                    r"\s*caseIndexes:", view)
           is not None and "draftIndex" in view)
     check("采纳按钮即时显示勾选条数",
           "draftSelection.length }}/{{ caseDrafts.length" in view)

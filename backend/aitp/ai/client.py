@@ -27,7 +27,7 @@ from .errors import (
     AITimeout,
     AIUnreachable,
 )
-from .masking import MaskInfo, mask_messages
+from .masking import MaskInfo, prepare_messages
 from .types import ChatResult, Message, ModelInfo, ResolvedAIConfig, StreamEvent
 
 ADAPTERS: dict[str, BaseAdapter] = {
@@ -104,15 +104,28 @@ class ChatOutcome:
 
 
 class AIClient:
+    """所有模型调用的收口：云端档案在这里强制脱敏，本地档案原样发送。
+
+    `mask_enabled` 留 None 表示跟随设置页开关；显式 False 才允许跳过。
+    """
+
     def __init__(self, config: ResolvedAIConfig):
         self.config = config
         self.adapter = get_adapter(config.protocol)
+        self.mask_enabled: bool | None = None
+        self.last_mask = MaskInfo()
 
     def chat(self, messages: list[Message], **opts: Any) -> ChatResult:
-        return self.adapter.chat(self.config, messages, **opts)
+        effective, self.last_mask = prepare_messages(
+            self.config, messages, mask_enabled=self.mask_enabled
+        )
+        return self.adapter.chat(self.config, effective, **opts)
 
     def chat_stream(self, messages: list[Message], **opts: Any) -> Iterator[StreamEvent]:
-        return self.adapter.chat_stream(self.config, messages, **opts)
+        effective, self.last_mask = prepare_messages(
+            self.config, messages, mask_enabled=self.mask_enabled
+        )
+        return self.adapter.chat_stream(self.config, effective, **opts)
 
     def list_models(self) -> list[ModelInfo]:
         return self.adapter.list_models(self.config)
@@ -156,16 +169,16 @@ def chat_with_fallback(
     last_error: Exception | None = None
 
     for index, config in enumerate(candidates):
-        effective_messages = messages
+        client = AIClient(config)
+        client.mask_enabled = mask_enabled
         mask = MaskInfo(enabled=mask_enabled)
-        if mask_enabled and not config.is_local:
-            effective_messages, mask = mask_messages(messages)
         result: ChatResult | None = None
         last_exc: Exception = AIUnreachable("模型调用没有返回结果。")
         retries = 0
         for attempt in range(RETRY_LIMIT + 1):
             try:
-                result = AIClient(config).chat(effective_messages, **opts)
+                result = client.chat(messages, **opts)
+                mask = client.last_mask
                 break
             except Exception as exc:  # noqa: BLE001 - 逐个候选降级
                 last_exc = exc
@@ -245,22 +258,27 @@ def stream_with_fallback(
                 "reason": attempts[-1]["reason"],
                 "fromConfig": attempts[-1]["config"],
                 "toConfig": _label(config),
+                # 实际接手的模型可能改成本地：外发判断以此为准，不能只看首选模型
+                "egress": config.egress,
                 "message": (
                     f"首选模型不可用（{attempts[-1]['reason']}），"
                     f"已按优先级自动降级到 {_label(config)}。"
                 ),
             })
-        effective_messages = messages
+        client = AIClient(config)
+        client.mask_enabled = mask_enabled
         pending_mask: StreamEvent | None = None
-        if mask_enabled and not config.is_local:
-            effective_messages, mask_info = mask_messages(messages)
-            if mask_info.applied:
-                pending_mask = StreamEvent(type="mask", extra=mask_info.as_dict())
         produced = False
         retries = 0
         for attempt in range(RETRY_LIMIT + 1):
             try:
-                for event in AIClient(config).chat_stream(effective_messages, **opts):
+                stream = client.chat_stream(messages, **opts)
+                # 脱敏在发起请求前就已完成，这里只取本次实际发送的统计
+                pending_mask = (
+                    StreamEvent(type="mask", extra=client.last_mask.as_dict())
+                    if client.last_mask.applied else None
+                )
+                for event in stream:
                     # 候选失败时不弹「已脱敏」，所以等第一条正常事件再发
                     if pending_mask is not None and event.type != "error":
                         yield pending_mask

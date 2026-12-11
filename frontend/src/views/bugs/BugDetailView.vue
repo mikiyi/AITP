@@ -43,12 +43,12 @@
         </div>
 
         <el-descriptions :column="3" border size="small">
-          <el-descriptions-item label="类型">{{ detail.bugType ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="类型">{{ bugTypeText(detail.bugType) || '-' }}</el-descriptions-item>
           <el-descriptions-item label="指派">{{ detail.assignee || '-' }}</el-descriptions-item>
           <el-descriptions-item label="报告人">{{ detail.reporter || '-' }}</el-descriptions-item>
           <el-descriptions-item label="版本">{{ detail.version || '-' }}</el-descriptions-item>
           <el-descriptions-item label="环境">{{ detail.env || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="功能点">{{ detail.moduleId ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="功能点">{{ detail.module || '-' }}</el-descriptions-item>
         </el-descriptions>
       </div>
 
@@ -210,7 +210,7 @@ import { bugApi } from '@/api'
 import DetailNotFound from '@/components/DetailNotFound.vue'
 import { ApiError, ErrorCode } from '@/api/request'
 import type { Bug, BugLog, BugScreenshot, ExecutionEvidence } from '@/api/types'
-import { dateTimeText } from '@/utils/format'
+import { bugTypeText, dateTimeText } from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()

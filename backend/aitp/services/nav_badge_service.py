@@ -25,8 +25,9 @@ SECTIONS: tuple[str, ...] = (
     "automation_performance",
     "sql_analyses",
     "sql_scripts",
-    # 知识库待审数、任务中心未完成数、自愈待确认数都是实时状态，不走未读累加
+    # 知识库待审数、AI 产出待复核数、任务中心未完成数、自愈待确认数都是实时状态，不走未读累加
     "knowledge",
+    "review",
     "todos",
     "ui_heal",
 )
@@ -45,8 +46,9 @@ def list_badges(
 ) -> dict[str, int]:
     """返回全部分区计数；没记录的按 0 处理。
 
-    knowledge / todos / ui_heal 是实时状态，分别读待审池、全部未完成任务、
-    待确认自愈事件，不随进入页面清零，也不受筛选或分页限制。
+    knowledge / review / todos / ui_heal 是实时状态，分别读待审池、
+    待复核 AI 产出、全部未完成任务、待确认自愈事件，不随进入页面清零，
+    也不受筛选或分页限制。
     """
     counts = {section: 0 for section in SECTIONS}
     for row in conn.execute("SELECT section, unread FROM sys_nav_badge"):
@@ -54,6 +56,7 @@ def list_badges(
         if section in counts:
             counts[section] = int(row["unread"] or 0)
     counts["knowledge"] = pending_knowledge_count(conn)
+    counts["review"] = pending_review_count(conn)
     stats = todo_stats if todo_stats is not None else TodoRepository(conn).badge_stats()
     counts["todos"] = stats["active"]
     counts["ui_heal"] = pending_ui_heal_count(conn, project_id)
@@ -76,6 +79,15 @@ def pending_knowledge_count(conn: sqlite3.Connection) -> int:
     """待审池的真实条数：驱动知识库导航角标，>0 才显示。"""
     row = conn.execute(
         "SELECT COUNT(*) FROM biz_knowledge_draft WHERE is_deleted = 0 AND review_status = 'pending'"
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def pending_review_count(conn: sqlite3.Connection) -> int:
+    """待人工复核的 AI 产出条数：需复核且尚未通过/驳回，驱动「审核」导航角标。"""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM biz_ai_record"
+        " WHERE is_deleted = 0 AND review_required = 1 AND review_status = 'pending'"
     ).fetchone()
     return int(row[0]) if row else 0
 

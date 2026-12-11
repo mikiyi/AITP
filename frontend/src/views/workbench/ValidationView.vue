@@ -62,6 +62,14 @@
     </div>
 
     <div class="panel panel-pad">
+      <el-alert
+        v-if="caseTotal > cases.length"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="`仅展示最近 100 条案例（共 ${caseTotal} 条），更早的案例请用筛选缩小范围`"
+        style="margin-bottom: 8px"
+      />
       <el-table v-loading="loading" :data="cases" border size="small">
         <el-table-column prop="name" label="案例" min-width="160" />
         <el-table-column prop="inputText" label="输入" min-width="240" show-overflow-tooltip />
@@ -119,24 +127,40 @@
       </el-table>
     </div>
 
-    <el-dialog v-model="editVisible" :title="form.id ? '编辑验证案例' : '新建验证案例'" width="720px">
-      <el-form label-width="100px">
+    <el-dialog
+      v-model="editVisible"
+      :title="form.id ? '编辑验证案例' : '新建验证案例'"
+      width="780px"
+      top="6vh"
+      class="case-dialog"
+    >
+      <el-form label-width="110px">
         <el-form-item label="名称" required>
           <el-input v-model="form.name" placeholder="例如：重复回调路由到缺陷分析" />
         </el-form-item>
         <el-form-item label="说明">
-          <el-input v-model="form.description" type="textarea" :rows="2" />
+          <el-input
+            v-model="form.description"
+            type="textarea"
+            :autosize="{ minRows: 1, maxRows: 4 }"
+          />
         </el-form-item>
         <el-form-item label="输入" required>
           <el-input
             v-model="form.inputText"
             type="textarea"
-            :rows="4"
-            placeholder="要验证的输入，路由会拿它做匹配"
+            :autosize="{ minRows: 1, maxRows: 10 }"
+            placeholder="路由会拿它做匹配；选择主能力后可一键带入主变量"
           />
         </el-form-item>
         <el-form-item label="主能力">
-          <el-select v-model="form.capability" clearable placeholder="跑完比对时同时执行该能力" style="width: 100%">
+          <el-select
+            v-model="form.capability"
+            clearable
+            placeholder="不选=只校验路由；选择后执行该能力并比对产出"
+            style="width: 100%"
+            @change="onCapabilityChange"
+          >
             <el-option
               v-for="item in labStore.capabilities"
               :key="item.code"
@@ -145,14 +169,133 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="变量">
-          <el-input
-            v-model="variablesText"
-            type="textarea"
-            :rows="4"
-            class="text-mono"
-            placeholder='{"requirement": "..."}'
+
+        <div v-if="form.capability" class="cap-params">
+          <div class="cap-params__head">
+            <span class="cap-params__title">能力参数</span>
+            <span class="muted cap-params__hint">按当前主能力填写；选填项留空即可</span>
+            <span v-if="missingRequired.length" class="cap-params__warn">
+              还差 {{ missingRequired.length }} 个必填项
+            </span>
+            <el-button
+              link
+              type="primary"
+              :disabled="!primaryVariableName || !form.inputText.trim()"
+              @click="fillPrimaryFromInput"
+            >
+              用「输入」填充主变量
+            </el-button>
+          </div>
+          <el-form-item
+            v-for="field in capabilityFields"
+            :key="field.name"
+            :required="isRequiredVariable(field.name)"
+          >
+            <template #label>
+              <span class="cap-field-label">
+                <span>{{ field.label }}</span>
+                <el-tag v-if="isOptionalVariable(field.name)" size="small" type="info" effect="plain">
+                  选填
+                </el-tag>
+              </span>
+            </template>
+            <el-select
+              v-if="field.type === 'select'"
+              :model-value="variableText(field.name)"
+              placeholder="请选择"
+              style="width: 100%"
+              @update:model-value="setVariableFromEvent(field.name, $event)"
+            >
+              <el-option
+                v-for="option in fieldOptions(field)"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value"
+              />
+            </el-select>
+            <el-select
+              v-else-if="field.type === 'multiselect'"
+              :model-value="variableArray(field.name)"
+              multiple
+              collapse-tags
+              collapse-tags-tooltip
+              placeholder="可多选"
+              style="width: 100%"
+              @update:model-value="setVariableFromEvent(field.name, $event)"
+            >
+              <el-option
+                v-for="option in fieldOptions(field)"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value"
+              />
+            </el-select>
+            <el-autocomplete
+              v-else-if="field.type === 'project'"
+              :model-value="variableText(field.name)"
+              :fetch-suggestions="projectSuggestions"
+              :trigger-on-focus="true"
+              clearable
+              placeholder="下拉选择或直接输入项目名称"
+              style="width: 100%"
+              @update:model-value="setVariableFromEvent(field.name, $event)"
+            />
+            <el-input
+              v-else-if="field.type === 'textarea'"
+              :model-value="variableText(field.name)"
+              type="textarea"
+              :autosize="{ minRows: 1, maxRows: field.rows ?? 10 }"
+              :placeholder="field.placeholder"
+              @update:model-value="setVariableFromEvent(field.name, $event)"
+            />
+            <el-input
+              v-else-if="field.type === 'number'"
+              :model-value="variableText(field.name)"
+              type="number"
+              :placeholder="field.placeholder"
+              @update:model-value="setVariableFromEvent(field.name, $event)"
+            />
+            <el-input
+              v-else
+              :model-value="variableText(field.name)"
+              :placeholder="field.placeholder"
+              @update:model-value="setVariableFromEvent(field.name, $event)"
+            />
+          </el-form-item>
+          <el-alert
+            v-if="!capabilityFields.length"
+            type="info"
+            :closable="false"
+            show-icon
+            title="该能力不需要额外参数，填好输入即可直接运行"
+            class="cap-params__empty"
           />
+        </div>
+
+        <el-form-item label="变量">
+          <div class="variables-box">
+            <div class="variables-box__bar">
+              <span class="muted">
+                {{ form.capability
+                  ? '上下文等系统变量由后端自动装配，一般无需手改'
+                  : '未选择主能力时，可在这里直接写变量 JSON' }}
+              </span>
+              <el-button link type="primary" @click="advancedOpen = !advancedOpen">
+                {{ advancedOpen ? '收起 JSON' : '展开 JSON（高级）' }}
+              </el-button>
+            </div>
+            <el-input
+              v-if="advancedOpen || !form.capability"
+              v-model="variablesText"
+              type="textarea"
+              :autosize="{ minRows: 1, maxRows: 16 }"
+              class="text-mono"
+              placeholder='{"requirement": "..."}'
+              @change="applyVariablesText"
+            />
+            <JsonInputTools :model-value="variablesText" @update:model-value="onVariablesTextInput" />
+            <div v-if="variablesError" class="variables-error">{{ variablesError }}</div>
+          </div>
         </el-form-item>
         <el-form-item label="期望路由">
           <el-select
@@ -315,12 +458,27 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { MagicStick, Plus, Refresh, VideoPlay } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { taskApi, validationApi } from '@/api'
-import { percentText } from '@/utils/format'
-import type { ValidationCase, ValidationResult, ValidationRunSummary } from '@/api/types'
+import { dateTimeText, percentText } from '@/utils/format'
+import {
+  CAPABILITY_FORMS,
+  optionPromptText,
+  primaryFieldOf,
+  variableLabel,
+  visibleFields,
+  visibleOptions,
+} from '@/views/lab/capabilityForms'
+import type { CapabilityField, CapabilityOption } from '@/views/lab/capabilityForms'
+import type {
+  CapabilitySpec,
+  ValidationCase,
+  ValidationResult,
+  ValidationRunSummary,
+} from '@/api/types'
 import { useAppStore } from '@/stores/app'
 import { useLabStore } from '@/stores/lab'
 
@@ -387,6 +545,7 @@ function routeSourceText(source: string | null | undefined): string {
 }
 
 const cases = ref<ValidationCase[]>([])
+const caseTotal = ref(0)
 const loading = ref(false)
 const saving = ref(false)
 const runningAll = ref(false)
@@ -433,6 +592,321 @@ const form = reactive<CaseForm>({
   expectedRules: [],
   status: 'published',
 })
+
+const advancedOpen = ref(true)
+const variablesError = ref('')
+
+const capabilitySpec = computed<CapabilitySpec | null>(() => {
+  const code = form.capability
+  if (!code) {
+    return null
+  }
+  return labStore.allCapabilities.find((item) => item.code === code)
+    ?? labStore.capabilities.find((item) => item.code === code)
+    ?? null
+})
+
+/** 变量值转字符串：数字、布尔与历史遗留的字符串都按原样展示。 */
+function textOf(value: unknown): string {
+  if (value === null || value === undefined) {
+    return ''
+  }
+  if (typeof value === 'string') {
+    return value
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return ''
+  }
+}
+
+const fieldValues = computed<Record<string, string>>(() => {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(form.variables)) {
+    out[key] = Array.isArray(value) ? value.map(String).join(',') : textOf(value)
+  }
+  return out
+})
+
+const formContext = computed<Record<string, string | string[]>>(() => {
+  const out: Record<string, string | string[]> = {}
+  for (const [key, value] of Object.entries(form.variables)) {
+    out[key] = Array.isArray(value) ? value.map(String) : textOf(value)
+  }
+  // 多选未填要按空数组参与联动判断（同能力卡片口径）：空数组=不按平台收窄候选项，
+  // 缺失键如果落成空字符串会把 Appium/Hypium 这类带平台条件的候选项全部筛掉。
+  for (const field of CAPABILITY_FORMS[form.capability] ?? []) {
+    if (field.type === 'multiselect' && !Array.isArray(out[field.name])) {
+      out[field.name] = []
+    }
+  }
+  return out
+})
+
+/** 没配表单的新能力按变量清单兜底，避免主能力选了却显示空白。 */
+function fallbackFields(code: string, spec: CapabilitySpec | null): CapabilityField[] {
+  if (!spec) {
+    return []
+  }
+  return spec.variables
+    .filter((name) => name !== 'outputTemplate' && !name.startsWith('context'))
+    .map((name) => ({
+      name,
+      label: variableLabel(code, name),
+      type: /(json|summary|description|content|scenario|cases)/i.test(name) ? 'textarea' : 'text',
+      rows: 4,
+    }))
+}
+
+const capabilityFields = computed<CapabilityField[]>(() => {
+  const code = form.capability
+  if (!code) {
+    return []
+  }
+  const configured = visibleFields(code, fieldValues.value)
+  if (configured.length) {
+    return configured
+  }
+  return fallbackFields(code, capabilitySpec.value)
+})
+
+const optionalVariables = computed(() => new Set(capabilitySpec.value?.optionalVariables ?? []))
+const requiredVariables = computed(() => new Set(capabilitySpec.value?.requiredVariables ?? []))
+const missingRequired = computed(() =>
+  capabilityFields.value
+    .filter((field) => requiredVariables.value.has(field.name))
+    .filter((field) => {
+      const value = form.variables[field.name]
+      return Array.isArray(value) ? value.length === 0 : !textOf(value).trim()
+    })
+    .map((field) => field.name),
+)
+const primaryVariableName = computed(() => {
+  if (!form.capability) {
+    return ''
+  }
+  const marked = primaryFieldOf(form.capability)
+  if (marked) {
+    return marked
+  }
+  const spec = capabilitySpec.value
+  return spec?.variables.find(
+    (name) => name !== 'outputTemplate' && !name.startsWith('context'),
+  ) ?? ''
+})
+
+function isOptionalVariable(name: string): boolean {
+  return optionalVariables.value.has(name)
+}
+
+function isRequiredVariable(name: string): boolean {
+  return requiredVariables.value.has(name)
+}
+
+function variableText(name: string): string {
+  return textOf(form.variables[name])
+}
+
+/** 多选兼容历史数据：数组原样用，字符串按「、」或逗号拆分。 */
+function variableArray(name: string): string[] {
+  const raw = form.variables[name]
+  if (Array.isArray(raw)) {
+    return raw.map((item) => String(item))
+  }
+  const text = textOf(raw)
+  return text
+    ? text.split(/[、,，]/).map((item) => item.trim()).filter(Boolean)
+    : []
+}
+
+function syncVariablesText(): void {
+  variablesText.value = JSON.stringify(form.variables, null, 2)
+  variablesError.value = ''
+}
+
+/**
+ * 联动字段校正：例如目标类型从 Web 切到 App 后，框架不能再停在 Selenium。
+ * 只校正单选枚举，不动多选与用户手填的文本。
+ */
+function syncDependentFields(): void {
+  for (const field of CAPABILITY_FORMS[form.capability] ?? []) {
+    if (field.type !== 'select' || !field.options?.length) {
+      continue
+    }
+    const allowed = visibleOptions(field, formContext.value).map((option) => option.value)
+    if (!allowed.length) {
+      continue
+    }
+    const current = variableText(field.name)
+    if (current && !allowed.includes(current)) {
+      form.variables[field.name] = allowed[0]
+    }
+  }
+}
+
+function setVariable(name: string, value: string | string[]): void {
+  if (Array.isArray(value)) {
+    const picked = value.map((item) => String(item)).filter(Boolean)
+    if (picked.length) {
+      form.variables[name] = picked
+    } else {
+      delete form.variables[name]
+    }
+  } else if (value !== '') {
+    form.variables[name] = value
+  } else {
+    delete form.variables[name]
+  }
+  syncDependentFields()
+  syncVariablesText()
+}
+
+function setVariableFromEvent(name: string, value: unknown): void {
+  if (Array.isArray(value)) {
+    setVariable(name, value.map((item) => String(item)))
+    return
+  }
+  setVariable(name, value === null || value === undefined ? '' : String(value))
+}
+
+/** 高级 JSON：合法时直接写回表单，非法时只提示、不覆盖已填字段。 */
+/** 格式化变量 JSON 后同步解析到 form.variables。 */
+function onVariablesTextInput(value: string): void {
+  variablesText.value = value
+  applyVariablesText()
+}
+
+function applyVariablesText(): void {
+  try {
+    const parsed: unknown = JSON.parse(variablesText.value || '{}')
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      variablesError.value = '变量必须是 JSON 对象'
+      return
+    }
+    form.variables = parsed as Record<string, unknown>
+    variablesError.value = ''
+  } catch {
+    variablesError.value = '变量不是合法 JSON，修正后才能保存'
+  }
+}
+
+function projectSuggestions(query: string, cb: (items: Array<{ value: string }>) => void): void {
+  const keyword = query.trim().toLowerCase()
+  cb(
+    appStore.projects
+      .filter((item) => !keyword || item.name.toLowerCase().includes(keyword))
+      .map((item) => ({ value: item.name })),
+  )
+}
+
+/** 下拉与多选把可读文本交给模型；与能力卡片保持同一口径。 */
+function fieldOptions(field: CapabilityField): CapabilityOption[] {
+  const options = visibleOptions(field, formContext.value)
+  const known = new Set(options.map((option) => option.value))
+  const current = field.type === 'multiselect'
+    ? variableArray(field.name)
+    : [variableText(field.name)]
+  const extras = current
+    .filter((value) => value !== '' && !known.has(value))
+    .map((value) => ({ label: value, value }))
+  return [...options, ...extras]
+}
+
+function fillPrimaryFromInput(): void {
+  const name = primaryVariableName.value
+  if (!name) {
+    return
+  }
+  form.variables[name] = form.inputText.trim()
+  syncVariablesText()
+  ElMessage.success(`已把输入填入「${variableLabel(form.capability, name)}」`)
+}
+
+/** 切换主能力：补默认值、带出项目名，并尽量把输入塞进主变量，减少重复录入。 */
+function onCapabilityChange(code?: string): void {
+  const next = typeof code === 'string' ? code : ''
+  form.capability = next
+  if (!next) {
+    advancedOpen.value = true
+    syncVariablesText()
+    return
+  }
+  advancedOpen.value = false
+  for (const field of CAPABILITY_FORMS[next] ?? []) {
+    const current = form.variables[field.name]
+    if (current !== undefined && current !== null) {
+      continue
+    }
+    if (field.defaultValue === undefined) {
+      continue
+    }
+    form.variables[field.name] = field.type === 'multiselect'
+      ? field.defaultValue.split(',').map((item) => item.trim()).filter(Boolean)
+      : field.defaultValue
+  }
+  if (form.variables.projectName === undefined && appStore.currentProject?.name) {
+    form.variables.projectName = appStore.currentProject.name
+  }
+  const primary = primaryFieldOf(next)
+  if (primary && !variableText(primary) && form.inputText.trim()) {
+    form.variables[primary] = form.inputText.trim()
+  }
+  syncDependentFields()
+  syncVariablesText()
+}
+
+/** 历史数据里下拉存的是提示词文本，编辑时反解成选项值，保存时再还原。 */
+function toUiVariables(capability: string, stored: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...stored }
+  for (const field of CAPABILITY_FORMS[capability] ?? []) {
+    const raw = out[field.name]
+    if (field.type === 'select' && typeof raw === 'string') {
+      const hit = field.options?.find((option) => option.promptText === raw)
+      if (hit) {
+        out[field.name] = hit.value
+      }
+    } else if (field.type === 'multiselect') {
+      const parts = Array.isArray(raw)
+        ? raw.map((item) => String(item))
+        : typeof raw === 'string'
+          ? raw.split(/[、,，]/).map((item) => item.trim()).filter(Boolean)
+          : []
+      out[field.name] = parts.map((part) =>
+        field.options?.find((option) => option.promptText === part || option.value === part)?.value
+        ?? part,
+      )
+    }
+  }
+  return out
+}
+
+/** 保存时把选择值转回提示词文本，多选用「、」连接，与能力卡片一致。 */
+function buildVariablesPayload(): Record<string, unknown> {
+  const payload: Record<string, unknown> = { ...form.variables }
+  for (const field of CAPABILITY_FORMS[form.capability] ?? []) {
+    if (field.type === 'multiselect') {
+      const raw = payload[field.name]
+      const picked = Array.isArray(raw) ? raw.map((item) => String(item)) : []
+      if (picked.length) {
+        payload[field.name] = picked.map((item) => optionPromptText(field, item)).join('、')
+      } else {
+        delete payload[field.name]
+      }
+      continue
+    }
+    if (field.type === 'select') {
+      const raw = textOf(payload[field.name])
+      if (raw) {
+        payload[field.name] = optionPromptText(field, raw)
+      }
+    }
+  }
+  return payload
+}
 
 function dedupeList(values: string[]): string[] {
   return [...new Set(values.map((v) => String(v ?? '').trim()).filter(Boolean))]
@@ -486,6 +960,7 @@ async function load(): Promise<void> {
   try {
     const data = await validationApi.cases({ pageSize: 100 })
     cases.value = data.list ?? []
+    caseTotal.value = Number(data.total ?? cases.value.length)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载失败')
   } finally {
@@ -505,6 +980,8 @@ function resetForm(): void {
   form.expectedRules = []
   form.status = 'published'
   variablesText.value = '{}'
+  advancedOpen.value = true
+  variablesError.value = ''
 }
 
 function openCreate(): void {
@@ -518,12 +995,15 @@ function openEdit(row: ValidationCase): void {
   form.description = row.description
   form.inputText = row.inputText
   form.capability = row.capability
-  form.variables = { ...(row.variables ?? {}) }
+  form.variables = toUiVariables(row.capability, { ...(row.variables ?? {}) })
   form.expectedRoutes = [...(row.expectedRoutes ?? [])]
   form.expectedMissing = [...(row.expectedMissing ?? [])]
   form.expectedRules = [...(row.expectedRules ?? [])]
   form.status = row.status
+  syncDependentFields()
   variablesText.value = JSON.stringify(form.variables, null, 2)
+  advancedOpen.value = !row.capability
+  variablesError.value = ''
   editVisible.value = true
 }
 
@@ -532,16 +1012,9 @@ async function save(): Promise<void> {
     ElMessage.warning('名称与输入为必填')
     return
   }
-  let variables: Record<string, unknown>
-  try {
-    const parsed = JSON.parse(variablesText.value || '{}') as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      ElMessage.warning('变量必须是 JSON 对象')
-      return
-    }
-    variables = parsed as Record<string, unknown>
-  } catch {
-    ElMessage.warning('变量不是合法 JSON')
+  applyVariablesText()
+  if (variablesError.value) {
+    ElMessage.warning(variablesError.value)
     return
   }
   const payload = {
@@ -549,7 +1022,7 @@ async function save(): Promise<void> {
     description: form.description,
     inputText: form.inputText,
     capability: form.capability,
-    variables,
+    variables: buildVariablesPayload(),
     expectedRoutes: dedupeList(form.expectedRoutes),
     expectedMissing: dedupeList(form.expectedMissing),
     expectedRules: dedupeList(form.expectedRules),
@@ -573,6 +1046,15 @@ async function save(): Promise<void> {
 }
 
 async function remove(row: ValidationCase): Promise<void> {
+  try {
+    await ElMessageBox.confirm(`确认删除验证案例「${row.name}」？删除后不可恢复。`, '删除确认', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
   try {
     await validationApi.removeCase(row.id)
     ElMessage.success('已删除')
@@ -607,11 +1089,7 @@ function showLastResult(row: ValidationCase): void {
 }
 
 function checkedAtText(value: string): string {
-  if (!value) {
-    return '-'
-  }
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+  return value ? dateTimeText(value) : '-'
 }
 
 /** 全量验证已改成后台任务：排队后轮询任务详情取汇总，超时则交给任务中心继续看。 */
@@ -666,6 +1144,74 @@ onMounted(async () => {
 
 <style scoped>
 .sandbox-alert {
+  margin-bottom: 12px;
+}
+
+.case-dialog :deep(.el-dialog__body) {
+  max-height: 64vh;
+  overflow-y: auto;
+  padding-top: 8px;
+}
+
+.cap-params {
+  margin: 0 0 16px;
+  padding: 12px 12px 2px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-blank);
+}
+
+.cap-params__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.cap-params__title {
+  font-weight: 600;
+}
+
+.cap-params__hint {
+  font-size: 12px;
+}
+
+.cap-params__warn {
+  font-size: 12px;
+  color: var(--el-color-warning);
+}
+
+.cap-params__head .el-button {
+  margin-left: auto;
+}
+
+.cap-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.variables-box {
+  width: 100%;
+}
+
+.variables-box__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.variables-error {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--el-color-danger);
+}
+
+.cap-params__empty {
   margin-bottom: 12px;
 }
 

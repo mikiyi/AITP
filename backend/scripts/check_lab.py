@@ -182,6 +182,9 @@ def check_route(api: Api, project_id: int) -> None:
     check("路由返回能力候选", bool(caps), str(data)[:300])
     check("路由返回功能点候选", bool(mods), str(data)[:300])
     check("路由结果标注来源", data.get("source") in ("ai", "fallback"), str(data.get("source")))
+    usage = data.get("usage") or {}
+    check("路由回传 token 用量", int(usage.get("calls") or 0) >= 1, str(usage)[:200])
+    check("路由用量有实际 token 数", int(usage.get("totalTokens") or 0) > 0, str(usage)[:200])
     if caps:
         check("能力候选带归属功能点", "targetModuleId" in caps[0], str(caps[0]))
     if mods:
@@ -269,15 +272,21 @@ def check_xmind(api: Api) -> None:
           body.get("code") == ErrorCode.PARAM_ERROR, str(body))
 
 
-def check_module_binding(api: Api, module_id: int) -> None:
+def check_module_binding(api: Api, module_id: int, project_id: int) -> None:
+    # 角色未配置时能力默认开启；这里显式在节点上停用，验证节点配置优先
+    api.data("PUT", f"/api/v1/modules/{module_id}/capabilities", {
+        "projectId": project_id,
+        "capabilities": [{"capability": "log_analysis", "enabled": False, "promptCode": None, "config": {}}],
+    })
     resp, body = api.call("POST", "/api/v1/lab/log_analysis/run", {
         "variables": {"logContent": "boom", "errorType": "E", "context": "c"},
         "moduleId": module_id,
     })
-    check("功能点未启用能力时返回 140105",
+    check("节点显式停用能力时返回 140105",
           body.get("code") == ErrorCode.ILLEGAL_OPERATION, str(body))
 
     api.data("PUT", f"/api/v1/modules/{module_id}/capabilities", {
+        "projectId": project_id,
         "capabilities": [{"capability": "log_analysis", "enabled": True, "promptCode": None, "config": {}}],
     })
     data = api.data("POST", "/api/v1/lab/log_analysis/run", {
@@ -287,10 +296,11 @@ def check_module_binding(api: Api, module_id: int) -> None:
     check("功能点启用能力后可执行", bool(str(data.get("output") or "").strip()), str(data)[:200])
 
 
-def check_knowledge_flow(api: Api) -> None:
+def check_knowledge_flow(api: Api, project_id: int) -> None:
     before = api.data("GET", "/api/v1/knowledge/articles?pageSize=100")
     drafts_before = api.data("GET", "/api/v1/knowledge/drafts?pageSize=100")
     draft = api.data("POST", "/api/v1/knowledge/drafts", {
+        "projectId": project_id,
         "title": "验收用例产出物",
         "content": "这是一条 AI 产出物，用于验证待审池流转。",
         "summary": "验收产出物",
@@ -307,7 +317,7 @@ def check_knowledge_flow(api: Api) -> None:
           int(drafts_after.get("total", 0)) == int(drafts_before.get("total", 0)) + 1,
           f"{drafts_before.get('total')} -> {drafts_after.get('total')}")
     review = api.data("POST", f"/api/v1/knowledge/drafts/{draft['id']}/review",
-                      {"action": "approve", "comment": "验收通过"})
+                      {"projectId": project_id, "action": "approve", "comment": "验收通过"})
     check("审核通过后转正式库", bool(review.get("articleId")), str(review)[:200])
     published = api.data("GET", "/api/v1/knowledge/articles?pageSize=100")
     check("审核通过后正式库计数 +1",
@@ -315,7 +325,7 @@ def check_knowledge_flow(api: Api) -> None:
           f"{after.get('total')} -> {published.get('total')}")
 
 
-def check_offline(api: Api) -> None:
+def check_offline(api: Api, project_id: int) -> None:
     """停用全部模型并清掉环境变量，验证离线降级路径。"""
     env_keys = ("AITP_AI_API_KEY", "OPENAI_API_KEY", "DASHSCOPE_API_KEY", "DEEPSEEK_API_KEY")
     saved = {key: os.environ.pop(key, None) for key in env_keys}
@@ -328,8 +338,34 @@ def check_offline(api: Api) -> None:
             "text": "支付回调重复推送导致金额翻倍", "topK": 3,
         })
         check("无模型时路由走离线兜底", data.get("source") == "fallback", str(data)[:200])
+        check("无模型时路由不虚报 token 用量",
+              int((data.get("usage") or {}).get("calls") or 0) == 0, str(data.get("usage"))[:200])
         check("无模型时仍能给出能力候选", bool(data.get("capabilityRoutes")), str(data)[:200])
-        check("无模型时仍能给出功能点候选", bool(data.get("moduleRoutes")), str(data)[:200])
+        # 没选项目就不做功能点匹配：替用户挑一个项目会把产物归错项目
+        check("未选项目时不做功能点路由",
+              not data.get("moduleRoutes") and data.get("moduleSource") == "none",
+              str(data)[:200])
+        routed = api.data("POST", "/api/v1/lab/route", {
+            "text": "支付回调重复推送导致金额翻倍", "projectId": project_id, "topK": 3,
+        })
+        check("选了项目后无模型也能给出功能点候选", bool(routed.get("moduleRoutes")),
+              str(routed)[:200])
+
+        # 零命中：没有候选时不能硬凑一份「全部能力」的计划让用户误点执行
+        blank_text = "zzz qqq 无主题输入"
+        blank_route = api.data("POST", "/api/v1/lab/route", {
+            "text": blank_text, "projectId": project_id, "topK": 3,
+        })
+        check("零命中时不硬凑能力候选", not blank_route.get("capabilityRoutes"),
+              str(blank_route.get("capabilityRoutes"))[:200])
+        blank = api.data("POST", "/api/v1/lab/preflight", {
+            "text": blank_text, "projectId": project_id,
+        })
+        check("零命中不生成执行计划", not blank.get("tasks"), str(blank)[:240])
+        check("零命中标记回传", blank.get("zeroHit") is True, str(blank)[:240])
+        check("零命中不可执行", blank.get("ready") is False, str(blank)[:240])
+        check("零命中给出换说法/手动选能力指引", bool(blank.get("zeroHitHint")),
+              str(blank.get("zeroHitHint")))
 
         _, body = api.call("POST", "/api/v1/lab/requirement_confirm/run", {
             "variables": {"requirement": "手机号登录", "projectName": "示例电商"},
@@ -342,6 +378,27 @@ def check_offline(api: Api) -> None:
         for key, value in saved.items():
             if value is not None:
                 os.environ[key] = value
+
+
+def check_catalog_limit() -> None:
+    """功能点目录进提示词前必须有字数上限，超限时如实说明没列全。"""
+    from aitp.services.lab_service import (  # noqa: PLC0415
+        MAX_MODULE_CATALOG_CHARS,
+        _module_catalog_text,
+    )
+
+    options = [
+        {"id": index, "path": f"示例电商项目/支付中心/支付回调-{index}", "nodeType": "feature"}
+        for index in range(1, 2001)
+    ]
+    text = _module_catalog_text(options)
+    body = text.rsplit("\n", 1)[0]
+    check("功能点目录正文不超过字数上限", len(body) <= MAX_MODULE_CATALOG_CHARS, str(len(body)))
+    check("目录截断后说明未列全", "只列出前" in text, text[-160:])
+    check("目录被截断时列出节点少于总数", text.count("- id=") < len(options), str(text.count("- id=")))
+
+    small = _module_catalog_text(options[:3])
+    check("目录没超限时不加截断说明", "只列出前" not in small and small.count("- id=") == 3, small)
 
 
 def check_restart_reconcile(workdir: pathlib.Path) -> None:
@@ -423,11 +480,12 @@ def main() -> int:
         feature_id = build_module_tree(api, project_id)
 
         check_capabilities(api)
+        check_catalog_limit()
         check_route(api, project_id)
         check_xmind(api)
-        check_module_binding(api, feature_id)
-        check_knowledge_flow(api)
-        check_offline(api)
+        check_module_binding(api, feature_id, project_id)
+        check_knowledge_flow(api, project_id)
+        check_offline(api, project_id)
         check_restart_reconcile(workdir)
     finally:
         mock.terminate()

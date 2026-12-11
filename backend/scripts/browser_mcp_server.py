@@ -286,6 +286,8 @@ def main() -> int:
                 request = json.loads(line)
             except ValueError:
                 continue
+            if "id" not in request:
+                continue  # JSON-RPC 通知不回复
             request_id = request.get("id")
             try:
                 result = browser.handle(str(request.get("method") or ""), request.get("params") or {})

@@ -98,6 +98,73 @@
         </div>
       </el-tab-pane>
 
+      <el-tab-pane label="功能点覆盖" name="modules">
+        <div class="panel panel-pad">
+          <div class="toolbar">
+            <el-select
+              v-model="moduleRunId"
+              placeholder="按当前用例状态统计"
+              clearable
+              style="width: 260px"
+              @change="loadModules"
+            >
+              <el-option v-for="item in runs" :key="item.id" :label="item.name" :value="item.id" />
+            </el-select>
+            <div class="spacer" />
+            <el-button :icon="Refresh" :loading="moduleLoading" @click="loadModules">刷新</el-button>
+          </div>
+
+          <div class="metric-grid">
+            <div class="metric-cell">
+              <span>功能点</span>
+              <strong>{{ moduleRows.length }}</strong>
+            </div>
+            <div class="metric-cell">
+              <span>需求（含子节点）</span>
+              <strong>{{ moduleSummary.requirementTotal }}</strong>
+            </div>
+            <div class="metric-cell">
+              <span>用例（含子节点）</span>
+              <strong>{{ moduleSummary.caseTotal }}</strong>
+            </div>
+            <div class="metric-cell">
+              <span>未挂功能点</span>
+              <strong>{{ moduleSummary.unboundRequirements }} 需求 / {{ moduleSummary.unboundCases }} 用例</strong>
+            </div>
+          </div>
+
+          <el-table v-loading="moduleLoading" :data="moduleRows" border stripe>
+            <el-table-column prop="modulePath" label="功能点" min-width="200" show-overflow-tooltip />
+            <el-table-column label="需求（含子）" width="110" align="center">
+              <template #default="scope">{{ scope.row.subtreeRequirementCount }}</template>
+            </el-table-column>
+            <el-table-column label="用例（含子）" width="110" align="center">
+              <template #default="scope">{{ scope.row.subtreeCaseCount }}</template>
+            </el-table-column>
+            <el-table-column label="已执行率" width="96" align="center">
+              <template #default="scope">{{ scope.row.executedRate }}%</template>
+            </el-table-column>
+            <el-table-column label="通过 / 失败" width="104" align="center">
+              <template #default="scope">
+                <span class="ok">{{ scope.row.passed }}</span>
+                <span class="muted"> / </span>
+                <span class="bad">{{ scope.row.failed }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="覆盖结论" width="110">
+              <template #default="scope">
+                <el-tag size="small" :type="moduleCoverageType(scope.row.coverageLabel)" effect="plain">
+                  {{ scope.row.coverageLabel }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <span class="muted">还没有功能点，先去用例页建功能点再回来查看覆盖情况</span>
+            </template>
+          </el-table>
+        </div>
+      </el-tab-pane>
+
       <el-tab-pane label="发布准入" name="gate">
         <div class="panel panel-pad gate-panel">
           <div class="toolbar">
@@ -113,6 +180,7 @@
             <el-button :icon="Search" :disabled="!gateRunId" :loading="previewing" @click="previewGate">
               预览结论
             </el-button>
+            <el-button :loading="resettingThresholds" @click="restoreThresholds">恢复默认</el-button>
             <el-button
               type="primary"
               :icon="CircleCheck"
@@ -311,13 +379,40 @@ import { fetchAllPages } from '@/utils/fetchAll'
 const appStore = useAppStore()
 const router = useRouter()
 
-const tab = ref<'matrix' | 'gate'>('matrix')
+const tab = ref<'matrix' | 'modules' | 'gate'>('matrix')
 const versions = ref<ProjectVersion[]>([])
 const runs = ref<TestRun[]>([])
 const versionId = ref<number | null>(null)
 const matrixRunId = ref<number | null>(null)
 const matrix = ref<TraceabilityResult | null>(null)
 const loading = ref(false)
+
+type ModuleCoverageRow = {
+  moduleId: number
+  parentId: number | null
+  name: string
+  nodeType: string
+  modulePath: string
+  requirementCount: number
+  subtreeRequirementCount: number
+  caseCount: number
+  subtreeCaseCount: number
+  passed: number
+  failed: number
+  blocked: number
+  notExecuted: number
+  executedRate: number
+  coverageLabel: string
+}
+const moduleRunId = ref<number | null>(null)
+const moduleLoading = ref(false)
+const moduleRows = ref<ModuleCoverageRow[]>([])
+const moduleSummary = ref({
+  requirementTotal: 0,
+  caseTotal: 0,
+  unboundRequirements: 0,
+  unboundCases: 0,
+})
 
 const gateRunId = ref<number | null>(null)
 const gateResult = ref<ReleaseGateResult | null>(null)
@@ -336,6 +431,22 @@ const thresholds = reactive({
   maxOpenP1: 3,
   minCoverageRate: 80,
 })
+
+const resettingThresholds = ref(false)
+
+/** 六项准入阈值恢复默认：默认值以后端接口为准，前端不另存一份常量。 */
+async function restoreThresholds(): Promise<void> {
+  resettingThresholds.value = true
+  try {
+    const defaults = await releaseGateApi.thresholdDefaults()
+    Object.assign(thresholds, defaults)
+    ElMessage.success('已恢复默认准入阈值，点「预览结论」后生效')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '读取默认准入阈值失败')
+  } finally {
+    resettingThresholds.value = false
+  }
+}
 
 const currentGateContext = computed(() => JSON.stringify({
   projectId: appStore.currentProjectId,
@@ -420,6 +531,14 @@ function coverageType(value: string): 'success' | 'danger' | 'warning' | 'info' 
   return 'info'
 }
 
+/** 功能点覆盖结论 → 标签色：已覆盖绿，执行未覆盖/有需求无用例黄，未覆盖灰。 */
+function moduleCoverageType(value: string): 'success' | 'warning' | 'info' | 'danger' {
+  if (value === '已覆盖') return 'success'
+  if (value === '执行未覆盖' || value === '有需求无用例') return 'warning'
+  if (value === '未覆盖') return 'info'
+  return 'danger'
+}
+
 function goBugs(): void {
   void router.push({ name: 'bugs' })
 }
@@ -476,9 +595,32 @@ async function loadGates(): Promise<void> {
   }
 }
 
+async function loadModules(): Promise<void> {
+  const projectId = appStore.currentProjectId
+  if (!projectId) return
+  moduleLoading.value = true
+  try {
+    const result = await traceabilityApi.modules({
+      projectId,
+      runId: moduleRunId.value ?? undefined,
+    })
+    moduleRows.value = result.list ?? []
+    moduleSummary.value = result.summary ?? {
+      requirementTotal: 0,
+      caseTotal: 0,
+      unboundRequirements: 0,
+      unboundCases: 0,
+    }
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载功能点覆盖失败')
+  } finally {
+    moduleLoading.value = false
+  }
+}
+
 async function loadAll(): Promise<void> {
   await loadOptions()
-  await Promise.all([loadMatrix(), loadGates()])
+  await Promise.all([loadMatrix(), loadModules(), loadGates()])
 }
 
 async function previewGate(): Promise<void> {
@@ -582,6 +724,7 @@ watch(
   () => {
     versionId.value = null
     matrixRunId.value = null
+    moduleRunId.value = null
     gateRunId.value = null
     gateResult.value = null
     void loadAll()

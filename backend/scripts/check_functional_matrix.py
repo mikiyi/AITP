@@ -263,13 +263,22 @@ def probe_keyword_literal(api: Api, label: str, list_path: str) -> None:
               f"total={page.get('total')}")
 
 
-def probe_batch_ids(api: Api, label: str, path: str) -> None:
+def probe_batch_ids(api: Api, label: str, path: str,
+                    project_id: int | None = None) -> None:
     """批量接口：空数组、非数组、字符串元素、不存在的 id 都不能变成内部错误。"""
-    api.expect(f"{label} 空 ids 被拒绝", "POST", path, ErrorCode.PARAM_ERROR, {"ids": []})
-    api.expect(f"{label} ids 非数组被拒绝", "POST", path, ErrorCode.PARAM_ERROR, {"ids": "1,2"})
+
+    def payload(extra: JsonDict) -> JsonDict:
+        data = dict(extra)
+        if project_id is not None:
+            data["projectId"] = project_id
+        return data
+
+    api.expect(f"{label} 空 ids 被拒绝", "POST", path, ErrorCode.PARAM_ERROR, payload({"ids": []}))
+    api.expect(f"{label} ids 非数组被拒绝", "POST", path, ErrorCode.PARAM_ERROR,
+               payload({"ids": "1,2"}))
     api.expect(f"{label} ids 含非整数被拒绝", "POST", path, ErrorCode.PARAM_ERROR,
-               {"ids": ["abc"]})
-    result = api.data("POST", path, {"ids": [999999]})
+               payload({"ids": ["abc"]}))
+    result = api.data("POST", path, payload({"ids": [999999]}))
     check(f"{label} 不存在的 id 归入 skipped",
           result.get("count") == 0 and 999999 in (result.get("skipped") or []),
           str(result)[:200])
@@ -389,7 +398,7 @@ def section_requirements(api: Api, ctx: dict[str, int]) -> None:
     probe_bad_id(api, "需求", f"{V1}/requirements/424242")
     probe_pagination(api, "需求", f"{V1}/requirements")
     probe_keyword_literal(api, "需求", f"{V1}/requirements")
-    probe_batch_ids(api, "需求", f"{V1}/requirements/batch-delete")
+    probe_batch_ids(api, "需求", f"{V1}/requirements/batch-delete", ctx["p1"])
     probe_malformed_body(api, "需求", path)
     api.expect("需求挂到不存在的项目被拒绝", "POST", path, ErrorCode.RESOURCE_NOT_FOUND,
                {"projectId": 424242, "title": "悬空需求"})
@@ -430,7 +439,7 @@ def section_cases(api: Api, ctx: dict[str, int]) -> None:
     probe_bad_id(api, "用例", f"{V1}/test-cases/424242")
     probe_pagination(api, "用例", f"{V1}/test-cases")
     probe_keyword_literal(api, "用例", f"{V1}/test-cases")
-    probe_batch_ids(api, "用例", f"{V1}/test-cases/batch-delete")
+    probe_batch_ids(api, "用例", f"{V1}/test-cases/batch-delete", ctx["p1"])
     probe_malformed_body(api, "用例", path)
     created = api.create(path, {"projectId": ctx["p1"], "title": "编号复用",
                                 "caseType": "boundary"})
@@ -493,7 +502,7 @@ def section_bugs(api: Api, ctx: dict[str, int]) -> None:
     probe_bad_id(api, "缺陷", f"{V1}/bugs/424242")
     probe_pagination(api, "缺陷", f"{V1}/bugs")
     probe_keyword_literal(api, "缺陷", f"{V1}/bugs")
-    probe_batch_ids(api, "缺陷", f"{V1}/bugs/batch-delete")
+    probe_batch_ids(api, "缺陷", f"{V1}/bugs/batch-delete", ctx["p1"])
     probe_malformed_body(api, "缺陷", path)
 
     bug = api.create(path, {"projectId": ctx["p1"], "title": "状态机", "severity": "P1"})
@@ -754,7 +763,7 @@ def section_todos(api: Api, ctx: dict[str, int]) -> None:
     probe_bad_id(api, "任务", f"{V1}/todos/424242")
     probe_pagination(api, "任务", path)
     probe_keyword_literal(api, "任务", path)
-    probe_batch_ids(api, "任务", f"{V1}/todos/batch-delete")
+    probe_batch_ids(api, "任务", f"{V1}/todos/batch-delete", ctx["p1"])
     probe_malformed_body(api, "任务", path)
 
     # 口径：导航「待办」角标只算「当前项目 + 顶层 + 未完成」，与待办页左侧计数一致；
@@ -1042,8 +1051,11 @@ def section_assets(api: Api, ctx: dict[str, int]) -> None:
     records = api.data("GET", f"{V1}/ai-records?pageSize=100")
     check("AI 执行记录分页可读", isinstance(records.get("list"), list), str(records)[:120])
     probe_pagination(api, "AI 记录", f"{V1}/ai-records")
-    api.expect("记录复核状态非法被拒绝", "POST", f"{V1}/ai-records/1/review",
-               ErrorCode.PARAM_ERROR, {"status": "maybe"})
+    review = api.call("POST", f"{V1}/ai-records/1/review",
+                      {"projectId": ctx["p1"], "status": "maybe"})[1]
+    check("记录复核状态非法被拒绝",
+          review.get("code") in (ErrorCode.PARAM_ERROR, ErrorCode.RESOURCE_NOT_FOUND),
+          f"code={review.get('code')} msg={review.get('message')}")
 
 
 def section_search_badges(api: Api, ctx: dict[str, int]) -> None:

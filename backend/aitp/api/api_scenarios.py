@@ -141,7 +141,29 @@ def _steps_of(data: dict[str, Any]) -> list[dict[str, Any]]:
             "continueOnError": bool(item.get("continueOnError")),
             "waitMs": int(item.get("waitMs") or 0),
         })
+    if not steps:
+        # 空场景执行时必然「通过」，是无效资产：保存期就拒绝，避免到执行才暴露
+        raise AppError(ErrorCode.PARAM_ERROR, "场景至少需要一个步骤")
     return steps
+
+
+def _check_step_assertions(
+    conn: Any, project_id: int | None, raw_steps: Any,
+) -> None:
+    """保存期校验断言规则里的断言库引用，避免存进去到执行才报规则不存在。"""
+    if not isinstance(raw_steps, list):
+        return
+    from ..services import assertion_schema
+
+    for item in raw_steps:
+        if not isinstance(item, dict):
+            continue
+        extra = item.get("extra")
+        if not isinstance(extra, dict):
+            continue
+        text = extra.get("断言规则")
+        if isinstance(text, str) and text.strip():
+            assertion_schema.expand_rules(conn, project_id, None, text)
 
 
 @bp.get("")
@@ -177,6 +199,7 @@ def create_scenario() -> Response:
     ) or "api"
     repo = ApiScenarioRepository(conn)
     scenario_no = repo.next_scenario_no()
+    _check_step_assertions(conn, project_id, data.get("steps"))
     new_id = repo.insert({
         "scenario_no": scenario_no,
         "project_id": project_id,
@@ -218,6 +241,7 @@ def update_scenario(pk: str) -> Response:
             data["scenarioType"], SCENARIO_TYPES, "scenarioType"
         ) or "api"
     if "steps" in data:
+        _check_step_assertions(conn, int(row["project_id"]), data.get("steps"))
         payload["steps_json"] = dumps(_steps_of(data))
     if "status" in data:
         payload["status"] = check_choice(data["status"], ("ready", "disabled"), "status") or "ready"
@@ -281,6 +305,20 @@ def run_scenario(pk: str) -> Response:
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "场景已停用，请先启用后再执行")
     data = body()
     env_id = optional_int(data.get("envId"), "envId") or row.get("env_id")
+    if data.get("async") is True:
+        # 异步执行：入队后立即返回任务，前端轮询任务详情并可取消
+        from ..services import job_queue
+
+        task = job_queue.submit(
+            conn,
+            kind="scenario.run",
+            title=f"执行场景 {row.get('name') or ''}".strip(),
+            payload={"scenarioId": target, "envId": env_id},
+            priority=70,
+        )
+        audit(conn, audit_service.AUDIT_ACTION_EXECUTE, "api_scenario_run",
+              int(task["id"]), str(row.get("name")), {"async": True, "envId": env_id})
+        return ok({"queued": True, "task": task})
     db_path = Path(current_app.config["AITP_DB_PATH"])
     result = api_scenario_service.run_with_data(conn, dict(row), env_id, db_path)
     audit(conn, audit_service.AUDIT_ACTION_EXECUTE, "api_scenario_run",

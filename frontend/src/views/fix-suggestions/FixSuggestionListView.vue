@@ -11,6 +11,9 @@
     <div class="panel panel-pad">
       <div class="filter-row">
         <el-alert v-if="actionError" type="error" show-icon :closable="false" :title="actionError" class="fix-suggestion__error" />
+        <el-alert v-if="loadError" type="error" show-icon :closable="false" :title="`加载失败：${loadError}`" class="fix-suggestion__error">
+          <el-button link type="primary" @click="load">重试</el-button>
+        </el-alert>
         <el-radio-group v-model="status" size="small" @change="load">
           <el-radio-button value="">全部</el-radio-button>
           <el-radio-button v-for="item in statuses" :key="item.value" :value="item.value">
@@ -41,7 +44,9 @@
             <el-tag size="small" :type="statusTag(row.status)" effect="plain">{{ row.statusLabel }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="createdAt" label="生成时间" width="180" />
+        <el-table-column label="生成时间" width="180">
+          <template #default="{ row }">{{ dateTimeText(row.createdAt) }}</template>
+        </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click.stop="openDetail(row)">查看</el-button>
@@ -106,6 +111,7 @@ import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { fixSuggestionApi } from '@/api'
 import type { FixSuggestion } from '@/api/types'
 import { useAppStore } from '@/stores/app'
+import { dateTimeText } from '@/utils/format'
 
 const appStore = useAppStore()
 const route = useRoute()
@@ -121,6 +127,7 @@ const drawerVisible = ref(false)
 const current = ref<FixSuggestion | null>(null)
 const detailError = ref('')
 const actionError = ref('')
+const loadError = ref('')
 
 function detailIdFromRoute(): number | null {
   const id = Number(route.params.id)
@@ -195,6 +202,7 @@ async function load(): Promise<void> {
     return
   }
   loading.value = true
+  loadError.value = ''
   try {
     const payload = await fixSuggestionApi.list({
       projectId,
@@ -204,6 +212,9 @@ async function load(): Promise<void> {
     rows.value = payload.list
     counts.value = payload.counts
     statuses.value = payload.statuses
+  } catch (err) {
+    // 失败必须显式提示，否则页面会误呈现成「暂无修复建议」
+    loadError.value = err instanceof Error ? err.message : '加载修复建议失败'
   } finally {
     loading.value = false
   }

@@ -10,10 +10,10 @@
     </div>
 
     <SmartEntry
-      :key="`${route.query.text ?? ''}:${route.query.auto ?? ''}`"
+      :key="`${initialText}:${route.query.auto === '1' ? 'auto' : ''}`"
       class="lab-entry"
-      :initial-text="String(route.query.text ?? '')"
-      :auto-run="route.query.auto === '1'"
+      :initial-text="initialText"
+      :auto-run="route.query.auto === '1' && route.path === '/lab'"
       persist
     />
 
@@ -25,9 +25,22 @@
         style="width: 260px"
       />
       <el-checkbox v-model="favoriteOnly">只看收藏</el-checkbox>
-      <span class="muted">共 {{ filteredCapabilities.length }} 个能力</span>
+      <span v-if="!labStore.loading && !labStore.error" class="muted">共 {{ filteredCapabilities.length }} 个能力</span>
     </div>
 
+    <el-result
+      v-if="labStore.error"
+      icon="error"
+      title="能力目录加载失败"
+      :sub-title="labStore.error"
+    >
+      <template #extra>
+        <el-button type="primary" :loading="labStore.loading" @click="retryLoad">重试</el-button>
+      </template>
+    </el-result>
+    <div v-else-if="labStore.loading && !capabilities.length" v-loading="true" class="lab-loading" />
+
+    <template v-else>
     <section v-for="group in groups" :key="group.category" class="lab-section">
       <div class="lab-section__head">
         <span class="lab-section__title">{{ group.title }}</span>
@@ -144,6 +157,7 @@
         </button>
       </div>
     </section>
+    </template>
   </div>
 </template>
 
@@ -156,10 +170,14 @@ import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { useLabStore } from '@/stores/lab'
 import type { CapabilitySpec } from '@/api/types'
 import { variableLabel } from './capabilityForms'
+import { resolveRequirementText } from '@/utils/requirementDraft'
 
 const route = useRoute()
 const router = useRouter()
 const labStore = useLabStore()
+
+/** 深链里的原文：新链接只带短 token，旧链接仍是 ?text=，两种都要能取回。 */
+const initialText = computed(() => resolveRequirementText(route.query))
 
 // 必须走 computed：store 加载完成后会整体替换 capabilities 数组，
 // 直接解构拿到的是旧数组快照，卡片永远渲染不出来。
@@ -280,6 +298,10 @@ function open(code: string): void {
   void router.push(`/lab/${code}`)
 }
 
+function retryLoad(): void {
+  void labStore.loadCapabilities(true)
+}
+
 onMounted(() => {
   void labStore.loadCapabilities()
 })
@@ -288,6 +310,10 @@ onMounted(() => {
 <style scoped>
 .lab-entry {
   margin-bottom: 16px;
+}
+
+.lab-loading {
+  min-height: 200px;
 }
 
 .lab-section {

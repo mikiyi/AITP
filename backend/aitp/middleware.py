@@ -34,6 +34,9 @@ _AUTH_OPEN_PATHS = frozenset({
 #: CI 路由由令牌自行鉴权；带令牌头时先经 ci_service 边界判定（白名单+哈希+有效期+吊销），
 #: 全部通过才绕过访问口令，否则显式拒绝。GAP-24 收紧，不再是「带令牌头即放行」。
 _CI_PREFIX = "/api/v1/ci/"
+#: MCP 路由同样有自己的边界（回环 + Bearer/X-AITP-MCP-Token），是给本机 AI 进程用的，
+#: 不是浏览器页面；访问口令只挡「借用本机浏览器的人」，不能把它一起挡掉。
+_MCP_PATH = "/api/v1/mcp"
 
 #: 附件本身限 32MB，这里留出 multipart 余量
 DEFAULT_BODY_LIMIT = 40 * 1024 * 1024
@@ -102,6 +105,10 @@ def _guard() -> Response | None:
         # 边界收紧：只有「路由白名单 + 哈希 + 有效期 + 吊销」全过，才允许绕过访问口令；
         # 否则按 401/越界语义显式拒绝，不再静默当普通请求放行。
         return _ci_boundary(token)
+
+    # MCP 自身在路由层做回环 + 令牌校验；这里跳过访问口令，避免「开了口令 MCP 就整体失效」。
+    if request.path.rstrip("/") == _MCP_PATH:
+        return None
 
     if request.path not in _AUTH_OPEN_PATHS and not _access_allowed():
         return fail(ErrorCode.AUTH_REQUIRED, "需要访问口令，请先登录")

@@ -99,7 +99,7 @@
             <p class="base-pro-table__error-text">{{ loadError }}</p>
             <el-button size="small" :icon="Refresh" @click="load">重试</el-button>
           </div>
-          <slot v-else name="empty">
+          <slot v-else name="empty" :has-active-filters="hasActiveFilters">
             <el-empty :image-size="58" :description="hasActiveFilters ? '没有符合当前筛选的记录' : '暂无数据'">
               <el-button v-if="hasActiveFilters" size="small" @click="reset">重置筛选</el-button>
               <el-button v-else size="small" :icon="Refresh" @click="load">刷新</el-button>
@@ -125,7 +125,7 @@
 </template>
 
 <script setup lang="ts" generic="T extends Record<string, any>">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import type { TableInstance } from 'element-plus'
@@ -182,6 +182,8 @@ const props = withDefaults(
     /** 表格体最大高度（像素）；超出时表格内部滚动，分页条紧跟在表格下方。 */
     maxHeight?: number
     autoLoad?: boolean
+    /** 页面被 keep-alive 缓存、返回时不重新挂载，默认重拉一次，避免看不到其他页新增的资产。 */
+    reloadOnActivate?: boolean
     extraQuery?: Record<string, unknown>
     /** 开启左侧复选框，配合 #batch 插槽做批量操作。 */
     selectable?: boolean
@@ -201,6 +203,7 @@ const props = withDefaults(
     rowKey: 'id',
     pageSize: 20,
     autoLoad: true,
+    reloadOnActivate: true,
     extraQuery: () => ({}),
     selectable: false,
     syncQuery: false,
@@ -631,10 +634,13 @@ function hydrateFromQuery(): void {
   }
 }
 
+const pageActive = ref(true)
+
 watch(
   () => route.query,
   () => {
-    if (!props.syncQuery || isSameAsState()) {
+    // keep-alive 下别的页面改查询也会走到这里，隐藏中重拉会把本页筛选和滚动位置冲掉
+    if (!props.syncQuery || !pageActive.value || isSameAsState()) {
       return
     }
     hydrateFromQuery()
@@ -650,6 +656,27 @@ onMounted(() => {
     void load()
   }
   void measureRowHeight()
+})
+
+let activatedOnce = false
+onActivated(() => {
+  pageActive.value = true
+  // keep-alive 首次挂载时 onActivated 与 onMounted 都会触发，跳过以免重复请求
+  if (!activatedOnce) {
+    activatedOnce = true
+    return
+  }
+  if (!props.autoLoad || !props.reloadOnActivate) {
+    return
+  }
+  if (props.syncQuery) {
+    hydrateFromQuery()
+  }
+  void load()
+})
+
+onDeactivated(() => {
+  pageActive.value = false
 })
 
 defineExpose({

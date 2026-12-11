@@ -23,6 +23,7 @@ from .helpers import (
     db,
     guard_project_scope,
     path_int,
+    project_scope,
     query_filters,
     require_project,
     scope_arg,
@@ -127,6 +128,7 @@ def update_version(pk: str) -> Response:
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "项目版本不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "项目版本")
     payload: dict[str, Any] = {}
     if "versionCode" in data:
         payload["version_code"] = require_str(data["versionCode"], "versionCode", 60)
@@ -158,12 +160,14 @@ def delete_version(pk: str) -> Response:
     row = repo.get_by_id(target)
     if not row:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "项目版本不存在")
+    guard_project_scope(row, project_scope(), "项目版本")
     asset_count = repo.count_assets(target, row.get("project_id"))
     if asset_count:
         raise AppError(
-            ErrorCode.ILLEGAL_OPERATION,
+            ErrorCode.RESOURCE_REFERENCED,
             f"该版本下仍有 {asset_count} 个资产或执行记录（需求/用例/缺陷/报告/脚本/计划/轮次等），"
             "请先迁移或删除后再删版本",
+            {"assetCount": asset_count},
         )
     repo.soft_delete(target)
     commit(conn)

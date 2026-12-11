@@ -18,6 +18,13 @@
         :value="item.id"
       />
     </el-select>
+    <!-- 加载失败时给出重试出路，不能误报成「还没有项目」诱导重复新建 -->
+    <button
+      v-else-if="appStore.projectLoadFailed"
+      class="project-switcher__empty project-switcher__retry"
+      type="button"
+      @click="retry"
+    >项目加载失败，点击重试</button>
     <!-- 一个项目都没有时给条出路，否则页面只会反复提示"请先选择项目" -->
     <RouterLink v-else class="project-switcher__empty" to="/projects">还没有项目，去新建</RouterLink>
   </div>
@@ -44,6 +51,10 @@ const appStore = useAppStore()
 function onSelect(value: number | null): void {
   appStore.selectProject(value ?? null)
 }
+
+function retry(): void {
+  void appStore.loadProjects()
+}
 </script>
 
 <style scoped>
@@ -67,5 +78,14 @@ function onSelect(value: number | null): void {
   font-size: 12px;
   color: var(--el-color-primary);
   white-space: nowrap;
+}
+
+.project-switcher__retry {
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  color: var(--el-color-danger);
 }
 </style>

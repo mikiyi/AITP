@@ -43,6 +43,7 @@ async function publishArticle(projectId: number, title: string, content: string)
   const draft = data(created) as any
   expect(draft?.id, '创建知识草稿失败').toBeGreaterThan(0)
   const reviewed = data(await api('POST', `/knowledge/drafts/${draft.id}/review`, {
+    projectId,
     action: 'approve',
     reviewer: 'e2e',
     comment: 'E2E 审核通过',
@@ -52,7 +53,7 @@ async function publishArticle(projectId: number, title: string, content: string)
 }
 
 test('配置嵌入模型 → 重建索引 → 语义问句召回并带引用', async () => {
-  test.setTimeout(120_000) // 重建索引按库内全部文档分块嵌入，慢机型 60s 不够
+  test.setTimeout(600_000) // 重建索引要对库内全部文档分块嵌入，慢机型（真实 bge-m3 实测 171s）留足余量
   const seed = await getSeed()
   await configureEmbedding(true)
   const articleId = await publishArticle(
@@ -70,13 +71,18 @@ test('配置嵌入模型 → 重建索引 → 语义问句召回并带引用', a
   const answer = data(await api('POST', '/knowledge/ask', {
     question: '重复扣款怎么防',
     mode: 'kb',
+    // 问答检索按项目收敛：不带 projectId 只召回全局知识
+    projectId: seed.projectId,
   }))
   expect(answer.refs.length, '应召回至少一条知识引用').toBeGreaterThan(0)
   expect(answer.refs.some((ref: any) => Number(ref.articleId) === articleId),
     '引用应包含刚发布的条目').toBe(true)
   expect(answer.answer).toContain('摘自知识库')
 
-  const direct = data(await api('GET', `/knowledge/search?keyword=重复扣款&pageSize=10`))
+  // 检索同样按项目收敛：无 projectId 时只召回全局知识
+  const direct = data(await api(
+    'GET', `/knowledge/search?keyword=重复扣款&pageSize=10&projectId=${seed.projectId}`,
+  ))
   expect(JSON.stringify(direct), '知识检索接口应能命中该条目').toContain(String(articleId))
 })
 
@@ -96,9 +102,30 @@ test('无嵌入模型时降级：检索与问答照常，不报错', async () =>
   expect(JSON.stringify(literal), '关键词检索照常工作').toContain(title)
 })
 
+test('AI 设置页展示大模型能力矩阵', async ({ page }) => {
+  const health = await open(page, '/settings/ai')
+  await expect(page.getByRole('tab', { name: '大模型设置' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'LLM设置' })).toHaveCount(0)
+  const panel = page.locator('.panel', { hasText: '当前生效模型配置' })
+  await expect(panel.locator('.capability-card')).toHaveCount(3)
+  await expect(panel).toContainText('对话大模型')
+  await expect(panel).toContainText('图片理解')
+  await expect(panel).toContainText('向量检索')
+  // 图片选路：能力卡内可切「仅本机」，切换后文案指向本机，且不影响对话首选
+  const visionCard = panel.locator('.capability-card', { hasText: '图片理解' })
+  await expect(visionCard).toContainText('图片交给优先级最高的视觉档案')
+  await visionCard.getByText('仅本机', { exact: true }).click()
+  await expect(visionCard).toContainText('图片只交给本机视觉档案')
+  await expect(page.locator('.el-message', { hasText: '图片已限定只由本机视觉模型处理' }).last())
+    .toBeVisible()
+  await visionCard.getByText('跟随优先级', { exact: true }).click()
+  await expect(visionCard).toContainText('图片交给优先级最高的视觉档案')
+  assertHealthy(health)
+})
+
 test('AI 设置页展示嵌入模型面板与状态', async ({ page }) => {
   const health = await open(page, '/settings/ai')
-  const panel = page.locator('.panel', { hasText: '嵌入模型（语义检索）' })
+  const panel = page.locator('.panel', { hasText: '向量模型（语义检索）' })
   await expect(panel).toBeVisible()
   await expect(panel).toContainText('不配置时自动回落关键词检索')
   await expect(panel.getByRole('button', { name: '重建索引' })).toBeVisible()

@@ -161,13 +161,25 @@ def table_row(client: Any, profile_id: int) -> dict[str, Any]:
 
 def main() -> int:
     # ---------- ① 判定口径 ----------
-    check("档案列 is_local 判本地",
+    check("档案列 is_local 判本地（未给 base_url 的纯判定保持兼容）",
           ai_cost.is_local_profile({"is_local": 1, "provider": "custom"}))
-    check("供应商内置本地标记也判本地（ollama 老档案没写列也算）",
+    check("供应商内置本地标记也判本地（ollama 老档案没写列）",
           ai_cost.is_local_profile({"is_local": 0, "provider": "ollama"}))
     check("云端档案判非本地（正控：规则不是永远为真）",
           ai_cost.is_local_profile({"is_local": 0, "provider": "custom"}) is False)
     check("空档案按非本地处理", ai_cost.is_local_profile(None) is False)
+    check("声明本地但地址是远程域名：不能按本地免费",
+          ai_cost.is_local_profile({
+              "is_local": 1, "provider": "custom", "base_url": "https://api.example.com/v1",
+          }) is False)
+    check("ollama 标记但地址是 127 前缀域名：不能按本地免费",
+          ai_cost.is_local_profile({
+              "is_local": 1, "provider": "ollama", "base_url": "http://127.evil.com/v1",
+          }) is False)
+    check("声明本地且回环地址：仍按本地免费",
+          ai_cost.is_local_profile({
+              "is_local": 1, "provider": "custom", "base_url": "http://127.0.0.1:11434/v1",
+          }) is True)
 
     # ---------- 建库与接口 ----------
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="aitp-localbill-"))

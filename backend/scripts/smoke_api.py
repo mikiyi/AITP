@@ -308,12 +308,14 @@ def check_module_tree(api: Api, project_id: int) -> tuple[int, int, int]:
         "capabilities": [
             {"capability": "bug_analysis", "enabled": True, "promptCode": "bug-analysis"},
             {"capability": "log_analysis", "enabled": False, "config": {"errorType": "timeout"}},
+            # 角色未配置默认全开后，停用必须显式落绑定，140105 才会生效
+            {"capability": "requirement_confirm", "enabled": False},
         ],
     })
-    check("挂载 AI 能力返回更新数量", caps["updated"] == 2, str(caps))
+    check("挂载 AI 能力返回更新数量", caps["updated"] == 3, str(caps))
     bound = api.data("GET", f"/api/v1/modules/{feature_id}/capabilities")
     names = {item["capability"] for item in bound["capabilities"]}
-    check("读取能力绑定返回两条", len(bound["capabilities"]) == 2, str(bound))
+    check("读取能力绑定返回三条", len(bound["capabilities"]) == 3, str(bound))
     check("能力绑定包含 bug_analysis", "bug_analysis" in names, str(names))
     api.expect("未知能力返回 100100", "PUT", f"/api/v1/modules/{feature_id}/capabilities",
                ErrorCode.PARAM_ERROR, {"capabilities": [{"capability": "not_a_capability"}]})
@@ -969,8 +971,8 @@ def _check_lab_inner(api: Api, project_id: int, feature_id: int) -> None:
     api.expect("未知能力返回 100100", "POST", "/api/v1/lab/not_a_capability/run",
                ErrorCode.PARAM_ERROR, {"variables": {}})
 
-    # 功能点未启用该能力 → 140105
-    api.expect("功能点未绑定该能力返回 140105", "POST", "/api/v1/lab/requirement_confirm/run",
+    # 功能点显式停用该能力 → 140105（未配置角色默认全开，未绑定不再返回 140105）
+    api.expect("功能点显式停用需求确认返回 140105", "POST", "/api/v1/lab/requirement_confirm/run",
                ErrorCode.ILLEGAL_OPERATION,
                {"moduleId": feature_id, "variables": {"requirement": "登录", "projectName": "示例电商"}})
     api.expect("功能点停用该能力返回 140105", "POST", "/api/v1/lab/log_analysis/run",
@@ -1008,7 +1010,9 @@ def _check_lab_inner(api: Api, project_id: int, feature_id: int) -> None:
 
     # 任务与会话落库
     task = api.data("GET", f"/api/v1/lab/tasks/{task_ids[0]}")
-    check("任务状态为 success", task.get("status") == "success", str(task.get("status")))
+    # mock 评审输出含 P0（测试设计建议表），按 P1-7 口径任务终态是待审核而非 success
+    check("任务终态为 awaiting_review（输出含 P0 需人工复核）",
+          task.get("status") == "awaiting_review", str(task.get("status")))
     check("任务记录能力编号", task.get("capability") == "requirement_confirm", str(task.get("capability")))
     tasks = api.data("GET", "/api/v1/lab/tasks?pageSize=100")
     check("任务列表可查", tasks["total"] >= len(task_ids), str(tasks["total"]))
@@ -1051,8 +1055,9 @@ def _check_lab_inner(api: Api, project_id: int, feature_id: int) -> None:
     check("发起后立刻轮询就有帧或终态",
           bool(first.get("frames")) or bool(first.get("finished")), str(first)[:200])
     running_detail = _wait_task_finished(api, task2)
-    check("停止轮询后任务仍自行跑到 success",
-          str(running_detail.get("status")) == "success", str(running_detail)[:200])
+    check("停止轮询后任务仍自行跑完落终态（含 P0 时为 awaiting_review）",
+          str(running_detail.get("status")) in ("success", "awaiting_review"),
+          str(running_detail)[:200])
 
     # 显式取消：验证进程内注册表真的叫停了模型输出（而不是只改库、模型继续计费）。
     started_cancel = api.data("POST", "/api/v1/lab/requirement_confirm/stream", {
@@ -1261,7 +1266,7 @@ def check_bulk_and_export(api: Api, project_id: int) -> None:
         for i in range(3)
     ]
     result = api.data("POST", "/api/v1/requirements/batch-delete",
-                      {"ids": [*ids, 999_999]})
+                      {"projectId": project_id, "ids": [*ids, 999_999]})
     check("批量删除返回成功数量", result.get("count") == 3, str(result)[:200])
     check("批量删除跳过不存在项", result.get("skipped") == [999_999], str(result)[:200])
     for item in ids:

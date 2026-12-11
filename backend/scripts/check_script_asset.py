@@ -105,6 +105,14 @@ def main() -> int:
         vid = vers[0]["id"]
         diff = api.data("GET", f"/api/v1/automation/scripts/{sid}/diff?base={vid}&target=current")["diff"]
         check("差异含旧/新行", any("-print(1)" in l for l in diff) and any("+print(2)" in l for l in diff), str(diff))
+        _, bad_diff = api.call("GET", f"/api/v1/automation/scripts/{sid}/diff?base=abc&target=current")
+        check("差异-非数字版本号按参数错误处理",
+              bad_diff.get("code") == ErrorCode.PARAM_ERROR, str(bad_diff))
+        # 直接走 client，绕过 _scoped 自动补 projectId，才能测出「缺项目归属校验」
+        raw = api.client.open(f"/api/v1/automation/scripts/{sid}/versions", method="GET")
+        raw_body = raw.get_json(silent=True) or {}
+        check("版本列表-缺少 projectId 被拒",
+              raw_body.get("code") == ErrorCode.PARAM_ERROR, str(raw_body))
         rv = api.data("POST", f"/api/v1/automation/scripts/{sid}/versions/{vid}/review", {"status": "approved"})
         check("评审通过", rv["reviewStatus"] == "approved", str(rv))
 

@@ -1,13 +1,14 @@
 {
   "name": "aitp-frontend",
   "private": true,
-  "version": "2.9.1",
+  "version": "2.9.3",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "build:only": "vite build",
     "typecheck": "vue-tsc --noEmit",
+    "check:theme": "node scripts/check-theme-contrast.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -63,7 +63,7 @@ REPORT_STATUS = ("draft", "published", "archived")
 
 REPORT_SECTION = ("overview", "progress", "case", "bug", "coverage", "trend", "risk", "conclusion")
 
-AI_TASK_STATUS = ("pending", "running", "success", "failed", "cancelled")
+AI_TASK_STATUS = ("pending", "running", "success", "awaiting_review", "failed", "cancelled")
 
 AI_TASK_TYPE = (
     "case_generation",

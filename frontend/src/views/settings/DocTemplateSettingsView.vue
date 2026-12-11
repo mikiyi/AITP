@@ -103,11 +103,13 @@
       <el-pagination
         v-if="total > pageSize"
         class="tpl-pager"
-        layout="total, prev, pager, next"
+        layout="total, sizes, prev, pager, next"
         :total="total"
         :page-size="pageSize"
+        :page-sizes="[10, 20, 50, 100]"
         :current-page="pageNum"
         @current-change="onPageChange"
+        @size-change="onSizeChange"
       />
     </div>
 
@@ -188,6 +190,7 @@
 
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="restoreTemplateDefaults">恢复默认</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -227,7 +230,7 @@ const loading = ref(false)
 const rows = ref<DocTemplate[]>([])
 const total = ref(0)
 const pageNum = ref(1)
-const pageSize = 20
+const pageSize = ref(20)
 
 function kindTagType(kind: DocTemplateKind): 'primary' | 'success' | 'warning' {
   if (kind === 'report') return 'success'
@@ -264,7 +267,7 @@ async function load(): Promise<void> {
       kind: filterKind.value || undefined,
       keyword: keyword.value.trim() || undefined,
       pageNum: pageNum.value,
-      pageSize,
+      pageSize: pageSize.value,
     })
     rows.value = result.list
     total.value = result.total
@@ -284,6 +287,12 @@ const scheduleQuery = useAutoQuery(reload)
 
 function onPageChange(page: number): void {
   pageNum.value = page
+  void load()
+}
+
+function onSizeChange(size: number): void {
+  pageSize.value = size
+  pageNum.value = 1
   void load()
 }
 
@@ -328,6 +337,19 @@ function resetForm(): void {
     storedName: '',
     isDefault: false,
   })
+}
+
+/** 模板弹窗恢复默认：名称/说明/正文/导出列/设为默认回填默认草稿，不动已上传文件。 */
+function restoreTemplateDefaults(): void {
+  form.name = ''
+  form.description = ''
+  form.content = ''
+  form.isDefault = false
+  columnsText.value = ''
+  if (!editingId.value) {
+    form.kind = 'case'
+  }
+  ElMessage.info('已回填默认模板参数，点「保存」后生效')
 }
 
 function openCreate(): void {

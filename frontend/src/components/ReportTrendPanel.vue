@@ -73,7 +73,7 @@
     >
       <template #default>
         先到
-        <router-link class="trend-panel__link" to="/settings/versions">项目版本管理</router-link>
+        <router-link class="trend-panel__link" to="/projects/versions">项目版本管理</router-link>
         创建并维护版本，再回来对比。
       </template>
     </el-alert>

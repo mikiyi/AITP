@@ -481,6 +481,7 @@ import { ElMessage } from 'element-plus'
 import { Grid, Promotion, Refresh } from '@element-plus/icons-vue'
 import type { EChartsOption } from 'echarts'
 import { dateTimeText } from '@/utils/format'
+import { saveRequirementDraft } from '@/utils/requirementDraft'
 import { textareaHint } from '@/utils/inputHints'
 import MetricCard from '@/components/MetricCard.vue'
 import MetricSparkline from '@/components/MetricSparkline.vue'
@@ -528,7 +529,9 @@ function startSmartTask(): void {
     ElMessage.warning('先描述你要推进的测试工作')
     return
   }
-  void router.push({ path: '/lab', query: { text, auto: '1' } })
+  // 原文不放进 URL：只带短 token，能力总览页用 resolveRequirementText 取回
+  const textToken = saveRequirementDraft(text)
+  void router.push({ path: '/lab', query: textToken ? { textToken, auto: '1' } : { auto: '1' } })
 }
 const overview = ref<WorkbenchOverview | null>(null)
 const moduleTree = ref<ModuleNode[]>([])
@@ -1069,7 +1072,7 @@ function stopEnvTimer(): void {
 }
 
 function goToEnvSettings(): void {
-  void router.push('/settings/environments')
+  void router.push('/environments')
 }
 
 // 饼图状态 key → 中文标签（与用例/缺陷列表页的状态文案保持一致）
@@ -1321,7 +1324,7 @@ function openCaseDetail(item: TestCase): void {
 }
 
 function onModuleSelect(node: ModuleNode): void {
-  void router.push({ path: '/settings/modules', query: { moduleId: String(node.id) } })
+  void router.push({ path: '/assets/nodes', query: { moduleId: String(node.id) } })
 }
 
 onMounted(async () => {

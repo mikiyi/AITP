@@ -2,7 +2,7 @@
  * E2E 全局准备：拉起隔离工装并播种，绝不碰正式 8760 / data/aitp.db。
  *  - mock 模型: 默认 18790(openai)/18791(ollama)
  *  - 后端: 默认 8762 + 临时库
- *  - vite: 默认 5399 代理到隔离后端
+ *  - vite: 默认 5601 代理到隔离后端
  * 状态写入按后端端口区分的文件，供 teardown 清理。
  */
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -63,6 +63,8 @@ export default async function globalSetup(): Promise<void> {
     AITP_LOG_PATH: path.join(tmp, 'e2e.log'),
     AITP_DEPLOY_LOG_PATH: path.join(tmp, 'deploy.log'),
     AITP_SECRET_KEY_PATH: path.join(tmp, '.secret_key'),
+    // 本地知识池索引也落到临时目录：绝不往正式 data/local_pool 写测试索引
+    AITP_POOL_INDEX_DIR: path.join(tmp, 'local_pool'),
     PYTHONIOENCODING: 'utf-8',
   }, path.join(tmp, 'backend.log'))
   pids.push(backend.pid!)

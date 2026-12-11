@@ -112,9 +112,11 @@ def update_entry(conn: sqlite3.Connection, pk: int, data: dict[str, Any]) -> dic
     row = repo.get(pk)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "入口不存在")
-    # 已发布是终态：冻结编辑，避免「发布后还能改」破坏版本可追溯性
+    # 已发布 / 已归档都是终态：冻结编辑，避免「发布后还能改」破坏版本可追溯性
     if row.get("status") == ENTRY_PUBLISHED:
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "已发布的编排为终态，不能编辑；如需调整请新建编排")
+    if row.get("status") == ENTRY_ARCHIVED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "已归档的编排为终态，不能编辑；如需调整请复制新建")
     payload: dict[str, Any] = {}
     if "name" in data:
         payload["name"] = str(data["name"] or "")
@@ -148,7 +150,30 @@ def publish_entry(conn: sqlite3.Connection, pk: int) -> dict[str, Any]:
     row = repo.get(pk)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "入口不存在")
+    # 重复发布保持幂等：不重复递增版本号，直接回当前详情
+    if row.get("status") == ENTRY_PUBLISHED:
+        detail = repo.get_detail(pk)
+        if detail is None:
+            raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "入口不存在")
+        return detail
+    if row.get("status") == ENTRY_ARCHIVED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "已归档的编排不能发布；如需调整请复制新建")
     repo.publish(pk)
+    detail = repo.get_detail(pk)
+    if detail is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "入口不存在")
+    return detail
+
+
+def archive_entry(conn: sqlite3.Connection, pk: int) -> dict[str, Any]:
+    """归档入口：草稿与已发布都可归档，归档后移出在用列表并锁定编辑。"""
+    repo = WorkbenchEntryRepository(conn)
+    row = repo.get(pk)
+    if row is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "入口不存在")
+    if row.get("status") == ENTRY_ARCHIVED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "该编排已归档")
+    repo.update(pk, {"status": ENTRY_ARCHIVED})
     detail = repo.get_detail(pk)
     if detail is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "入口不存在")
@@ -170,6 +195,8 @@ def run_entry(
     row = repo.get_detail(pk)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "入口不存在")
+    if row.get("status") == ENTRY_ARCHIVED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "该编排已归档，不能再执行；如需使用请复制新建")
     workflow = list(row.get("workflow") or [])
     if not workflow:
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "该入口还没有配置工作流")

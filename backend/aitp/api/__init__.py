@@ -26,6 +26,7 @@ def register_blueprints(app: Flask) -> None:
     from .api_scenarios import bp as api_scenarios_bp
     from .schedules import bp as schedules_bp
     from .knowledge import bp as knowledge_bp
+    from .local_pool import bp as local_pool_bp
     from .lab import bp as lab_bp
     from .mcp import bp as mcp_bp
     from .meta import bp as meta_bp
@@ -86,6 +87,7 @@ def register_blueprints(app: Flask) -> None:
         (fix_suggestions_bp, "/api/v1/fix-suggestions"),
         (auth_sessions_bp, "/api/v1/auth-sessions"),
         (knowledge_bp, "/api/v1/knowledge"),
+        (local_pool_bp, "/api/v1/knowledge/pools"),
         (reports_bp, "/api/v1/reports"),
         (regressions_bp, "/api/v1/regressions"),
         (retention_bp, "/api/v1/retention"),

@@ -10,7 +10,7 @@
         <el-table v-loading="configLoading" :data="configRows" border size="small">
           <el-table-column prop="name" label="名称" min-width="140" show-overflow-tooltip />
           <el-table-column label="模型" min-width="150" show-overflow-tooltip>
-            <template #default="scope">{{ scope.row.provider }} / {{ scope.row.model || '-' }}</template>
+            <template #default="scope">{{ providerText(scope.row.provider) }} / {{ scope.row.model || '-' }}</template>
           </el-table-column>
           <el-table-column label="参数" width="170">
             <template #default="scope">
@@ -110,7 +110,7 @@
             <el-option
               v-for="item in configProfiles"
               :key="item.id"
-              :label="`${item.name} · ${item.provider}/${item.model}`"
+              :label="`${item.name} · ${providerText(item.provider)}/${item.model}`"
               :value="item.id"
             />
           </el-select>
@@ -237,6 +237,7 @@
   </el-form>
   <template #footer>
     <el-button @click="configDialog = false">取消</el-button>
+    <el-button @click="restoreConfigDefaults">恢复默认</el-button>
     <el-button type="primary" :loading="configSaving" @click="saveConfig">保存</el-button>
   </template>
 </el-dialog>
@@ -316,7 +317,7 @@ import { evalApi } from '@/api/eval'
 import type { EvalCalibration, EvalCalibrationResult, EvalConfig, EvalJudge, EvalRun } from '@/api/eval'
 import type { AiProfile } from '@/api/types'
 import { useAppStore } from '@/stores/app'
-import { dateTimeText } from '@/utils/format'
+import { dateTimeText, providerText } from '@/utils/format'
 import { EVAL_JUDGE_STRATEGY_LABELS } from '@/constants/eval'
 
 const appStore = useAppStore()
@@ -452,6 +453,17 @@ async function loadConfigs(): Promise<void> {
 
 async function openConfigCreate(): Promise<void> {
   configForm.id = null
+  resetConfigForm()
+  configDialog.value = true
+  await ensureConfigCatalog()
+  prefillConfigFromDefaultProfile()
+}
+
+/**
+ * 恢复默认：只回填当前弹窗草稿（档案/名称/服务商/模型/采样/提示词/基线/备注），
+ * 不写库；点「保存」才生效，取消则不改变已保存配置。
+ */
+function resetConfigForm(): void {
   configForm.profileId = null
   configForm.name = ''
   configForm.provider = ''
@@ -465,9 +477,14 @@ async function openConfigCreate(): Promise<void> {
   configForm.isBaseline = false
   configForm.note = ''
   configNameTouched.value = false
-  configDialog.value = true
-  await ensureConfigCatalog()
-  prefillConfigFromDefaultProfile()
+}
+
+function restoreConfigDefaults(): void {
+  resetConfigForm()
+  void ensureConfigCatalog().then(() => {
+    if (!configForm.provider && !configForm.model) prefillConfigFromDefaultProfile()
+  })
+  ElMessage.info('已回填默认采样参数，点「保存」后生效')
 }
 
 function openConfigEdit(row: EvalConfig): void {

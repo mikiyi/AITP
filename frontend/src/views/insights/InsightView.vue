@@ -217,11 +217,12 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import { caseApi, insightApi, requirementApi } from '@/api'
+import { fetchAllPages } from '@/utils/fetchAll'
 import type {
   CaseDependency,
   FailureCluster,
@@ -282,16 +283,19 @@ async function loadOptions(): Promise<void> {
   }
   const projectId = appStore.currentProjectId
   try {
-    const cases = await caseApi.list({ projectId, pageSize: 200 })
+    // 候选是全量语义：逐页取完，不能传 200 被后端收敛到 100 后当成全量
+    const cases = await fetchAllPages((pageNum, pageSize) =>
+      caseApi.list({ projectId, pageNum, pageSize }))
     if (appStore.currentProjectId !== projectId) return
-    caseOptions.value = (cases.list ?? []).map((item) => ({
+    caseOptions.value = cases.map((item) => ({
       id: item.id,
       caseNo: item.caseNo,
       title: item.title,
     }))
-    const requirements = await requirementApi.list({ projectId, pageSize: 200 })
+    const requirements = await fetchAllPages((pageNum, pageSize) =>
+      requirementApi.list({ projectId, pageNum, pageSize }))
     if (appStore.currentProjectId !== projectId) return
-    requirementOptions.value = (requirements.list ?? []).map((item) => ({ id: item.id, title: item.title }))
+    requirementOptions.value = requirements.map((item) => ({ id: item.id, title: item.title }))
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载用例 / 需求选项失败')
   }
@@ -397,6 +401,16 @@ async function removeDependency(row: CaseDependency): Promise<void> {
 }
 
 onMounted(reload)
+
+// keep-alive 缓存下返回本页不会重新挂载：只重拉用例/需求下拉，保留已算出的影响面结果
+let insightActivated = false
+onActivated(() => {
+  if (!insightActivated) {
+    insightActivated = true
+    return
+  }
+  void loadOptions()
+})
 watch(() => appStore.currentProjectId, () => {
   // 先同步清空，旧请求返回前也不能把 A 项目的选择/结果展示在 B 项目下。
   impactCaseIds.value = []

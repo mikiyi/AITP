@@ -22,6 +22,7 @@ from typing import Any
 
 import httpx
 
+from ..common.net import is_loopback_url
 from ..logging_setup import log_event
 from ..repositories.sys_config_repo import SysConfigRepository
 from .adapters.base import _proxy_env_fixed
@@ -37,12 +38,13 @@ API_KEY_KEY = "ai.embedding.apiKey"
 PROTOCOL_OLLAMA = "ollama_native"
 PROTOCOL_OPENAI = "openai_compat"
 
+#: 本机 Ollama 默认地址：只作为「恢复默认后表单回填」的建议值，
+#: 不参与 usable() 判定，也不写库——避免把「建议值」当成「已配置」。
+DEFAULT_BASE_URL = "http://127.0.0.1:11434"
+
 DEFAULT_TIMEOUT = 30
 #: 一次最多送多少段文本，避免单请求体过大
 MAX_BATCH = 16
-
-#: 本地地址前缀：本地嵌入默认放行，不要求显式开启
-_LOCAL_HOSTS = ("http://127.0.0.1", "http://localhost", "http://0.0.0.0", "http://[::1]")
 
 
 def settings(conn: sqlite3.Connection | None) -> dict[str, Any]:
@@ -73,8 +75,8 @@ def settings(conn: sqlite3.Connection | None) -> dict[str, Any]:
 
 
 def is_local(base_url: str) -> bool:
-    low = str(base_url or "").strip().lower()
-    return any(low.startswith(host) for host in _LOCAL_HOSTS)
+    """只有回环地址算本地；局域网/公网嵌入按云端处理。"""
+    return is_loopback_url(base_url)
 
 
 def usable(settings_map: dict[str, Any]) -> bool:
@@ -97,7 +99,8 @@ def describe(settings_map: dict[str, Any]) -> dict[str, Any]:
             not str(settings_map.get("model") or "").strip():
         reason = "未配置嵌入模型，语义检索关闭（关键词检索照常）"
     else:
-        reason = "云端嵌入默认关闭，请在「设置 → AI 设置 → 嵌入模型（语义检索）」开启「云端开启」"
+        # 不写死页签/面板名：面板名会随「大模型设置」重构调整，写死必然漂移
+        reason = "云端嵌入默认关闭，请在「设置 → AI 设置」的嵌入模型配置里打开「云端开启」后重试"
     return {
         "usable": usable_now,
         "enabled": bool(settings_map.get("enabled")),
@@ -106,6 +109,8 @@ def describe(settings_map: dict[str, Any]) -> dict[str, Any]:
         "model": str(settings_map.get("model") or ""),
         "local": is_local(str(settings_map.get("baseUrl") or "")),
         "reason": reason,
+        # 表单回填用：恢复默认删掉 baseUrl 后，前端仍能一键拉取本机模型
+        "defaultBaseUrl": DEFAULT_BASE_URL,
     }
 
 
@@ -136,14 +141,17 @@ def embed_texts(
         headers["Authorization"] = f"Bearer {api_key}"
 
     vectors: list[list[float]] = []
-    # 云端嵌入（数据离开本机）先走统一脱敏；本地模型原样发送。
+    # 云端嵌入（数据离开本机）走与聊天同一条脱敏收口；本地模型原样发送。
     payload_texts = texts
     if not is_local(base_url):
-        from .masking import mask_messages
+        from types import SimpleNamespace
+
+        from .masking import prepare_messages
         from .types import Message
 
-        masked_messages, _info = mask_messages(
-            [Message(role="user", content=text) for text in texts]
+        masked_messages, _info = prepare_messages(
+            SimpleNamespace(is_local=False),
+            [Message(role="user", content=text) for text in texts],
         )
         payload_texts = [item.content for item in masked_messages]
     try:

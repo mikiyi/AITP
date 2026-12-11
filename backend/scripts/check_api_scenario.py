@@ -20,6 +20,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 
@@ -184,6 +185,28 @@ def main() -> int:
 
         runs = api.data("GET", f"/api/v1/api-scenarios/{scn['id']}/runs")
         check("执行历史落库", runs["total"] >= 2, str(runs["total"]))
+
+        # B4：异步执行返回任务号，轮询任务完成后能取到执行记录（与脚本/流水线同一范式）
+        queued = api.data("POST", f"/api/v1/api-scenarios/{scn['id']}/run", {"async": True})
+        check("异步执行返回任务号",
+              queued.get("queued") is True and int(queued["task"]["id"]) > 0,
+              str(queued)[:120])
+        task_id = int(queued["task"]["id"])
+        task: dict[str, Any] = {}
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            task = api.data("GET", f"/api/v1/tasks/{task_id}")
+            if task.get("status") in ("success", "failed", "cancelled"):
+                break
+            time.sleep(0.2)
+        check("异步任务执行成功", task.get("status") == "success",
+              f"status={task.get('status')} err={task.get('errorMessage')}")
+        async_run_id = int((task.get("result") or {}).get("runId") or 0)
+        check("异步任务回传执行记录号", async_run_id > 0, str(task.get("result")))
+        async_runs = api.data("GET", f"/api/v1/api-scenarios/{scn['id']}/runs?pageSize=50")
+        check("异步执行记录已落库",
+              any(int(row["id"]) == async_run_id for row in async_runs["list"]),
+              str(async_runs["total"]))
 
         check("环境变量注入 {{tenant}}", "tenant=acme" in str(step2["request"]["url"]),
               str(step2["request"]["url"]))

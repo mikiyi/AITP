@@ -175,6 +175,28 @@ def main() -> int:
         run_id = int(run["id"])
         check("按计划创建轮次", run_id > 0 and run["planId"] == plan_id)
         check("轮次冻结全部用例", run["total"] == 3, str(run))
+
+        # R34：轮次数是统计口径，必须取 COUNT，不能用展示列表（LIMIT 50）的长度
+        stamp = "2026-01-01T00:00:00Z"
+        conn.executemany(
+            "INSERT INTO biz_test_run (plan_id, project_id, name, status, created_at, updated_at)"
+            " VALUES (?, ?, ?, 'pending', ?, ?)",
+            [(plan_id, project_id, f"批量轮次 {index}", stamp, stamp) for index in range(1, 56)],
+        )
+        conn.commit()
+        many = api.data("GET", f"/api/v1/test-plans/{plan_id}?projectId={project_id}")
+        check("R34-计划详情-runCount 取聚合总数而非列表长度",
+              int(many.get("runCount") or 0) == 56 and len(many.get("runs") or []) == 50,
+              f"runCount={many.get('runCount')} len={len(many.get('runs') or [])}")
+        check("R34-计划详情-超 50 轮次时标记截断",
+              many.get("runsTruncated") is True, str(many.get("runsTruncated")))
+        listed = api.data("GET", f"/api/v1/test-plans?projectId={project_id}")
+        listed_row: dict[str, Any] = next(
+            (row for row in listed.get("list") or [] if int(row["id"]) == plan_id), {},
+        )
+        check("R34-计划列表与详情 runCount 同口径",
+              int(listed_row.get("runCount") or 0) == int(many.get("runCount") or 0),
+              f"list={listed_row.get('runCount')} detail={many.get('runCount')}")
         check("轮次继承计划默认环境",
               run["envId"] == env_id and run["envName"] == "执行闭环生产环境"
               and run["envKind"] == "prod", str(run)[:200])
@@ -268,6 +290,12 @@ def main() -> int:
         check("门禁返回六项检查", len(preview["checks"]) == 6)
         check("存在失败用例时门禁阻止发布", preview["status"] == "blocked")
         check("门禁列出阻断项", "overallPassRate" in preview["blocking"])
+
+        defaults = api.data("GET", "/api/v1/release-gates/threshold-defaults")
+        check("准入阈值默认值由接口下发（恢复默认口径唯一）",
+              defaults == {"overallPassRate": 80, "p0PassRate": 100, "p1PassRate": 90,
+                           "maxOpenP0": 0, "maxOpenP1": 3, "minCoverageRate": 80},
+              str(defaults))
 
         gate = api.data("POST", "/api/v1/release-gates", {
             "projectId": project_id, "runId": run_id, "name": "v1 发布准入",

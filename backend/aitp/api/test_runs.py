@@ -20,6 +20,7 @@ from ..repositories.test_plan_repo import TestPlanRepository
 from ..repositories.test_run_repo import (
     RESULT_LABELS,
     RUN_CASE_RESULTS,
+    RUN_COMPLETED,
     TestRunCaseRepository,
     TestRunRepository,
     run_case_summary,
@@ -420,6 +421,8 @@ def remove_run_case(pk: str, case_pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     run = _run_or_404(conn, target)
+    if str(run.get("status") or "") == RUN_COMPLETED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "轮次已完成，结果已冻结，不能再移除用例")
     row_id = path_int(case_pk, "caseId")
     repo = TestRunCaseRepository(conn)
     row = repo.get_of_run(target, row_id)
@@ -526,6 +529,8 @@ def run_interface_batch(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     run = _run_or_404(conn, target)
+    if str(run.get("status") or "") == RUN_COMPLETED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "轮次已完成，结果已冻结，不能再执行接口用例")
     data = body()
     env_id = optional_int(data.get("envId"), "envId")
     if env_id is None and run.get("env_id"):
@@ -586,14 +591,18 @@ def run_automation_for_run(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     run = _run_or_404(conn, target)
+    if str(run.get("status") or "") == RUN_COMPLETED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "轮次已完成，结果已冻结，不能再执行自动化")
     data = body()
     raw_ids = data.get("scriptIds")
     if not isinstance(raw_ids, list) or not raw_ids:
         raise AppError(ErrorCode.PARAM_ERROR, "请至少选择一个自动化脚本")
+    if len(raw_ids) > 20:
+        raise AppError(ErrorCode.PARAM_ERROR, "一次最多批量执行 20 个脚本，请分批投递")
 
     repo = AutomationScriptRepository(conn)
     scripts: list[dict[str, Any]] = []
-    for raw in raw_ids[:20]:
+    for raw in raw_ids:
         script_id = optional_int(raw, "scriptIds")
         row = repo.get(script_id) if script_id else None
         if row is None:
@@ -619,7 +628,10 @@ def run_automation_for_run(pk: str) -> Response:
         db_path = current_app.config["AITP_DB_PATH"]
         results = [
             automation_run_summary(
-                automation_service.execute_script(conn, script, db_path, timeout, target)
+                automation_service.execute_script(
+                    conn, script, db_path, timeout, target,
+                    env_id=int(script["env_id"]) if script.get("env_id") else None,
+                )
             )
             for script in scripts
         ]

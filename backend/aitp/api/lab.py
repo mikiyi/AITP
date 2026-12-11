@@ -38,6 +38,7 @@ from ..prompts.registry import list_templates
 from ..repositories.ai_session_repo import AISessionRepository, AITaskRepository
 from ..repositories.ai_profile_repo import AIProfileRepository
 from ..repositories.bug_repo import BugRepository
+from ..repositories.module_repo import ModuleRepository
 from ..repositories.project_repo import ProjectRepository
 from ..repositories.requirement_repo import RequirementRepository
 from ..repositories.sql_analysis_repo import SqlAnalysisRepository
@@ -67,8 +68,8 @@ from ..services import (
 from ..services import preflight_service
 from .helpers import (
     attach_version_codes,
-    audit, body, check_ref_project, commit, db, download_response, page_args, page_payload,
-    path_int, project_of_module, scope_arg,
+    audit, body, bool_arg, check_ref_project, commit, db, download_response, page_args,
+    page_payload, path_int, project_of_module, scope_arg,
 )
 from .sse import (
     FRAME_DELTA,
@@ -103,6 +104,41 @@ def _optional_int(value: Any, field: str) -> int | None:
     if value in (None, ""):
         return None
     return require_int(value, field)
+
+
+#: 路由出处最多落这么多条：再多也只是重复候选，对「为什么选这一步」没有增量信息
+MAX_ROUTE_ITEMS = 10
+
+
+def _normalize_route_items(raw: Any) -> list[dict[str, Any]]:
+    """路由出处只保留可解释字段，不把任意 JSON 原样落库。
+
+    字段口径与执行记录详情「路由命中」表一致：能力、分数、理由、来源
+    （ai=模型判断 / fallback=关键词兜底 / manual=用户手选）。
+    """
+    if not isinstance(raw, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        capability = str(item.get("capability") or "").strip()
+        if not capability:
+            continue
+        try:
+            score = float(item.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0.0
+        source = str(item.get("source") or "").strip()
+        items.append({
+            "capability": capability[:64],
+            "score": round(max(0.0, min(1.0, score)), 3),
+            "reason": str(item.get("reason") or "")[:200],
+            "source": source if source in ("ai", "fallback", "manual") else "",
+        })
+        if len(items) >= MAX_ROUTE_ITEMS:
+            break
+    return items
 
 
 def _context_tier_of(data: dict[str, Any]) -> str | None:
@@ -639,6 +675,19 @@ def adopt_capability_output() -> Response:
     version_id = check_ref_project(
         conn, "biz_project_version", version_id, project_id, "项目版本", "versionId",
     )
+    if target not in ("requirement", "bug", "regression", "sql"):
+        raise AppError(
+            ErrorCode.PARAM_ERROR,
+            "target 只能是 requirement / bug / regression / sql",
+        )
+
+    record_id = _optional_int(data.get("recordId"), "recordId")
+    adopt_target = "sql_analysis" if target == "sql" else target
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, adopt_target, project_id=project_id,
+    )
+    if existing is not None:
+        return ok(existing)
 
     if target == "requirement":
         req_repo = RequirementRepository(conn)
@@ -713,17 +762,22 @@ def adopt_capability_output() -> Response:
         ))
         section = "regressions"
         resource = audit_service.RESOURCE_REGRESSION
-    else:
-        raise AppError(
-            ErrorCode.PARAM_ERROR,
-            "target 只能是 requirement / bug / regression / sql",
-        )
-
+    labels = {
+        "requirement": "需求", "bug": "缺陷", "regression": "回归清单", "sql": "SQL 分析",
+    }
+    payload = {"target": target, "id": new_id, "title": title}
+    ai_record_service.finish_adoption(
+        conn,
+        record_id,
+        adopt_target,
+        payload,
+        note=f"采纳为{labels[target]} #{new_id}",
+    )
     nav_badge_service.increase_for(conn, section)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CREATE, resource, new_id, title,
           {"capability": capability, "target": target})
-    return ok({"target": target, "id": new_id, "title": title})
+    return ok(payload)
 
 
 @bp.post("/output/export")
@@ -819,7 +873,10 @@ def run_capability(capability: str) -> Response:
     payload = result.as_dict()
     payload["taskId"] = task_id
     payload["sessionId"] = session_id
-    AITaskRepository(conn).finish(task_id, "success", {
+    # 模型跑完 ≠ 审核通过：需人工复核的任务终态写 awaiting_review（迁移 096 口径），
+    # 让「有产出在等我审核」在任务列表里可被看见，而不是混进 success。
+    AITaskRepository(conn).finish(
+        task_id, "awaiting_review" if result.review_required else "success", {
         "output": result.output,
         "model": result.model,
         "usage": result.usage,
@@ -1053,6 +1110,7 @@ def _run_stream_job(app: Flask, job: _StreamJob, sink: stream_broker.StreamSink)
     model = ""
     output = ""
     status = "success"
+    review_required = False
     error_code: int | None = None
     error_message: str | None = None
     # 云端候选真正发出去后由 mask 帧覆盖；本地候选保持「未脱敏」
@@ -1179,8 +1237,11 @@ def _run_stream_job(app: Flask, job: _StreamJob, sink: stream_broker.StreamSink)
         task_control.release(job.control_key)
         if not output:
             output = "".join(collected)
+        # 模型跑完 ≠ 审核通过：需人工复核的任务终态写 awaiting_review（迁移 096 口径），
+        # 与同步路径 / 流水线运行保持同一语义。
+        final_status = "awaiting_review" if (status == "success" and review_required) else status
         _finish_task(
-            job.db_path, job.task_id, status,
+            job.db_path, job.task_id, final_status,
             result={"output": output, "usage": usage, "model": model},
             error_code=error_code,
             error_message=error_message,
@@ -1216,14 +1277,26 @@ def _expired_stream_payload(task_id: int, after: int) -> dict[str, Any]:
     frames: list[dict[str, Any]] = []
     if finished:
         result = loads(row.get("result_json"), {}) or {}
-        if status == "success":
+        # awaiting_review 也是成功终态（需人工复核），回落帧同样要把审核状态带回
+        if status in ("success", "awaiting_review"):
+            # 回落帧必须把落库的审核状态原样带回：探索/修复建议等强制人审能力
+            # 刷新一次就被判成「无需复核」是红线问题；记录缺失时宁可要求复核。
+            record = conn.execute(
+                "SELECT id, review_required, dedup_json, mask_json FROM biz_ai_record"
+                " WHERE task_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1",
+                (task_id,),
+            ).fetchone()
             frames.append({
                 "seq": after + 1,
                 "type": FRAME_DONE,
                 "output": str(result.get("output") or ""),
                 "usage": result.get("usage") or {},
                 "model": str(result.get("model") or ""),
-                "reviewRequired": False,
+                "reviewRequired": bool(record["review_required"]) if record else True,
+                "reviewUnknown": record is None,
+                "recordId": int(record["id"]) if record else None,
+                "dedup": loads(record["dedup_json"], {}) if record else {},
+                "mask": loads(record["mask_json"], {}) if record else {},
             })
         else:
             frames.append({
@@ -1403,6 +1476,8 @@ def preflight() -> Response:
     top_k = _optional_int(data.get("topK"), "topK") or 3
     top_k = max(1, min(top_k, 10))
     text = str(data.get("text") or "").strip()
+    # 接力执行：第二步起由「上一步产出」填充白名单变量，这里只用来说明，不改变执行
+    chain = bool(data.get("chain"))
     if not text and not capabilities:
         raise AppError(ErrorCode.PARAM_ERROR, "text 与 capabilities 至少要给一个")
 
@@ -1414,6 +1489,7 @@ def preflight() -> Response:
         module_id=module_id,
         project_id=project_id,
         top_k=top_k,
+        chain=chain,
     )
     return ok(result)
 
@@ -1422,18 +1498,62 @@ def preflight() -> Response:
 
 @bp.post("/composite/run")
 def composite_run() -> Response:
-    """按顺序跑一条能力流水线：父任务 + 子任务 + 步骤轨迹。"""
+    """按顺序跑一条能力流水线：父任务 + 子任务 + 步骤轨迹。
+
+    `async=true` 时只入队并返回任务号：顺序执行最多 12 步、每步都真实调用模型，
+    放在请求线程里会让页面一直转圈且无法按任务取消；前端轮询 `/tasks/<id>`
+    取进度与结果。不传 async 保持同步返回，兼容门禁脚本与接口直调。
+    """
     conn = db()
     data = body()
-    steps = composite_service.normalize_steps(data.get("steps"))
+    # 接力执行：第二步起由「上一步产出」填充白名单变量，校验口径与运行期一致
+    chain = bool(data.get("chain"))
+    steps = composite_service.normalize_steps(data.get("steps"), chain=chain)
     profile_id = _optional_int(data.get("profileId"), "profileId")
     module_id = _optional_int(data.get("moduleId"), "moduleId")
+    project_id = _optional_int(data.get("projectId"), "projectId")
     session_id = _optional_int(data.get("sessionId"), "sessionId")
     title = str(data.get("title") or "").strip()
     continue_on_error = bool(data.get("continueOnError"))
+    # 只重跑失败步：复用上一次执行里成功步骤的产出，只跑失败/跳过的步骤
+    retry_of = _optional_int(data.get("retryOf"), "retryOf")
+    # 功能点必须属于当前项目：预检会挡，直接调接口也要挡，否则产物落进别的项目
+    if module_id is not None and project_id is not None:
+        if ModuleRepository(conn).active_id(module_id, project_id) is None:
+            raise AppError(
+                ErrorCode.ILLEGAL_OPERATION,
+                "计划归属的功能点不属于当前项目，请重新选择计划归属",
+            )
     route = data.get("route")
     if route is not None and not isinstance(route, list):
         raise AppError(ErrorCode.PARAM_ERROR, "参数 route 必须是数组")
+
+    if data.get("async") is True:
+        from ..services import job_queue
+
+        task = job_queue.submit(
+            conn,
+            kind="composite.run",
+            title=title or "多入口顺序执行",
+            payload={
+                "steps": steps,
+                "profileId": profile_id,
+                "moduleId": module_id,
+                "projectId": project_id,
+                "sessionId": session_id,
+                "title": title,
+                "continueOnError": continue_on_error,
+                "route": _normalize_route_items(route),
+                "chain": chain,
+                "retryOf": retry_of,
+            },
+            priority=70,
+        )
+        commit(conn)
+        audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
+              int(task["id"]), title or "多入口顺序执行",
+              {"steps": len(steps), "async": True, "chain": chain, "retryOf": retry_of})
+        return ok({"queued": True, "task": task})
 
     session_id = _ensure_session(conn, session_id, title or "多入口顺序执行", "composite")
     result = composite_service.run_composite(
@@ -1442,9 +1562,12 @@ def composite_run() -> Response:
         session_id=session_id,
         profile_id=profile_id,
         module_id=module_id,
+        project_id=project_id,
         title=title,
-        route=[item for item in (route or []) if isinstance(item, dict)],
+        route=_normalize_route_items(route),
         continue_on_error=continue_on_error,
+        chain=chain,
+        retry_of=retry_of,
     )
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
@@ -1480,6 +1603,33 @@ def cancel_composite() -> Response:
 
 # ---------------- 需求测试流水线（V2.9.0 主线 2） ----------------
 
+def _pipeline_project_id(data: dict[str, Any] | None = None) -> int:
+    """运行详情与写操作必须显式携带项目，JSON 优先，其次查询参数。"""
+    raw = (data or {}).get("projectId")
+    if raw in (None, ""):
+        raw = request.args.get("projectId")
+    return require_int(raw, "projectId")
+
+
+def _guard_pipeline_run(conn: sqlite3.Connection, run_id: int, project_id: int) -> None:
+    """所有运行读写共用同一项目边界；跨项目与不存在统一按不存在处理。"""
+    row = conn.execute(
+        "SELECT project_id FROM biz_ai_pipeline_run WHERE id = ?", (run_id,),
+    ).fetchone()
+    if row is None or int(row["project_id"]) != int(project_id):
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "流水线运行不存在")
+
+
+def _dict_list(data: dict[str, Any], field: str) -> list[dict[str, Any]]:
+    """审阅工作台的批量入参统一是对象数组；缺字段按空数组处理，类型不对直接报错。"""
+    raw = data.get(field)
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+        raise AppError(ErrorCode.PARAM_ERROR, f"{field} 必须是对象数组")
+    return [dict(item) for item in raw]
+
+
 @bp.post("/pipeline/runs")
 def start_requirement_pipeline() -> Response:
     """需求→用例流水线：评审 → 测试点 → 用例 → 覆盖门禁，跑完进人工审核。"""
@@ -1500,6 +1650,33 @@ def start_requirement_pipeline() -> Response:
         )
     else:
         version_arg = pipeline_service.FOLLOW_REQUIREMENT_VERSION
+    if data.get("async") is True:
+        # 长任务统一范式：入队返回任务号，前端轮询任务详情（可取消），不在请求线程里跑模型
+        from ..services import job_queue
+
+        task = job_queue.submit(
+            conn,
+            kind="pipeline.run",
+            title=f"需求流水线 {requirement_id}",
+            payload={
+                "projectId": project_id,
+                "requirementId": requirement_id,
+                "gateMode": gate_mode,
+                "caseTypes": case_types,
+                "count": _optional_int(data.get("count"), "count"),
+                "profileId": _optional_int(data.get("profileId"), "profileId"),
+                "sessionId": _optional_int(data.get("sessionId"), "sessionId"),
+                # 哨兵对象不能进 JSON：只有显式传了 versionId 才写入任务载荷
+                **({"versionId": version_arg} if "versionId" in data else {}),
+                "dedupMode": str(data.get("dedupMode") or "").strip() or None,
+            },
+            priority=60,
+        )
+        commit(conn)
+        audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
+              int(task["id"]), f"需求流水线 {requirement_id}",
+              {"taskId": task.get("id"), "requirementId": requirement_id, "async": True})
+        return ok({"queued": True, "task": task})
     run = pipeline_service.start_requirement_pipeline(
         conn,
         project_id=project_id,
@@ -1528,9 +1705,14 @@ def list_requirement_pipeline_runs() -> Response:
     if project_id is None:
         raise AppError(ErrorCode.PARAM_ERROR, "缺少 projectId，无法列出流水线运行")
     status = str(request.args.get("status") or "").strip()
+    raw_requirement = str(request.args.get("requirementId") or "").strip()
+    requirement_id = int(raw_requirement) if raw_requirement.isdigit() else None
     page_num, page_size = page_args()
+    clarification_synced = bool_arg(request.args.get("clarificationSynced"))
     payload = pipeline_service.list_runs(
-        conn, project_id, status=status, page_num=page_num, page_size=page_size
+        conn, project_id, status=status, requirement_id=requirement_id,
+        clarification_synced=clarification_synced,
+        page_num=page_num, page_size=page_size
     )
     payload["list"] = attach_version_codes(conn, payload["list"])
     return ok(payload)
@@ -1541,10 +1723,9 @@ def get_requirement_pipeline_run(pk: str) -> Response:
     """运行详情：步骤、覆盖门禁、评审、采纳结论与全部产物。"""
     conn = db()
     run_id = path_int(pk)
-    project_id = scope_arg()
+    project_id = _pipeline_project_id()
+    _guard_pipeline_run(conn, run_id, project_id)
     run = pipeline_service.get_run_detail(conn, run_id)
-    if project_id is not None and int(run["projectId"]) != project_id:
-        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "流水线运行不存在")
     return ok(attach_version_codes(conn, [run])[0])
 
 
@@ -1554,6 +1735,8 @@ def review_requirement_pipeline_run(pk: str) -> Response:
     conn = db()
     run_id = path_int(pk)
     data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
     decision = require_str(data.get("decision"), "decision", 20)
     comment = optional_str(data.get("comment"), "comment", 1000) or ""
     run = pipeline_service.review_run(conn, run_id, decision, comment)
@@ -1573,6 +1756,8 @@ def adopt_requirement_pipeline_run(pk: str) -> Response:
     conn = db()
     run_id = path_int(pk)
     data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
     selected_indexes: list[int] | None = None
     if "caseIndexes" in data:
         raw_indexes = data.get("caseIndexes")
@@ -1581,13 +1766,25 @@ def adopt_requirement_pipeline_run(pk: str) -> Response:
         ):
             raise AppError(ErrorCode.PARAM_ERROR, "caseIndexes 必须是整数数组")
         selected_indexes = [int(item) for item in raw_indexes]
-    run = pipeline_service.adopt_run(conn, run_id, selected_indexes=selected_indexes)
+    testpoint_keys: list[str] | None = None
+    if "testpointKeys" in data:
+        raw_keys = data.get("testpointKeys")
+        if not isinstance(raw_keys, list) or not all(
+            isinstance(item, str) for item in raw_keys
+        ):
+            raise AppError(ErrorCode.PARAM_ERROR, "testpointKeys 必须是字符串数组")
+        testpoint_keys = [item.strip() for item in raw_keys if item.strip()]
+    run = pipeline_service.adopt_run(
+        conn, run_id, selected_indexes=selected_indexes, testpoint_keys=testpoint_keys
+    )
     commit(conn)
     adopted = run.get("adopted") or {}
     audit(conn, audit_service.AUDIT_ACTION_CREATE, audit_service.RESOURCE_TEST_CASE, run_id,
           "采纳需求流水线产物",
           {"runId": run_id, "casesCreated": adopted.get("casesCreated"),
-           "modulesCreated": adopted.get("modulesCreated")})
+           "modulesCreated": adopted.get("modulesCreated"),
+           "testpoints": adopted.get("testpoints"),
+           "caseOrigins": (adopted.get("caseOrigins") or {}).get("manual")})
     return ok(run)
 
 
@@ -1596,11 +1793,168 @@ def cancel_requirement_pipeline_run(pk: str) -> Response:
     """取消运行中的流水线：当前步骤跑完即停，运行状态置为 cancelled。"""
     conn = db()
     run_id = path_int(pk)
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
     run = pipeline_service.cancel_run(conn, run_id)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_CANCEL, audit_service.RESOURCE_AI_TASK, run_id,
           "取消需求流水线", {"runId": run_id})
     return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/review-items")
+def save_pipeline_review_items(pk: str) -> Response:
+    """逐条判定评审意见（认可 / 有异议 / 豁免），豁免必须写理由。"""
+    conn = db()
+    run_id = path_int(pk)
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
+    items = _dict_list(data, "items")
+    run = pipeline_service.save_review_items(conn, run_id, items)
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_REVIEW, audit_service.RESOURCE_AI_TASK, run_id,
+          "流水线逐条评审", {"runId": run_id, "count": len(items)})
+    return ok(run)
+
+
+@bp.put("/pipeline/runs/<pk>/clarifications")
+def save_pipeline_clarifications(pk: str) -> Response:
+    """保存待确认问题的处理与验收标准的勾选/编辑，两个人工补充入口共用。"""
+    conn = db()
+    run_id = path_int(pk)
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
+    questions = _dict_list(data, "questions") if "questions" in data else None
+    criteria = _dict_list(data, "criteria") if "criteria" in data else None
+    run = pipeline_service.save_clarifications(
+        conn, run_id, questions=questions, criteria=criteria
+    )
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_AI_TASK, run_id,
+          "保存流水线澄清", {
+              "runId": run_id,
+              "questions": len(questions or []),
+              "criteria": len(criteria or []),
+          })
+    return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/clarifications/sync")
+def sync_pipeline_clarifications(pk: str) -> Response:
+    """把已澄清的问题与已勾选的验收标准回写需求正文，增补项与需求双向留痕。"""
+    conn = db()
+    run_id = path_int(pk)
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
+    run = pipeline_service.sync_clarifications(conn, run_id)
+    commit(conn)
+    sync = run.get("clarificationSync") or {}
+    audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_REQUIREMENT,
+          int(sync.get("requirementId") or 0), "流水线澄清回写需求",
+          {"runId": run_id, "requirementId": sync.get("requirementId"),
+           "questions": sync.get("questions"), "criteria": sync.get("criteria")})
+    return ok(run)
+
+
+@bp.put("/pipeline/runs/<pk>/drafts")
+def save_pipeline_drafts(pk: str) -> Response:
+    """用例草稿行内编辑与人工补一条；服务端按原始快照打 ai / ai_edited / manual 标签。"""
+    conn = db()
+    run_id = path_int(pk)
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
+    cases = _dict_list(data, "cases")
+    run = pipeline_service.save_drafts(conn, run_id, cases)
+    commit(conn)
+    revision = run.get("draftRevision") or {}
+    audit(conn, audit_service.AUDIT_ACTION_UPDATE, audit_service.RESOURCE_AI_TASK, run_id,
+          "修订流水线用例草稿", {
+              "runId": run_id, "total": revision.get("total"),
+              "aiEdited": revision.get("aiEdited"), "manual": revision.get("manual"),
+          })
+    return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/gate/waive")
+def waive_pipeline_gate(pk: str) -> Response:
+    """覆盖门禁阻断后的放行入口：写理由、留审计，运行回到待审核。"""
+    conn = db()
+    run_id = path_int(pk)
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
+    reason = require_str(data.get("reason"), "reason", 500)
+    run = pipeline_service.waive_gate(conn, run_id, reason)
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_REVIEW, audit_service.RESOURCE_AI_TASK, run_id,
+          "豁免流水线覆盖门禁", {"runId": run_id, "reason": reason[:200]})
+    return ok(run)
+
+
+@bp.post("/pipeline/runs/<pk>/rerun")
+def rerun_pipeline_run(pk: str) -> Response:
+    """带修订重跑：默认沿用上一轮评审结论与人工判定，只重跑测试点与用例生成。"""
+    conn = db()
+    run_id = path_int(pk)
+    data = body()
+    project_id = _pipeline_project_id(data)
+    _guard_pipeline_run(conn, run_id, project_id)
+    gate_mode = str(data.get("gateMode") or "").strip()
+    if gate_mode and gate_mode not in (pipeline_service.GATE_WARN, pipeline_service.GATE_BLOCK):
+        raise AppError(ErrorCode.PARAM_ERROR, "gateMode 只能是 warn 或 block")
+    if data.get("async") is True:
+        # 重跑同样走任务队列：返回任务号，前端轮询后再打开新运行
+        from ..services import job_queue
+
+        task = job_queue.submit(
+            conn,
+            kind="pipeline.run",
+            title=f"需求流水线重跑 #{run_id}",
+            payload={
+                "runId": run_id,
+                "gateMode": gate_mode,
+                "profileId": _optional_int(data.get("profileId"), "profileId"),
+                "reuseRevisions": bool(data.get("reuseRevisions", True)),
+                "dedupMode": str(data.get("dedupMode") or "").strip() or None,
+            },
+            priority=60,
+        )
+        commit(conn)
+        audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
+              int(task["id"]), f"需求流水线重跑 #{run_id}",
+              {"taskId": task.get("id"), "runId": run_id, "async": True})
+        return ok({"queued": True, "task": task})
+    run = pipeline_service.rerun_run(
+        conn, run_id,
+        gate_mode=gate_mode,
+        profile_id=_optional_int(data.get("profileId"), "profileId"),
+        reuse_revisions=bool(data.get("reuseRevisions", True)),
+        dedup_mode=str(data.get("dedupMode") or "").strip() or None,
+    )
+    run = attach_version_codes(conn, [run])[0]
+    commit(conn)
+    audit(conn, audit_service.AUDIT_ACTION_GENERATE, audit_service.RESOURCE_AI_TASK,
+          int(run["id"]), f"需求流水线重跑 #{run_id}",
+          {"runId": run["id"], "parentRunId": run_id,
+           "reuseRevisions": bool(data.get("reuseRevisions", True))})
+    return ok(run)
+
+
+@bp.get("/pipeline/runs/<pk>/diff")
+def diff_pipeline_run(pk: str) -> Response:
+    """两轮运行差异：用例草稿增改删 + 测试点叶子增删 + 本轮人工介入程度。"""
+    conn = db()
+    run_id = path_int(pk)
+    project_id = _pipeline_project_id()
+    _guard_pipeline_run(conn, run_id, project_id)
+    compare_to = require_int(request.args.get("compareTo"), "compareTo")
+    _guard_pipeline_run(conn, compare_to, project_id)
+    return ok(pipeline_service.diff_runs(conn, run_id, compare_to))
 
 
 # ---------------- 会话与任务 ----------------

@@ -82,6 +82,12 @@ import type {
   KnowledgeCategory,
   KnowledgeDraft,
   KnowledgeMigrateResult,
+  KnowledgePool,
+  KnowledgePoolLoaded,
+  KnowledgePoolReleased,
+  KnowledgePoolRuntime,
+  KnowledgePoolSettings,
+  KnowledgePoolSettingsPayload,
   KnowledgeRef,
   KnowledgeReindexResult,
   KnowledgeStorage,
@@ -92,13 +98,17 @@ import type {
   ImageAttachment,
   KnowledgeEmbeddingStatus,
   MaskInfo,
+  MaskRuleItem,
+  MaskRulesResult,
   ModuleCoverageResult,
   ModuleNode,
   ModuleOption,
   NotificationChannel,
   NotificationChannelList,
   NotificationLogPage,
+  PipelineCaseDraft,
   PipelineRun,
+  PipelineRunDiff,
   PipelineRunList,
   PipelineResult,
   PreflightResult,
@@ -250,6 +260,7 @@ export const workbenchApi = {
   updateEntry: (id: number, body: Record<string, unknown>) =>
     put<WorkbenchEntry>(`/workbench/entries/${id}`, body),
   publishEntry: (id: number) => post<WorkbenchEntry>(`/workbench/entries/${id}/publish`),
+  archiveEntry: (id: number) => post<WorkbenchEntry>(`/workbench/entries/${id}/archive`),
   removeEntry: (id: number) => del(`/workbench/entries/${id}`),
   runEntry: (id: number, body: Record<string, unknown>) =>
     post<PipelineResult & { entryId: number; entryVersion: number }>(
@@ -426,6 +437,34 @@ export const executionMatrixApi = {
 export const traceabilityApi = {
   get: (query: Record<string, unknown>) =>
     get<TraceabilityResult>('/traceability', query as never),
+  modules: (query: { projectId: number; runId?: number }) =>
+    get<{
+      list: Array<{
+        moduleId: number
+        parentId: number | null
+        name: string
+        nodeType: string
+        modulePath: string
+        requirementCount: number
+        subtreeRequirementCount: number
+        caseCount: number
+        subtreeCaseCount: number
+        passed: number
+        failed: number
+        blocked: number
+        notExecuted: number
+        executedRate: number
+        coverageLabel: string
+      }>
+      total: number
+      runId: number | null
+      summary: {
+        requirementTotal: number
+        caseTotal: number
+        unboundRequirements: number
+        unboundCases: number
+      }
+    }>('/traceability/modules', query as never),
   exportUrl: (query: Record<string, unknown>) => exportUrl('traceability/export', query),
 }
 
@@ -438,6 +477,9 @@ export const releaseGateApi = {
     post<ReleaseGateResult>('/release-gates/preview', body),
   create: (body: Record<string, unknown>) => post<ReleaseGate>('/release-gates', body),
   remove: (id: number) => del(`/release-gates/${id}`),
+  /** 六项准入阈值的后端默认值，供「恢复默认」读取。 */
+  thresholdDefaults: () =>
+    get<Record<string, number>>('/release-gates/threshold-defaults'),
 }
 
 /** 任务清单。 */export const todoApi = {
@@ -543,11 +585,14 @@ export const apiScenarioApi = {
   update: (id: number, body: Record<string, unknown>) => put<ApiScenario>(`/api-scenarios/${id}`, body),
   remove: (id: number) => del(`/api-scenarios/${id}`),
   copy: (id: number) => post<ApiScenario>(`/api-scenarios/${id}/copy`, {}),
-  /** 执行场景：projectId 走 query（服务端作用域校验只读 query 参数）。 */
+  /** 执行场景：projectId 走 query（服务端作用域校验只读 query 参数）。
+   * 传 async=true 走任务队列，立即返回 task；不传则同步返回完整轨迹。 */
   run: (id: number, body: Record<string, unknown> = {}) => {
     const projectId = getRequestProjectId()
     const suffix = projectId ? `?projectId=${projectId}` : ''
-    return post<ApiScenarioRunResult>(`/api-scenarios/${id}/run${suffix}`, body)
+    return post<ApiScenarioRunResult | { queued: boolean; task: QueueTask }>(
+      `/api-scenarios/${id}/run${suffix}`, body,
+    )
   },
   runs: (id: number, query: Record<string, unknown> = {}) =>
     get<PagePayload<ApiScenarioRunRecord>>(`/api-scenarios/${id}/runs`, query as never),
@@ -686,8 +731,14 @@ export const caseApi = {
     requirementId?: number | null
     versionId?: number | null
     cases: AdoptCaseItem[]
+    /** AI 执行记录号：与 cases 构成后端幂等键，双击/重试不重复建用例 */
+    recordId?: number
   }) =>
-    post<{ created: Array<{ id: number; caseNo: string }>; count: number }>(
+    post<{
+      created: Array<{ id: number; caseNo: string; origin?: string }>
+      count: number
+      revision: { total: number; ai: number; aiEdited: number; manual: number; revisionRate: number }
+    }>(
       '/test-cases/adopt',
       body,
     ),
@@ -778,6 +829,7 @@ export const knowledgeApi = {
     mode: 'kb' | 'llm' | 'hybrid'
     sessionId?: number | null
     attachmentIds?: string[]
+    projectId?: number | null
   }) =>
     postLong<KnowledgeAnswer>('/knowledge/ask', body),
   /** 问答助手历史：默认最近一条会话，页面挂载时回放，换菜单/重启后不丢问答。 */
@@ -830,20 +882,23 @@ export const knowledgeApi = {
   listArticles: (query: Record<string, unknown> = {}) =>
     get<PagePayload<KnowledgeArticle>>('/knowledge/articles', query as never),
   exportArticlesUrl: (query: Record<string, unknown>) => exportUrl('knowledge/articles/export', query),
-  getArticle: (id: number) => get<KnowledgeArticle>(`/knowledge/articles/${id}`),
+  getArticle: (id: number) => get<KnowledgeArticle>(`/knowledge/articles/${id}${projectQuery()}`),
   updateArticle: (id: number, body: Record<string, unknown>) =>
     put<KnowledgeArticle>(`/knowledge/articles/${id}`, body),
   removeArticle: (id: number) => del(`/knowledge/articles/${id}`),
   revokeArticle: (id: number) => post(`/knowledge/articles/${id}/revoke`),
   restoreArticle: (id: number) => post(`/knowledge/articles/${id}/restore`),
-  listVersions: (id: number) => get<KnowledgeVersion[]>(`/knowledge/articles/${id}/versions`),
+  listVersions: (id: number) =>
+    get<KnowledgeVersion[]>(`/knowledge/articles/${id}/versions${projectQuery()}`),
   getVersion: (id: number, version: number) =>
-    get<KnowledgeVersion>(`/knowledge/articles/${id}/versions/${version}`),
+    get<KnowledgeVersion>(`/knowledge/articles/${id}/versions/${version}${projectQuery()}`),
   diffVersions: (id: number, from: number, to: number) =>
-    get(`/knowledge/articles/${id}/diff`, { from, to }),
+    get(`/knowledge/articles/${id}/diff`, {
+      from, to, ...(getRequestProjectId() ? { projectId: getRequestProjectId() } : {}),
+    }),
   reviewVersion: (id: number, version: number, action: 'approve' | 'reject', comment = '') =>
     post(`/knowledge/articles/${id}/versions/${version}/review`, { action, comment }),
-  listRefs: (id: number) => get<KnowledgeRef[]>(`/knowledge/articles/${id}/refs`),
+  listRefs: (id: number) => get<KnowledgeRef[]>(`/knowledge/articles/${id}/refs${projectQuery()}`),
   /** GAP-42：提升为全局知识，保留来源项目。 */
   promoteArticle: (id: number, operator = '') =>
     post(`/knowledge/articles/${id}/promote`, { operator }),
@@ -866,6 +921,24 @@ export const knowledgeApi = {
   migrateStorage: (body: Record<string, unknown>) =>
     postLong<KnowledgeMigrateResult>('/knowledge/storage/migrate', body),
   reindex: () => postLong<KnowledgeReindexResult>('/knowledge/reindex'),
+  /** 本地知识池：列表 / 运行状态 / 增删改 / 建索引 / 加载释放 / 设置项（资料不出本机，不开放 MCP）。 */
+  pools: () => get<{ items: KnowledgePool[]; total: number }>('/knowledge/pools'),
+  poolCreate: (body: { name: string; rootPath: string; modalities?: string; enabled?: boolean }) =>
+    post<KnowledgePool>('/knowledge/pools', body),
+  poolUpdate: (
+    id: number,
+    body: { rootPath?: string; modalities?: string; enabled?: boolean },
+  ) => request<KnowledgePool>(`/knowledge/pools/${id}`, { method: 'PATCH', body }),
+  poolDelete: (id: number) => del<{ id: number; deleted: boolean }>(`/knowledge/pools/${id}`),
+  poolIndex: (id: number) => post<KnowledgePool>(`/knowledge/pools/${id}/index`),
+  poolClear: (id: number) => post<KnowledgePool>(`/knowledge/pools/${id}/clear`),
+  poolRuntime: () => get<KnowledgePoolRuntime>('/knowledge/pools/runtime'),
+  poolLoad: (id: number) => post<KnowledgePoolLoaded>(`/knowledge/pools/${id}/load`),
+  poolRelease: (id: number) => post<KnowledgePoolReleased>(`/knowledge/pools/${id}/release`),
+  poolReleaseAll: () => post<{ released: number; runtime: KnowledgePoolRuntime }>('/knowledge/pools/release-all'),
+  poolSettings: () => get<KnowledgePoolSettingsPayload>('/knowledge/pools/settings'),
+  updatePoolSettings: (settings: Partial<KnowledgePoolSettings>) =>
+    put<KnowledgePoolSettingsPayload>('/knowledge/pools/settings', { settings }),
 }
 
 /** 测试报告。 */
@@ -898,6 +971,10 @@ export const reportApi = {
   insertTrend: (id: number, body: { granularity: 'day' | 'week'; periods?: number }) =>
     post<{ reportId: number; items: ReportItem[] }>(`/reports/${id}/trend-item`, body),
   generate: (body: Record<string, unknown>) => post<Report>('/reports/generate', body),
+  templates: () =>
+    get<Array<{ id: number; name: string; sections: string[]; isDefault: boolean }>>(
+      '/reports/templates',
+    ),
   adopt: (body: Record<string, unknown>) => post<Report>('/reports/adopt', body),
   /** GAP-42：当前项目可插入的片段（本项目 + 全局）。 */
   fragments: (projectId: number, scope: 'available' | 'mine' | 'global' = 'available', keyword = '') =>
@@ -950,6 +1027,8 @@ export const labApi = {
     title?: string
     moduleId?: number
     versionId?: number
+    /** AI 执行记录号：与 target 构成后端幂等键，重复采纳直接回传首次结果 */
+    recordId?: number
   }) => post<{ target: string; id: number; title: string }>('/lab/output/adopt', body),
   /** 把能力产出导出成 Excel（用例类能力）；失败时抛业务错误。 */
   exportOutput: (body: {
@@ -982,6 +1061,8 @@ export const labApi = {
     moduleId?: number | null
     projectId?: number | null
     topK?: number
+    /** 接力执行：第二步起由「上一步产出」填充白名单变量，不再报这些字段缺失 */
+    chain?: boolean
   }) => post<PreflightResult>('/lab/preflight', body),
   /** 多入口顺序执行：父任务 + 子任务 + 步骤轨迹。 */
   compositeRun: (body: {
@@ -994,9 +1075,23 @@ export const labApi = {
     title?: string
     sessionId?: number | null
     profileId?: number | null
+    projectId?: number | null
     moduleId?: number | null
     continueOnError?: boolean
-  }) => postLong<PipelineResult>('/lab/composite/run', body),
+    /** 接力执行：第二步起用上一步产出填白名单变量（手填优先） */
+    chain?: boolean
+    /** 只重跑失败步：复用该父任务里已成功步骤的产出，只执行失败/跳过的步骤 */
+    retryOf?: number
+    /** 长任务范式：true 时入队并返回任务号，前端轮询任务详情拿进度与结果 */
+    async?: boolean
+    /** 路由出处：落进执行记录，产物页能回答「这一步是谁选的（模型/兜底/手选）」 */
+    route?: Array<{
+      capability: string
+      score?: number
+      reason?: string
+      source?: 'ai' | 'fallback' | 'manual' | ''
+    }>
+  }) => postLong<PipelineResult | { queued: boolean; task: QueueTask }>('/lab/composite/run', body),
   /** 停止本机正在跑的顺序执行；当前步骤结束后生效。 */
   compositeCancel: (body: { sessionId?: number | null } = {}) =>
     post<{ cancelled: number }>('/lab/composite/cancel', body),
@@ -1012,21 +1107,79 @@ export const labApi = {
     versionId?: number | null
     /** 去重口径：null/缺省跟随功能点配置，mark=仅标记，increment=摘除完全重复。 */
     dedupMode?: 'mark' | 'increment' | null
-  }) => postLong<PipelineRun>('/lab/pipeline/runs', body),
+    /** 长任务范式：true 时入队并返回任务号，前端轮询任务详情 */
+    async?: boolean
+  }) => post<PipelineRun | { queued: boolean; task: QueueTask }>('/lab/pipeline/runs', body),
   /** 按项目列流水线运行。 */
-  pipelineRuns: (projectId: number, query: { status?: string; pageNum?: number; pageSize?: number } = {}) =>
-    get<PipelineRunList>('/lab/pipeline/runs', { projectId, ...query } as never),
+  pipelineRuns: (
+    projectId: number,
+    query: {
+      status?: string
+      requirementId?: number
+      clarificationSynced?: boolean
+      pageNum?: number
+      pageSize?: number
+    } = {},
+  ) => get<PipelineRunList>('/lab/pipeline/runs', { projectId, ...query } as never),
   /** 运行详情：步骤、门禁、评审、采纳结论与全部产物。 */
   pipelineRun: (id: number, projectId: number) =>
     get<PipelineRun>(`/lab/pipeline/runs/${id}`, { projectId } as never),
   /** 人工评审：approved 才能采纳。 */
-  reviewPipelineRun: (id: number, body: { decision: 'approved' | 'rejected'; comment?: string }) =>
-    post<PipelineRun>(`/lab/pipeline/runs/${id}/review`, body),
+  reviewPipelineRun: (
+    id: number,
+    projectId: number,
+    body: { decision: 'approved' | 'rejected'; comment?: string },
+  ) => post<PipelineRun>(`/lab/pipeline/runs/${id}/review`, { projectId, ...body }),
   /** 评审通过后采纳：测试点物化进模块树、草稿转正式用例；给 caseIndexes 只采纳勾选草稿。 */
-  adoptPipelineRun: (id: number, body: { caseIndexes?: number[] } = {}) =>
-    post<PipelineRun>(`/lab/pipeline/runs/${id}/adopt`, body),
+  adoptPipelineRun: (
+    id: number,
+    projectId: number,
+    body: { caseIndexes?: number[]; testpointKeys?: string[] } = {},
+  ) => post<PipelineRun>(`/lab/pipeline/runs/${id}/adopt`, { projectId, ...body }),
   /** 取消运行中的流水线。 */
-  cancelPipelineRun: (id: number) => post<PipelineRun>(`/lab/pipeline/runs/${id}/cancel`, {}),
+  cancelPipelineRun: (id: number, projectId: number) =>
+    post<PipelineRun>(`/lab/pipeline/runs/${id}/cancel`, { projectId }),
+  /** 逐条判定评审意见：认可 / 有异议 / 豁免（豁免必填理由）。 */
+  savePipelineReviewItems: (
+    id: number,
+    projectId: number,
+    items: Array<{ id: string; decision: string; note?: string }>,
+  ) => post<PipelineRun>(`/lab/pipeline/runs/${id}/review-items`, { projectId, items }),
+  /** 保存待确认问题与验收标准的处理（全量回传，支持人工补充条目）。 */
+  savePipelineClarifications: (
+    id: number,
+    projectId: number,
+    body: {
+      questions?: Array<Record<string, unknown>>
+      criteria?: Array<Record<string, unknown>>
+    },
+  ) => put<PipelineRun>(`/lab/pipeline/runs/${id}/clarifications`, { projectId, ...body }),
+  /** 把已澄清的问题与已勾选的验收标准回写需求正文。 */
+  syncPipelineClarifications: (id: number, projectId: number) =>
+    post<PipelineRun>(`/lab/pipeline/runs/${id}/clarifications/sync`, { projectId }),
+  /** 用例草稿行内编辑与人工补一条（全量回传，服务端按原始快照打来源标签）。 */
+  savePipelineDrafts: (id: number, projectId: number, cases: PipelineCaseDraft[]) =>
+    put<PipelineRun>(`/lab/pipeline/runs/${id}/drafts`, { projectId, cases }),
+  /** 覆盖门禁阻断后放行：写理由、留审计，运行回到待审核。 */
+  waivePipelineGate: (id: number, projectId: number, reason: string) =>
+    post<PipelineRun>(`/lab/pipeline/runs/${id}/gate/waive`, { projectId, reason }),
+  /** 带修订重跑：默认沿用上一轮评审结论与人工判定，只重跑测试点与用例生成。 */
+  rerunPipelineRun: (
+    id: number,
+    projectId: number,
+    body: {
+      reuseRevisions?: boolean
+      gateMode?: 'warn' | 'block'
+      dedupMode?: 'mark' | 'increment' | null
+      profileId?: number | null
+      async?: boolean
+    } = {},
+  ) => post<PipelineRun | { queued: boolean; task: QueueTask }>(
+    `/lab/pipeline/runs/${id}/rerun`, { projectId, ...body },
+  ),
+  /** 两轮运行差异：草稿增改删 + 测试点增删 + 人工介入程度。 */
+  pipelineDiff: (id: number, projectId: number, compareTo: number) =>
+    get<PipelineRunDiff>(`/lab/pipeline/runs/${id}/diff`, { projectId, compareTo } as never),
   prompt: (code: string) => get<PromptTemplate>(`/lab/prompts/${encodeURIComponent(code)}`),
   /** 保存自定义正文：存进库并覆盖磁盘默认模板。 */
   savePrompt: (code: string, text: string) =>
@@ -1215,6 +1368,11 @@ export const testDataApi = {
     `/api/v1/test-data/samples/${id}/download?projectId=${projectId}&format=${format}`,
   removeSample: (id: number, projectId: number) =>
     del(`/test-data/samples/${id}?projectId=${projectId}`),
+  cleanupPreview: (projectId: number) =>
+    get<{ list: Array<{ id: number; name: string; expiresAt: string }> }>(
+      '/test-data/samples/cleanup-preview',
+      { projectId },
+    ),
   cleanupSamples: (projectId: number) =>
     post<{ removed: Array<{ id: number; name: string }>; count: number }>(
       '/test-data/samples/cleanup',
@@ -1317,6 +1475,11 @@ export const retentionApi = {
   bundle: (id: number) => get<ArchiveBundleDetail>(`/retention/archives/${id}`),
   original: (id: number, refId: number) =>
     get<{ original: Record<string, unknown> }>(`/retention/archives/${id}/items/${refId}`),
+  restoreBundle: (id: number) =>
+    post<{ restored: number; skipped: number; reason: string }>(
+      `/retention/archives/${id}/restore`,
+      {},
+    ),
   removeBundle: (id: number) => del(`/retention/archives/${id}`),
 }
 
@@ -1401,6 +1564,18 @@ export const updateApi = {
   config: () => get<SystemConfigItem[]>('/settings/config'),
   updateConfig: (items: Array<{ key: string; value: string; valueType?: string }>) =>
     put('/settings/config', { items }),
+  /** 恢复默认：删除该范围的配置键，回落到后端内置默认值；返回被删掉的键名。 */
+  resetSettings: (scope: string) =>
+    post<{ scope: string; removed: string[] }>(`/settings/reset/${scope}`),
+  /** 模型档案单价恢复默认：全部档案单价清零、币种回落 CNY。 */
+  resetProfilePrices: () =>
+    post<{ scope: string; updated: number }>('/settings/ai/profiles/reset-prices'),
+  /** 外发脱敏规则：当前生效集 + 内置默认；default 取内置默认，供「恢复默认」预览。 */
+  maskRules: (params: { default?: boolean } = {}) =>
+    get<MaskRulesResult>('/settings/mask-rules', params.default ? { default: 1 } : {}),
+  /** 保存脱敏规则定制；reset 为 true 时清掉定制回到内置默认。 */
+  saveMaskRules: (body: { rules?: MaskRuleItem[]; reset?: boolean }) =>
+    put<MaskRulesResult>('/settings/mask-rules', body),
   /** 首页卡片布局：固定区 + 可定制区，含每张卡的显隐与顺序；default 取服务端默认排布。 */
   homeCards: (params: { default?: boolean } = {}) =>
     get<{ list: HomeCardItem[] }>('/settings/home-cards', params.default ? { default: 1 } : {}),
@@ -1466,11 +1641,19 @@ export const updateApi = {
     post<AppDriverProbeResult>('/settings/app-driver/probe', body),
   /** MCP 服务端设置：开关、写权限、令牌与工具清单。 */
   mcpSettings: () => get<McpSettings>('/settings/mcp'),
-  saveMcpSettings: (body: { enabled?: boolean; allowWrite?: boolean }) =>
-    put<McpSettings>('/settings/mcp', body),
-  /** 生成或轮换 MCP 令牌：响应里只带一次明文 token。 */
-  rotateMcpToken: () =>
-    post<{ token: string; tokenPreview: string; id: number; rotated: boolean }>('/settings/mcp/token'),
+  saveMcpSettings: (body: {
+    enabled?: boolean
+    allowWrite?: boolean
+    allowExecute?: boolean
+    allowProductionExecute?: boolean
+    rateLimitPerMin?: number
+  }) => put<McpSettings>('/settings/mcp', body),
+  /** 生成或轮换 MCP 令牌：响应里只带一次明文 token；projectIds 为空 = 全部项目。 */
+  rotateMcpToken: (projectIds: number[] = []) =>
+    post<{ token: string; tokenPreview: string; id: number; rotated: boolean; projectScope: number[] }>(
+      '/settings/mcp/token',
+      { projectIds },
+    ),
   /** 停用/启用/删除历史令牌，响应都是最新的 MCP 设置。 */
   disableMcpToken: (id: number) => post<McpSettings>(`/settings/mcp/tokens/${id}/disable`),
   enableMcpToken: (id: number) => post<McpSettings>(`/settings/mcp/tokens/${id}/enable`),

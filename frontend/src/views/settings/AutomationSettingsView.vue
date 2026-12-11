@@ -10,7 +10,10 @@
     <div class="panel panel-pad settings-block">
       <div class="settings-block__head">
         <h3>Python 解释器</h3>
-        <el-button type="primary" size="small" :loading="saving" :disabled="configLoading" @click="save">保存</el-button>
+        <div class="settings-block__actions">
+          <el-button size="small" :loading="restoringPython" :disabled="configLoading" @click="restorePython">恢复默认</el-button>
+          <el-button type="primary" size="small" :loading="saving" :disabled="configLoading" @click="save">保存</el-button>
+        </div>
       </div>
       <p class="muted settings-block__hint">
         Web 自动化、App 自动化、接口自动化三类用例都由这个解释器执行。
@@ -54,7 +57,7 @@
         <el-table-column label="解释器" min-width="320">
           <template #default="scope">
             <div class="text-mono">{{ scope.row.path }}</div>
-            <div class="muted">Python {{ scope.row.version }} · 来源：{{ scope.row.source }}</div>
+            <div class="muted">Python {{ scope.row.version }} · 来源：{{ interpreterSourceText(scope.row.source) }}</div>
           </template>
         </el-table-column>
         <el-table-column label="框架依赖" width="150">
@@ -88,7 +91,10 @@
     <div class="panel panel-pad settings-block">
       <div class="settings-block__head">
         <h3>App 自动化框架</h3>
-        <el-button type="primary" size="small" :loading="saving" :disabled="configLoading" @click="save">保存</el-button>
+        <div class="settings-block__actions">
+          <el-button size="small" :loading="restoringApp" :disabled="configLoading" @click="restoreApp">恢复默认</el-button>
+          <el-button type="primary" size="small" :loading="saving" :disabled="configLoading" @click="save">保存</el-button>
+        </div>
       </div>
       <p class="muted settings-block__hint">
         App 自动化按平台分两套框架：iOS 与 Android 用 Appium，鸿蒙（HOS）用 Hypium。
@@ -194,6 +200,7 @@ import { Back, CopyDocument } from '@element-plus/icons-vue'
 import RouteSubNav from '@/components/RouteSubNav.vue'
 import { EXEC_TABS } from '@/router/subnav'
 import { automationApi, settingsApi } from '@/api'
+import { useRestoreDefaults } from '@/composables/useRestoreDefaults'
 import type {
   AutomationFrameworkRuntime,
   AutomationInterpreters,
@@ -222,6 +229,12 @@ const switching = ref('')
 const runtime = ref<AutomationRuntime | null>(null)
 const interpreters = ref<AutomationInterpreters | null>(null)
 let configLoadVersion = 0
+
+/** 两组分别恢复：解释器（含默认超时）与 App 框架命令行互不影响。 */
+const { restoring: restoringPython, restore: restorePython } =
+  useRestoreDefaults('automation-python', load, 'Python 解释器设置')
+const { restoring: restoringApp, restore: restoreApp } =
+  useRestoreDefaults('automation-app', load, 'App 自动化框架设置')
 
 /** App 自动化的两套框架：iOS / Android 走 Appium，鸿蒙走 Hypium。 */
 const appFrameworks = computed(() =>
@@ -343,6 +356,16 @@ function copyCommand(text: string): void {
     () => ElMessage.success('命令已复制'),
     () => ElMessage.warning('复制失败，请手动选择命令'),
   )
+}
+
+/** 解释器来源：后端返回 PATH / Python Launcher 等标识，页面上补成中文。 */
+const INTERPRETER_SOURCE_LABELS: Record<string, string> = {
+  PATH: '系统 PATH',
+  'Python Launcher': 'Python 启动器',
+}
+
+function interpreterSourceText(value: string): string {
+  return INTERPRETER_SOURCE_LABELS[value] ?? value
 }
 
 /** 体检结果补上「缺哪些包」的易读字段，避免模板里反复拼。 */

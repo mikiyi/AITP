@@ -23,12 +23,16 @@ export interface AssistantChatItem {
   question?: string
   refs?: AssistantRef[]
   egressWarning?: string
+  /** 本地知识池降级提示：索引缺失/换机/口令错时告诉用户「本次只引用了正式库」 */
+  poolWarning?: string
   answeredAt?: string
   /** 本次回答的外发脱敏结果 */
   mask?: MaskInfo
   /** 思考过程展示态（瞬态缓存 / opt-in 已保存 / 历史回放） */
   thinking?: AssistantThinking
   submitState?: 'idle' | 'submitting' | 'submitted'
+  /** 流式启动/中断失败：气泡收尾为失败态并提供重试入口 */
+  failed?: boolean
   meta?: {
     mode: AssistantMode
     modeLabel: string

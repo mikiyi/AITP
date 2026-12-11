@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..ai.capability_codes import label_of
 from ..common.pagination import MAX_PAGE_SIZE, Page, RowDict, build_page
 from .base import BaseRepository, loads
+
+
+def _excerpt(text: str, limit: int = 200) -> str:
+    """列表态只给前 N 字摘要：原文太大不回传，详情/回看走 full=True。"""
+    clean = re.sub(r"\s+", " ", text or "").strip()
+    return clean[:limit]
 
 
 def mask_of(raw: Any) -> dict[str, Any]:
@@ -97,6 +104,21 @@ class AIRecordRepository(BaseRepository):
         row["usage"] = loads(row.pop("usage_json", None), {}) or {}
         row["steps"] = loads(row.pop("steps_json", None), []) or []
         row["mask"] = mask_of(loads(row.pop("mask_json", None), {}))
+        # 已完成的采纳目标：深链/刷新时前端据此还原「已采纳」禁用态。
+        # payload_json = '{}' 是 claim_adoption 的处理中占位，不能算已采纳。
+        adoption_rows = self.conn.execute(
+            "SELECT target, payload_json, updated_at FROM biz_ai_record_adoption"
+            " WHERE record_id = ? AND payload_json != '{}' ORDER BY updated_at, id",
+            (pk,),
+        ).fetchall()
+        row["adoptions"] = [
+            {
+                "target": str(item["target"]),
+                "payload": loads(item["payload_json"], {}) or {},
+                "updatedAt": item["updated_at"],
+            }
+            for item in adoption_rows
+        ]
         return row
 
     def decorate(self, row: RowDict, *, full: bool = False) -> dict[str, Any]:
@@ -116,7 +138,7 @@ class AIRecordRepository(BaseRepository):
             "capabilityLabel": label_of(capability) if not stored_label or stored_label == capability else stored_label,
             "model": row.get("model"),
             "summary": row.get("summary"),
-            "outputText": str(row.get("output_text") or "") if full else "",
+            "outputText": str(row.get("output_text") or "") if full else _excerpt(str(row.get("output_text") or "")),
             "evidence": row.get("evidence") or loads(row.get("evidence_json"), []) or [],
             "missing": row.get("missing") or loads(row.get("missing_json"), []) or [],
             "risks": row.get("risks") or loads(row.get("risk_json"), []) or [],
@@ -136,6 +158,8 @@ class AIRecordRepository(BaseRepository):
             "context": row.get("context") or loads(row.get("context_json"), {}) or {},
             "schema": row.get("schema") or loads(row.get("schema_json"), {}) or {},
             "dedup": row.get("dedup") or loads(row.get("dedup_json"), {}) or {},
+            # 详情接口会先在 get_detail 里补 adoptions；列表复用 decorate 时这里是空数组，不产生额外查询
+            "adoptions": row.get("adoptions") or [],
             "cost": _cost_of(row),
             "createdAt": row.get("created_at"),
             "updatedAt": row.get("updated_at"),

@@ -73,7 +73,7 @@ BUG_REPLY = """# 现象归纳
 """
 
 #: 功能点候选里要指到的模块（种子数据里的「支付回调」）
-MOCK_MODULE: dict[str, Any] = {"id": 0, "path": ""}
+MOCK_MODULE: dict[str, Any] = {"id": 0, "path": "", "projectId": 0}
 
 #: mock 里回给回归清单能力的产出物：严格 JSON 数组
 REGRESSION_REPLY: list[dict[str, str]] = [
@@ -211,12 +211,13 @@ def build_app(workdir: pathlib.Path) -> Flask:
         seed(conn)
         conn.commit()
         row = conn.execute(
-            "SELECT id, name FROM biz_module WHERE name = ? AND is_deleted = 0",
+            "SELECT id, name, project_id FROM biz_module WHERE name = ? AND is_deleted = 0",
             ("支付回调",),
         ).fetchone()
         if row:
             MOCK_MODULE["id"] = int(row["id"])
             MOCK_MODULE["path"] = str(row["name"])
+            MOCK_MODULE["projectId"] = int(row["project_id"])
     finally:
         conn.close()
 
@@ -306,7 +307,11 @@ def wait_task(client: Any, task_id: int, timeout: float = 90.0) -> dict[str, Any
 
 def check_routing(client: Any) -> None:
     """路由顺序：模型可用时按分数排序，模型不可用时关键词兜底给出同样的首位能力。"""
-    result = data_of(client, "POST", "/api/v1/lab/route", {"text": "支付回调重复推送导致金额翻倍"})
+    # 功能点路由跟着项目走：不给项目就不做功能点匹配，所以这里显式带 projectId
+    result = data_of(client, "POST", "/api/v1/lab/route", {
+        "text": "支付回调重复推送导致金额翻倍",
+        "projectId": MOCK_MODULE["projectId"],
+    })
     routes = result.get("capabilityRoutes") or []
     check("路由走的是模型结果", result.get("source") == "ai", str(result.get("source")))
     check("路由首位是缺陷分析", bool(routes) and routes[0].get("capability") == "bug_analysis",
@@ -377,7 +382,9 @@ def check_record(client: Any, run_result: dict[str, Any]) -> int:
 
 def check_review(client: Any, record_id: int) -> None:
     """人工复核结论落库，并留审计。"""
+    # 走查里的 AI 记录没有项目归属，但写接口要求显式项目上下文才能进入归属校验。
     result = data_of(client, "POST", f"/api/v1/ai-records/{record_id}/review", {
+        "projectId": 1,
         "status": "approved",
         "note": "已人工核对幂等键方案，采纳",
     })
@@ -386,7 +393,8 @@ def check_review(client: Any, record_id: int) -> None:
     check("复核备注保留", "幂等键" in str(detail.get("reviewNote") or ""), str(detail)[:160])
     check("复核时间落库", bool(detail.get("reviewedAt")), str(detail)[:160])
 
-    bad = call(client, "POST", f"/api/v1/ai-records/{record_id}/review", {"status": "whatever"})
+    bad = call(client, "POST", f"/api/v1/ai-records/{record_id}/review",
+               {"projectId": 1, "status": "whatever"})
     check("非法复核状态被拒", bad.get("code") == ErrorCode.PARAM_ERROR, str(bad)[:160])
 
     audits = data_of(client, "GET", "/api/v1/settings/audit-logs?action=review")
@@ -445,6 +453,9 @@ def check_preflight(client: Any) -> None:
           str([item.get("role") for item in tasks]))
     check("预检给出执行顺序", bool(result.get("order")), str(result.get("order")))
     check("预检认为模型可用", bool(result.get("modelReady")), str(result)[:200])
+    # 只说「模型可用」看不出用的是哪个档案：标签要能落到具体模型
+    check("预检给出可读模型标签", bool(str(result.get("modelLabel") or "").strip()),
+          str(result.get("modelLabel")))
     check("预检给出整体完整度",
           isinstance(result.get("overallCompleteness"), (int, float)), str(result)[:200])
 
@@ -486,8 +497,13 @@ def check_preflight(client: Any) -> None:
 
 def check_composite(client: Any) -> None:
     """P0-2 多入口顺序执行：父任务 + 子任务 + 步骤轨迹。"""
+    project = data_of(client, "POST", "/api/v1/projects", {
+        "code": "WT-COMP-PROJ", "name": "顺序执行归属项目",
+    })
+    project_id = int(project["id"])
     result = data_of(client, "POST", "/api/v1/lab/composite/run", {
         "title": "走查-需求到缺陷",
+        "projectId": project_id,
         "steps": [
             {
                 "capability": "requirement_confirm",
@@ -510,6 +526,12 @@ def check_composite(client: Any) -> None:
             },
         ],
         "continueOnError": True,
+        # 路由出处：产物页要能回答「这一步是谁选的」
+        "route": [
+            {"capability": "requirement_confirm", "score": 0.9,
+             "reason": "文本提到需求", "source": "fallback", "extra": "不该落库" * 200},
+            {"capability": "bug_analysis", "score": 0.8, "reason": "文本提到回调", "source": "ai"},
+        ],
     })
     steps = result.get("steps") or []
     check("顺序执行返回父任务", int(result.get("parentTaskId") or 0) > 0, str(result)[:200])
@@ -524,8 +546,29 @@ def check_composite(client: Any) -> None:
     check("每步都带模型与耗时",
           all(item.get("model") and item.get("latencyMs") is not None for item in steps),
           str(steps)[:240])
+    check("步骤轨迹带可读模型标签",
+          all(str(item.get("modelLabel") or "").strip() for item in steps),
+          str([item.get("modelLabel") for item in steps]))
     check("父任务汇总产出非空", bool(str(result.get("output") or "").strip()), str(result)[:200])
     check("父任务落了汇总记录", int(result.get("parentRecordId") or 0) > 0, str(result)[:200])
+
+    # 产物归属：顺序执行的记录必须能被 projectId 过滤到，否则待审池/统计看不到
+    scoped = data_of(client, "GET", f"/api/v1/ai-records?projectId={project_id}&pageSize=50")
+    scoped_ids = {int(item["id"]) for item in (scoped.get("list") or [])}
+    check("顺序执行产物带项目归属",
+          all(int(item.get("recordId") or 0) in scoped_ids for item in steps),
+          f"records={sorted(scoped_ids)[:10]} steps={[item.get('recordId') for item in steps]}")
+
+    # 路由出处：记录详情要能看出这一步是模型判断还是关键词兜底
+    detail = data_of(client, "GET", f"/api/v1/ai-records/{steps[0]['recordId']}")
+    saved_route = detail.get("route") or []
+    check("执行记录落了路由出处",
+          bool(saved_route) and saved_route[0].get("capability") == "requirement_confirm",
+          str(saved_route)[:200])
+    check("路由出处带来源标记",
+          any(item.get("source") == "fallback" for item in saved_route), str(saved_route)[:200])
+    check("路由出处丢掉多余字段",
+          all("extra" not in item for item in saved_route), str(saved_route)[:200])
 
     trajectory = data_of(client, "GET",
                          f"/api/v1/lab/tasks/{result['parentTaskId']}/trajectory")
@@ -545,9 +588,187 @@ def check_composite(client: Any) -> None:
     })
     check("未知能力被拦下", bad.get("code") == ErrorCode.PARAM_ERROR, str(bad)[:200])
 
+    # 接力执行：第二步的白名单字段由第一步产出自动填充；关掉开关仍按缺必填拦下
+    chained = data_of(client, "POST", "/api/v1/lab/composite/run", {
+        "title": "走查-接力执行",
+        "projectId": project_id,
+        "chain": True,
+        "steps": [
+            {
+                "capability": "requirement_confirm",
+                "name": "需求评审",
+                "variables": {
+                    "requirement": "支付回调重复推送要保证只入账一次",
+                    "projectName": "走查项目",
+                },
+            },
+            {
+                "capability": "case_review",
+                "name": "用例评审",
+                "variables": {"criteria": "覆盖正常与异常"},
+            },
+        ],
+    })
+    chained_steps = chained.get("steps") or []
+    check("接力执行两步都跑通",
+          len(chained_steps) == 2
+          and all(item.get("status") == "success" for item in chained_steps),
+          str(chained_steps)[:240])
+    chained_traj = data_of(client, "GET",
+                           f"/api/v1/lab/tasks/{chained['parentTaskId']}/trajectory")
+    second_step = [
+        item for item in chained_traj.get("steps") or [] if int(item.get("stepOrder") or 0) == 2
+    ]
+    check("接力执行把上一步产出填进白名单字段",
+          bool(second_step) and "requirement=" in str(second_step[0].get("inputSummary") or ""),
+          str(second_step)[:240])
 
-def check_entry(client: Any) -> None:
-    """P0-3 编排入口：草稿 → 发布 → 按工作流运行。"""
+    manual = data_of(client, "POST", "/api/v1/lab/composite/run", {
+        "title": "走查-接力不覆盖手填",
+        "projectId": project_id,
+        "chain": True,
+        "steps": [
+            {
+                "capability": "requirement_confirm",
+                "name": "需求评审",
+                "variables": {
+                    "requirement": "上游需求原文",
+                    "projectName": "走查项目",
+                },
+            },
+            {
+                "capability": "case_review",
+                "name": "用例评审",
+                "variables": {"criteria": "覆盖正常与异常", "requirement": "手填需求优先"},
+            },
+        ],
+    })
+    manual_traj = data_of(client, "GET",
+                          f"/api/v1/lab/tasks/{manual['parentTaskId']}/trajectory")
+    manual_second = [
+        item for item in manual_traj.get("steps") or [] if int(item.get("stepOrder") or 0) == 2
+    ]
+    check("接力执行不覆盖用户手填值",
+          bool(manual_second)
+          and "手填需求优先" in str(manual_second[0].get("inputSummary") or ""),
+          str(manual_second)[:240])
+
+    no_chain = call(client, "POST", "/api/v1/lab/composite/run", {
+        "projectId": project_id,
+        "steps": [
+            {
+                "capability": "requirement_confirm",
+                "variables": {"requirement": "上游需求原文", "projectName": "走查项目"},
+            },
+            {"capability": "case_review", "variables": {"criteria": "覆盖正常与异常"}},
+        ],
+    })
+    check("关掉接力时第二步缺必填仍被拦下",
+          no_chain.get("code") == ErrorCode.PARAM_ERROR, str(no_chain)[:200])
+
+    # 接力白名单随能力卡下发：前端据此跳过「必然会被补齐」的必填校验
+    cards = cast("list[dict[str, Any]]", data_of(client, "GET", "/api/v1/lab/capabilities"))
+    case_card: dict[str, Any] = next(
+        (item for item in cards if item.get("code") == "case_generation"), {}
+    )
+    check("能力卡暴露接力白名单",
+          "requirement" in (case_card.get("upstreamVariables") or []),
+          str(case_card.get("upstreamVariables")))
+
+    # 异步执行：入队返回任务号，进度按步数推进，终态结果带轨迹（R20）
+    queued = data_of(client, "POST", "/api/v1/lab/composite/run", {
+        "title": "走查-异步顺序执行",
+        "projectId": project_id,
+        "async": True,
+        "steps": [{
+            "capability": "requirement_confirm",
+            "name": "需求评审",
+            "variables": {"requirement": "异步执行只跑一步", "projectName": "走查项目"},
+        }],
+    })
+    check("异步顺序执行返回任务号",
+          bool(queued.get("queued")) and int((queued.get("task") or {}).get("id") or 0) > 0,
+          str(queued)[:200])
+    async_task: dict[str, Any] = {}
+    for _ in range(60):
+        async_task = data_of(client, "GET", f"/api/v1/tasks/{queued['task']['id']}")
+        if async_task.get("status") in ("success", "failed", "cancelled"):
+            break
+        time.sleep(0.5)
+    async_result = cast("dict[str, Any]", async_task.get("result") or {})
+    async_steps = cast("list[dict[str, Any]]", async_result.get("steps") or [])
+    check("异步顺序执行跑到成功终态",
+          async_task.get("status") == "success", str(async_task)[:240])
+    check("异步顺序执行进度跑满",
+          int(async_task.get("progress") or 0) == 100, str(async_task.get("progress")))
+    check("异步顺序执行结果带步骤轨迹",
+          bool(async_steps) and async_steps[0].get("status") == "success",
+          str(async_steps)[:240])
+    check("异步顺序执行结果带父任务号",
+          int(async_result.get("parentTaskId") or 0) > 0, str(async_result)[:200])
+
+    # 只重跑失败步（R27）：复用上次成功步骤的全文产出，不调模型、不重复建记录。
+    # 全成功的一次执行同样可验证复用语义（线上是「失败后点重跑」走同一条路径）。
+    retry_steps = [
+        {
+            "capability": "requirement_confirm",
+            "name": "需求评审",
+            "variables": {
+                "requirement": "支付回调重复推送要保证只入账一次",
+                "projectName": "走查项目",
+            },
+        },
+        {
+            "capability": "case_review",
+            "name": "用例评审",
+            "variables": {"criteria": "覆盖正常与异常"},
+        },
+    ]
+    reused_run = data_of(client, "POST", "/api/v1/lab/composite/run", {
+        "title": "走查-只重跑失败步",
+        "projectId": project_id,
+        "retryOf": chained["parentTaskId"],
+        "chain": True,
+        "steps": retry_steps,
+    })
+    reused_steps = reused_run.get("steps") or []
+    check("只重跑失败步复用上次成功产出",
+          len(reused_steps) == 2
+          and all(item.get("status") == "success" for item in reused_steps)
+          and all(item.get("reused") is True for item in reused_steps),
+          str(reused_steps)[:240])
+    check("复用步骤沿用上次执行记录，不新建记录",
+          not (reused_run.get("records") or [])
+          and [item.get("recordId") for item in reused_steps]
+          == [item.get("recordId") for item in chained_steps],
+          f"records={reused_run.get('records')} steps={[item.get('recordId') for item in reused_steps]}")
+    check("复用产出仍进父任务汇总",
+          bool(str(reused_run.get("output") or "").strip()), str(reused_run)[:200])
+
+    # 步骤被改过就不再复用：否则会把旧产出喂给另一条流水线
+    mismatch = call(client, "POST", "/api/v1/lab/composite/run", {
+        "projectId": project_id,
+        "retryOf": chained["parentTaskId"],
+        "steps": [retry_steps[1]],
+    })
+    check("步骤与上次不一致时拒绝只重跑失败步",
+          mismatch.get("code") == ErrorCode.PARAM_ERROR, str(mismatch)[:200])
+
+    other_project = data_of(client, "POST", "/api/v1/projects", {
+        "code": "WT-COMP-OTHER", "name": "顺序执行其它项目",
+    })
+    cross = call(client, "POST", "/api/v1/lab/composite/run", {
+        "projectId": int(other_project["id"]),
+        "retryOf": chained["parentTaskId"],
+        "chain": True,
+        "steps": retry_steps,
+    })
+    check("不能复用其它项目的执行产出",
+          cross.get("code") == ErrorCode.ILLEGAL_OPERATION, str(cross)[:200])
+
+
+def check_entry(client: Any, db_path: pathlib.Path) -> None:
+    """P0-3 编排入口：草稿 → 发布 → 按工作流运行 → 归档后禁止运行。"""
     created = data_of(client, "POST", "/api/v1/workbench/entries", {
         "code": "walkthrough-req-to-bug",
         "name": "走查-需求到缺陷",
@@ -590,6 +811,29 @@ def check_entry(client: Any) -> None:
     check("编排入口运行带回版本号", int(ran.get("entryVersion") or 0) >= 2, str(ran)[:200])
     check("编排入口按工作流跑出步骤", len(ran.get("steps") or []) == 2, str(ran)[:240])
     check("编排入口运行产生父任务", int(ran.get("parentTaskId") or 0) > 0, str(ran)[:200])
+
+    archived = data_of(client, "POST", f"/api/v1/workbench/entries/{entry_id}/archive")
+    check("编排入口归档成功", archived.get("status") == "archived", str(archived)[:200])
+    conn = get_standalone_conn(db_path)
+    try:
+        before = int(conn.execute(
+            "SELECT COUNT(*) FROM biz_ai_task WHERE task_type = 'composite'",
+        ).fetchone()[0])
+    finally:
+        conn.close()
+    denied = call(client, "POST", f"/api/v1/workbench/entries/{entry_id}/run", {
+        "variables": {"requirement": "归档后不应执行"},
+    })
+    check("已归档编排直接调运行接口被拒",
+          denied.get("code") == ErrorCode.ILLEGAL_OPERATION, str(denied)[:240])
+    conn = get_standalone_conn(db_path)
+    try:
+        after = int(conn.execute(
+            "SELECT COUNT(*) FROM biz_ai_task WHERE task_type = 'composite'",
+        ).fetchone()[0])
+    finally:
+        conn.close()
+    check("已归档编排被拒后没有新建任务", before == after, f"before={before} after={after}")
 
 
 def check_validation(client: Any) -> None:
@@ -745,7 +989,7 @@ def main() -> int:
         check_search(client)
         check_preflight(client)
         check_composite(client)
-        check_entry(client)
+        check_entry(client, workdir / "walkthrough.db")
         check_validation(client)
         check_regression_ai(client)
         check_record_four_sections(client)

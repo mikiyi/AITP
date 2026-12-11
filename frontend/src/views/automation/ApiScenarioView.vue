@@ -204,16 +204,23 @@
                 </template>
                 <template v-else>
                   <el-select v-model="step.action" style="width: 100px">
-                    <el-option v-for="a in ['navigate', 'click', 'type']" :key="a" :label="a" :value="a" />
+                    <el-option v-for="a in WEB_ACTIONS" :key="a.value" :label="a.label" :value="a.value" />
                   </el-select>
                   <el-input v-model="step.url" placeholder="URL（navigate）" style="flex: 1" />
                   <el-input v-model="step.selector" placeholder="选择器（click/type）" style="flex: 1" />
+                  <el-input
+                    v-if="step.action === 'type'"
+                    v-model="step.value"
+                    placeholder="输入文本（支持 {{var}}）"
+                    style="flex: 1"
+                  />
                 </template>
               </div>
               <div class="scenario-step__body">
                 <div v-if="step.type === 'interface'" class="scenario-step__field">
                   <span class="scenario-step__label">请求体</span>
                   <el-input v-model="step.extra['请求体']" type="textarea" :rows="2" placeholder="JSON，可用 {{var}}；留空表示无请求体" />
+                  <JsonInputTools v-model="step.extra['请求体']" />
                 </div>
                 <div v-if="step.type === 'database'" class="scenario-step__field">
                   <span class="scenario-step__label">查询语句</span>
@@ -283,12 +290,24 @@
       </p>
       <template #footer>
         <el-button @click="appDriverVisible = false">取消</el-button>
+        <el-button @click="resetAppDriver">恢复默认</el-button>
         <el-button type="primary" :loading="appDriverSaving" @click="saveAppDriver">保存</el-button>
       </template>
     </el-dialog>
 
     <!-- 执行回放 -->
     <el-dialog v-model="replayVisible" title="场景执行回放" width="900px" top="4vh" custom-class="scenario-dialog">
+      <el-alert
+        v-if="runError"
+        type="error"
+        :closable="false"
+        :title="runError"
+        show-icon
+      />
+      <div v-if="runningTask && !result" class="scenario-replay__running">
+        <span class="muted">任务 #{{ runningTask.id }} · {{ runningTask.statusLabel }}，完成后自动刷新回放</span>
+        <el-button link type="danger" :loading="cancelling" @click="cancelRun">取消执行</el-button>
+      </div>
       <div v-if="result">
         <div class="scenario-replay__summary">
           <el-tag :type="result.passed ? 'success' : 'danger'" effect="dark">{{ result.passed ? '通过' : '未通过' }}</el-tag>
@@ -364,12 +383,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Iphone, Plus, Refresh, Search } from '@element-plus/icons-vue'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
-import { apiScenarioApi, automationApi, reportApi, settingsApi, sqlScriptApi, testEnvApi } from '@/api'
+import { apiScenarioApi, automationApi, reportApi, settingsApi, sqlScriptApi, taskApi, testEnvApi } from '@/api'
 import type {
   ApiScenario,
   ApiScenarioRunRecord,
@@ -379,6 +399,7 @@ import type {
   AppDriverProbeResult,
   AppDriverSettings,
   AutomationScript,
+  QueueTask,
   SqlScript,
 } from '@/api/types'
 import { useAppStore } from '@/stores/app'
@@ -388,6 +409,13 @@ import { fetchAllPages } from '@/utils/fetchAll'
 type ScenarioType = 'web' | 'app' | 'api'
 
 /** App 步骤动作：与后端 app_scenario_service.ACTIONS 一一对应。 */
+/** 浏览器步骤动作：值走后端枚举，标签只给中文。 */
+const WEB_ACTIONS = [
+  { value: 'navigate', label: '打开页面' },
+  { value: 'click', label: '点击元素' },
+  { value: 'type', label: '输入文本' },
+] as const
+
 const APP_ACTIONS = [
   { value: 'launch', label: '启动 App' },
   { value: 'stop', label: '停止 App' },
@@ -422,6 +450,10 @@ const editorVisible = ref(false)
 const editing = ref<ApiScenario | null>(null)
 const saving = ref(false)
 const runningId = ref<number | null>(null)
+/** 异步执行中的任务与失败原因：任务号可取消，失败原因直接展示在回放弹窗。 */
+const runningTask = ref<QueueTask | null>(null)
+const runError = ref('')
+const cancelling = ref(false)
 const replayVisible = ref(false)
 const result = ref<ApiScenarioRunResult | null>(null)
 const runScenarioId = ref<number | null>(null)
@@ -553,8 +585,9 @@ async function reload(): Promise<void> {
     rows.value = all.filter((s) => (s.scenarioType ?? 'api') === activeTab.value)
     const envs = await testEnvApi.list()
     envOptions.value = (envs.list ?? []).map((e) => ({ id: e.id as number, name: e.name }))
-    const sqls = await sqlScriptApi.list({ projectId: appStore.currentProjectId, pageSize: 500 })
-    sqlScriptOptions.value = (sqls.list ?? []) as SqlScript[]
+    const sqls = await fetchAllPages((pageNum, pageSize) =>
+      sqlScriptApi.list({ projectId: appStore.currentProjectId, pageNum, pageSize }))
+    sqlScriptOptions.value = sqls as SqlScript[]
     const autos = await fetchAllPages((pageNum, pageSize) =>
       automationApi.list({ projectId: appStore.currentProjectId, pageNum, pageSize, status: 'ready' }))
     automationScriptOptions.value = autos as AutomationScript[]
@@ -606,10 +639,15 @@ async function save(): Promise<void> {
     (s.extra['接口URL'] || '').trim()
     || (s.type === 'database' && ((s.statement || '').trim() || s.dbRef))
     || (s.type === 'automation' && (s.scriptNo || '').trim())
+    || (s.type === 'browser' && (
+      s.action === 'navigate'
+        ? Boolean((s.url || '').trim())
+        : Boolean((s.selector || '').trim()) && (s.action !== 'type' || Boolean((s.value || '').trim()))
+    ))
     || (s.type === 'app' && ['wait', 'back', 'home', 'screenshot'].includes(s.action || 'launch'))
     || (s.type === 'app' && ((s.package || '').trim() || (s.target || '').trim()
       || (s.value || '').trim() || ((s.x || '').trim() && (s.y || '').trim()))))) {
-    ElMessage.warning('至少一步填写接口URL、数据库查询语句、自动化脚本或配置有效的 App 动作')
+    ElMessage.warning('至少一步填写有效内容：接口 URL、数据库语句、自动化脚本或 Web/App 动作参数')
     return
   }
   saving.value = true
@@ -631,23 +669,105 @@ async function save(): Promise<void> {
   }
 }
 
+const TERMINAL_TASK_STATUSES = ['success', 'failed', 'cancelled']
+let pollTimer: number | null = null
+
+function stopPoll(): void {
+  if (pollTimer !== null) {
+    window.clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+/** 异步任务成功后，用最新一条执行记录还原回放数据。 */
+async function loadRunResult(row: ApiScenario): Promise<void> {
+  const runsPage = await apiScenarioApi.runs(row.id, { pageSize: 2 }).catch(() => null)
+  const latest = runsPage?.list?.[0]
+  if (!latest) {
+    runError.value = '执行完成，但没有取到执行记录'
+    return
+  }
+  const summary = latest.summary ?? { runs: [] }
+  result.value = {
+    runId: latest.id,
+    runNo: latest.runNo,
+    passed: latest.passed,
+    recordCount: latest.recordCount,
+    durationMs: latest.durationMs,
+    runs: summary.runs ?? [],
+    autoBugId: summary.autoBugId ?? null,
+    autoBugDraftId: summary.autoBugDraftId ?? null,
+  }
+  prevRun.value = runsPage?.list?.[1] ?? null
+  trend.value = await apiScenarioApi.trend(row.id).catch(() => null)
+}
+
+async function pollTask(row: ApiScenario, taskId: number): Promise<void> {
+  let task: QueueTask
+  try {
+    task = await taskApi.get(taskId)
+  } catch (err) {
+    runningId.value = null
+    runError.value = err instanceof Error ? err.message : '查询执行任务失败'
+    return
+  }
+  runningTask.value = task
+  if (!TERMINAL_TASK_STATUSES.includes(task.status)) {
+    pollTimer = window.setTimeout(() => { void pollTask(row, taskId) }, 1500)
+    return
+  }
+  runningId.value = null
+  if (task.status === 'success') {
+    await loadRunResult(row)
+  } else {
+    runError.value = task.status === 'cancelled'
+      ? '执行已取消'
+      : (task.errorMessage || '执行失败')
+  }
+}
+
+async function cancelRun(): Promise<void> {
+  const task = runningTask.value
+  if (!task) return
+  cancelling.value = true
+  try {
+    await taskApi.cancel(Number(task.id))
+    ElMessage.success('已请求取消，等待任务收尾')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '取消失败')
+  } finally {
+    cancelling.value = false
+  }
+}
+
 async function run(row: ApiScenario): Promise<void> {
   if (row.status === 'disabled') {
     ElMessage.warning('场景已停用，请先启用后再执行')
     return
   }
+  stopPoll()
   runningId.value = row.id
   runScenarioId.value = row.id
+  runningTask.value = null
+  runError.value = ''
+  result.value = null
+  replayVisible.value = true
   try {
-    result.value = await apiScenarioApi.run(row.id, {})
-    replayVisible.value = true
+    const resp = await apiScenarioApi.run(row.id, { async: true })
+    if ('queued' in resp) {
+      // 走任务队列：不再卡 60s 普通请求，执行中可取消
+      runningTask.value = resp.task
+      void pollTask(row, Number(resp.task.id))
+      return
+    }
+    // 兼容服务端同步返回（异步未生效时仍能展示结果）
+    result.value = resp
     trend.value = await apiScenarioApi.trend(row.id).catch(() => null)
     const runsPage = await apiScenarioApi.runs(row.id, { pageSize: 2 }).catch(() => null)
     prevRun.value = (runsPage?.list ?? [])[1] ?? null
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '执行失败')
-  } finally {
     runningId.value = null
+    runError.value = err instanceof Error ? err.message : '执行失败'
   }
 }
 
@@ -703,6 +823,15 @@ async function probeAppDriver(): Promise<void> {
   }
 }
 
+/** App 执行配置恢复默认：只回填当前弹窗草稿（adb / 空设备 / 20 秒），保存后才落库。 */
+function resetAppDriver(): void {
+  appDriver.adbCommand = 'adb'
+  appDriver.deviceSerial = ''
+  appDriver.commandTimeout = 20
+  appProbe.value = null
+  ElMessage.info('已回填默认 App 执行配置，点「保存」后生效')
+}
+
 async function saveAppDriver(): Promise<void> {
   appDriverSaving.value = true
   try {
@@ -721,6 +850,7 @@ async function saveAppDriver(): Promise<void> {
 }
 
 onMounted(reload)
+onUnmounted(stopPoll)
 watch(() => appStore.currentProjectId, () => reload())
 </script>
 

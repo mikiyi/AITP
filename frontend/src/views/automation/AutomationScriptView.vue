@@ -85,9 +85,16 @@
           <ReferenceRefs :refs="row.refs" :used="row.referenced" />
         </template>
         <template #status="{ row }">
-          <el-tag :type="row.status === 'ready' ? 'success' : 'info'" size="small" effect="plain">
-            {{ row.status === 'ready' ? '启用' : '停用' }}
-          </el-tag>
+          <el-switch
+            :model-value="row.status === 'ready'"
+            :loading="statusBusy === row.id"
+            :disabled="statusBusy !== null && statusBusy !== row.id"
+            size="small"
+            inline-prompt
+            active-text="启用"
+            inactive-text="停用"
+            @change="(value: string | number | boolean) => toggleStatus(row, Boolean(value))"
+          />
         </template>
         <template #actions="{ row }">
           <el-button link type="primary" @click.stop="openEdit(row)">编辑</el-button>
@@ -139,7 +146,7 @@
                 {{ item.path }}（Python {{ item.version }}）
               </el-button>
             </div>
-            <el-button link type="primary" @click="router.push('/settings/automation')">
+            <el-button link type="primary" @click="router.push('/environments/automation')">
               打开解释器体检
             </el-button>
           </div>
@@ -470,7 +477,7 @@
         <el-input v-model="elementForm.name" placeholder="元素名" style="width: 140px" />
         <el-input v-model="elementForm.selector" placeholder="选择器" style="flex: 1" />
         <el-select v-model="elementForm.kind" style="width: 90px">
-          <el-option v-for="k in ['css', 'xpath', 'text', 'role']" :key="k" :label="k" :value="k" />
+          <el-option v-for="k in ELEMENT_KINDS" :key="k.value" :label="k.label" :value="k.value" />
         </el-select>
         <el-button type="primary" @click="saveElement">添加</el-button>
       </div>
@@ -478,7 +485,9 @@
         <el-table-column prop="page" label="页面" width="110" />
         <el-table-column prop="name" label="元素名" width="140" />
         <el-table-column prop="selector" label="选择器" min-width="200" show-overflow-tooltip />
-        <el-table-column prop="kind" label="类型" width="80" />
+        <el-table-column label="类型" width="110">
+          <template #default="{ row }">{{ elementKindText(row.kind) }}</template>
+        </el-table-column>
         <el-table-column label="自愈次数" width="90" align="center">
           <template #default="{ row }">{{ row.healCount ?? 0 }}</template>
         </el-table-column>
@@ -575,6 +584,7 @@ import ProdConfirmDialog from '@/components/ProdConfirmDialog.vue'
 import { automationApi, apiScenarioApi, sqlScriptApi, testEnvApi, schedulesApi } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { dateTimeText } from '@/utils/format'
+import { fetchAllPages } from '@/utils/fetchAll'
 import type {
   ApiScenario,
   AutomationCategory,
@@ -657,6 +667,18 @@ const FRAMEWORK_LABELS: Record<string, string> = {
   uiautomator2: 'UiAutomator2（Android）',
   hypium: 'Hypium（鸿蒙 HOS）',
   jmeter: 'JMeter',
+}
+
+/** 元素定位方式：值走后端枚举，下拉与列表都只展示中文。 */
+const ELEMENT_KINDS = [
+  { value: 'css', label: 'CSS 选择器' },
+  { value: 'xpath', label: 'XPath' },
+  { value: 'text', label: '文本' },
+  { value: 'role', label: 'ARIA 角色' },
+] as const
+
+function elementKindText(value: string): string {
+  return ELEMENT_KINDS.find((item) => item.value === value)?.label ?? value
 }
 
 const frameworkOptions = computed(() => {
@@ -865,6 +887,24 @@ async function confirmProdEnv(row: AutomationScript): Promise<boolean> {
 }
 
 const executingId = ref<number | null>(null)
+/** 正在切换启用/停用的脚本；接口是局部更新，只传 status。 */
+const statusBusy = ref<number | null>(null)
+
+async function toggleStatus(row: AutomationScript, enabled: boolean): Promise<void> {
+  if (statusBusy.value !== null) {
+    return
+  }
+  statusBusy.value = row.id
+  try {
+    const updated = await automationApi.update(row.id, { status: enabled ? 'ready' : 'disabled' })
+    row.status = updated.status
+    ElMessage.success(enabled ? '脚本已启用' : '脚本已停用')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '切换脚本状态失败')
+  } finally {
+    statusBusy.value = null
+  }
+}
 
 async function execute(row: AutomationScript): Promise<void> {
   if (executingId.value !== null) {
@@ -903,6 +943,10 @@ async function batchExecute(rows: Record<string, unknown>[]): Promise<void> {
   }
   const scripts = rows as unknown as AutomationScript[]
   if (!scripts.length) {
+    return
+  }
+  if (scripts.length > 20) {
+    ElMessage.warning(`一次最多批量执行 20 个脚本，当前已选 ${scripts.length} 个，请分批执行`)
     return
   }
   const prodCount = scripts.filter(
@@ -1015,7 +1059,10 @@ const sqlScriptOptions = ref<SqlScript[]>([])
 
 async function loadSqlScripts(): Promise<void> {
   try {
-    const payload = await sqlScriptApi.list({ pageSize: 100 })
+    const payload = await sqlScriptApi.list({
+      projectId: appStore.currentProjectId ?? undefined,
+      pageSize: 100,
+    })
     sqlScriptOptions.value = payload.list ?? []
   } catch {
     sqlScriptOptions.value = []
@@ -1273,12 +1320,15 @@ function onScheduleTypeChange(): void {
 }
 
 async function loadScheduleTargets(): Promise<void> {
-  const [scenarioPage, scriptPage] = await Promise.all([
-    apiScenarioApi.list({ projectId: appStore.currentProjectId, pageSize: 200 }),
-    automationApi.list({ projectId: appStore.currentProjectId, pageSize: 200 }),
+  // 调度目标下拉是全量语义：逐页取完，避免传 200 被收敛到 100 后静默少项
+  const [scenarios, scripts] = await Promise.all([
+    fetchAllPages((pageNum, pageSize) =>
+      apiScenarioApi.list({ projectId: appStore.currentProjectId, pageNum, pageSize })),
+    fetchAllPages((pageNum, pageSize) =>
+      automationApi.list({ projectId: appStore.currentProjectId, pageNum, pageSize })),
   ])
-  scheduleScenarios.value = scenarioPage.list ?? []
-  scheduleScripts.value = scriptPage.list ?? []
+  scheduleScenarios.value = scenarios
+  scheduleScripts.value = scripts
 }
 
 async function loadSchedules(): Promise<void> {

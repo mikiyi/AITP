@@ -142,6 +142,27 @@ def _merge_columns(columns: list[str] | None, defaults: tuple[str, ...]) -> list
     return merged
 
 
+#: 步骤动作键的别名：模型可能给 action / step / desc / text / operation 任一种
+_ACTION_KEYS = ("action", "step", "desc", "text", "operation")
+#: 预期结果键的别名：expected / expectedResult / verifyTarget
+_EXPECTED_KEYS = ("expected", "expectedResult", "verifyTarget")
+
+
+def _scalar(value: Any) -> str:
+    """只把标量转成文本；嵌套对象/数组不 String() 成 `[object Object]` 或 `a,b`。"""
+    if isinstance(value, (str, int, float, bool)):
+        return str(value).strip()
+    return ""
+
+
+def _first_key(value: dict[str, Any], keys: tuple[str, ...]) -> str:
+    for key in keys:
+        text = _scalar(value.get(key))
+        if text:
+            return text
+    return ""
+
+
 def _steps_text(steps: Any) -> str:
     if not isinstance(steps, list):
         return ""
@@ -150,44 +171,56 @@ def _steps_text(steps: Any) -> str:
         if isinstance(step, str):
             action, expected = step.strip(), ""
         elif isinstance(step, dict):
-            action = str(step.get("action") or step.get("step") or "").strip()
-            expected = str(step.get("expected") or "").strip()
+            action = _first_key(step, _ACTION_KEYS)
+            expected = _first_key(step, _EXPECTED_KEYS)
         else:
             continue
         if not action and not expected:
             continue
-        text = f"{index}. {action}"
+        text = f"{index}. {action or '（未识别步骤字段）'}"
         if expected:
             text += f"（预期：{expected}）"
         lines.append(text)
     return "\n".join(lines)
 
 
-def _case_values(item: dict[str, Any]) -> dict[str, str]:
+def _cell_value(value: Any) -> Any:
+    """保留原生类型落格：数字/布尔可直接求和排序；None/空串落空；其余转文本。
+
+    用 `value or ""` 会把 0 / False 吞成空单元格，这里显式区分。
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (int, float, bool)):
+        return value
+    return str(value)
+
+
+def _case_values(item: dict[str, Any]) -> dict[str, Any]:
     """一条用例 → 列名到值的映射。"""
     case_type = str(item.get("caseType") or item.get("case_type") or "")
     raw_extra = item.get("extra")
     extra: dict[str, Any] = raw_extra if isinstance(raw_extra, dict) else {}
     values = {
-        "用例编号": str(item.get("caseNo") or item.get("case_no") or ""),
-        "用例标题": str(item.get("title") or ""),
+        "用例编号": _cell_value(item.get("caseNo") or item.get("case_no")),
+        "用例标题": _cell_value(item.get("title")),
         "用例类型": CASE_TYPE_LABEL.get(case_type, case_type),
-        "优先级": str(item.get("priority") or ""),
-        "所属模块": str(item.get("module") or extra.get("所属模块") or item.get("modulePath") or ""),
-        "前置条件": str(item.get("preconditions") or ""),
+        "优先级": _cell_value(item.get("priority")),
+        "所属模块": _cell_value(item.get("module") or extra.get("所属模块") or item.get("modulePath")),
+        "前置条件": _cell_value(item.get("preconditions")),
         "测试步骤": _steps_text(item.get("steps")),
-        "预期结果": str(item.get("expectedResult") or item.get("verifyTarget") or ""),
-        "标签": str(item.get("tags") or ""),
-        "接口URL": str(extra.get("接口URL") or item.get("apiPath") or ""),
-        "请求方式": str(extra.get("请求方式") or item.get("method") or ""),
-        "请求参数": str(extra.get("请求参数") or item.get("params") or ""),
-        "预期状态码": str(extra.get("预期状态码") or ""),
-        "断言规则": str(extra.get("断言规则") or ""),
+        "预期结果": _cell_value(item.get("expectedResult") or item.get("verifyTarget")),
+        "标签": _cell_value(item.get("tags")),
+        "接口URL": _cell_value(extra.get("接口URL") or item.get("apiPath")),
+        "请求方式": _cell_value(extra.get("请求方式") or item.get("method")),
+        "请求参数": _cell_value(extra.get("请求参数") or item.get("params")),
+        "预期状态码": _cell_value(extra.get("预期状态码")),
+        "断言规则": _cell_value(extra.get("断言规则")),
     }
     return values
 
 
-def _case_row(item: dict[str, Any], headers: list[str], draft_no: str = "") -> list[str]:
+def _case_row(item: dict[str, Any], headers: list[str], draft_no: str = "") -> list[Any]:
     values = _case_values(item)
     if draft_no:
         # 导出的是 AI 草稿：模型给的编号一律不信，统一给草稿号，正式编号只能入库后由系统分配
@@ -195,7 +228,7 @@ def _case_row(item: dict[str, Any], headers: list[str], draft_no: str = "") -> l
     return [values.get(header, "") for header in headers]
 
 
-def _build_case_workbook(headers: list[str], rows: list[list[str]], sheet_name: str) -> bytes:
+def _build_case_workbook(headers: list[str], rows: list[list[Any]], sheet_name: str) -> bytes:
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = _safe_sheet_title(sheet_name)
@@ -273,7 +306,7 @@ def _build_markdown_workbook(sections: list[tuple[str, list[str]]]) -> tuple[byt
 # ---------------- 通用写表 ----------------
 
 
-def _write_table(sheet: Any, headers: list[str], rows: list[list[str]], *, start_row: int) -> None:
+def _write_table(sheet: Any, headers: list[str], rows: list[list[Any]], *, start_row: int) -> None:
     for col_idx, header in enumerate(headers, start=1):
         cell = sheet.cell(row=start_row, column=col_idx, value=header)
         cell.font = HEADER_FONT

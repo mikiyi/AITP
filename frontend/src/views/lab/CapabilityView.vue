@@ -7,6 +7,7 @@
       </h2>
       <div class="toolbar" style="margin: 0">
         <ProjectSwitcher />
+        <el-button v-if="fromPipeline" :icon="Back" @click="router.back()">返回流水线</el-button>
         <el-button :icon="Back" @click="router.push('/lab')">返回实验室</el-button>
       </div>
     </div>
@@ -102,6 +103,15 @@
                 :value="option.value"
               />
             </el-select>
+            <el-autocomplete
+              v-else-if="field.type === 'project'"
+              v-model="values[field.name]"
+              class="cap-field-select"
+              :fetch-suggestions="projectSuggestions"
+              :trigger-on-focus="true"
+              clearable
+              :placeholder="field.placeholder ?? '下拉选择或直接输入项目名称'"
+            />
             <el-input
               v-else-if="field.type === 'textarea'"
               v-model="values[field.name]"
@@ -116,6 +126,10 @@
               :placeholder="field.placeholder"
             />
             <el-input v-else v-model="values[field.name]" :placeholder="field.placeholder" />
+            <JsonInputTools
+              v-if="field.type === 'textarea' && isJsonField(field)"
+              v-model="values[field.name]"
+            />
           </el-form-item>
 
           <el-form-item v-if="capability === 'xmind_to_case'" label="XMind 文件">
@@ -267,8 +281,12 @@
           </el-radio-group>
 
           <template v-if="outputTab === 'current'">
+            <el-tag v-if="currentStatus" :type="currentStatus.type" size="small" effect="dark">
+              {{ currentStatus.label }}
+            </el-tag>
             <el-tag v-if="cancelled && !running" type="info" size="small">已取消</el-tag>
             <el-tag v-if="loadedRecordId" type="info" size="small">流水线产出 · 记录 #{{ loadedRecordId }}</el-tag>
+            <el-tag v-if="adoptedSummary" type="success" size="small">已采纳：{{ adoptedSummary }}</el-tag>
             <el-tag v-if="maskNotice" type="success" effect="plain" size="small">
               {{ maskNotice }}
             </el-tag>
@@ -290,16 +308,82 @@
           </template>
           <template v-else>
             <span class="muted">每次执行的原文都留在这里，可回看、复制、下载</span>
+            <el-switch
+              v-model="historyAllProjects"
+              size="small"
+              active-text="全部项目"
+              inactive-text="本项目"
+              inline-prompt
+              @change="loadHistory(1)"
+            />
             <el-button link :icon="Refresh" :loading="historyLoading" @click="loadHistory(historyPage)">
               刷新
+            </el-button>
+            <el-button
+              v-if="history.length"
+              link
+              :type="compareMode ? 'primary' : 'default'"
+              :icon="Sort"
+              @click="toggleCompareMode"
+            >
+              {{ compareMode ? `已选 ${compareIds.length}/2 条` : '对比两轮' }}
+            </el-button>
+            <el-button
+              v-if="compareMode && compareIds.length === 2"
+              link
+              type="primary"
+              @click="openCompare"
+            >
+              开始对比
             </el-button>
           </template>
         </div>
 
+        <el-alert
+          v-if="outputTab === 'current' && outputIssue === 'interrupted'"
+          type="warning"
+          show-icon
+          :closable="false"
+          class="cap-output__issue"
+          title="产出不完整：本次执行已中断或取消"
+          description="采纳、导出等基于完整产出的操作已禁用。请重新生成；确需留档可先复制原文并自行核对截断位置。"
+        >
+          <el-button link type="warning" @click="copyInterruptedOutput">复制原文（需确认）</el-button>
+        </el-alert>
+        <el-alert
+          v-else-if="outputTab === 'current' && outputIssue === 'invalid_json'"
+          type="error"
+          show-icon
+          :closable="false"
+          class="cap-output__issue"
+          title="产出无法按 JSON 用例采纳"
+          description="导出可能仍可用；请切换「查看原文」定位格式问题，或重新生成后再采纳。"
+        >
+          <el-button link type="primary" @click="outputViewFormat = 'markdown'">查看原文</el-button>
+        </el-alert>
+        <el-alert
+          v-if="outputTab === 'current' && reviewUnknown && finished"
+          type="warning"
+          show-icon
+          :closable="false"
+          class="cap-output__issue"
+          title="审核状态未知"
+          description="本次落库的记录未带复核标记，请按强制人审能力处理：确认产出后再采纳/入库。"
+        />
+        <el-alert
+          v-if="outputTab === 'current' && truncated && finished"
+          type="warning"
+          show-icon
+          :closable="false"
+          class="cap-output__issue"
+          title="内容较长，已省略中段"
+          description="流式缓冲超量/过期，产出中段被截断，当前展示不完整。请在「历史产出」里查看完整记录或重新生成。"
+        />
+
         <!-- 产出物操作：都是对本次产出的处理，放在产出区而不是输入表单里 -->
         <div v-if="outputTab === 'current'" class="cap-output__actions">
-          <el-button :icon="CopyDocument" :disabled="!output" @click="copyOutput">复制</el-button>
-          <el-button :icon="Download" :disabled="!output" @click="download">下载</el-button>
+          <el-button :icon="CopyDocument" :disabled="!output || interrupted" @click="copyOutput">复制</el-button>
+          <el-button :icon="Download" :disabled="!output || interrupted" @click="download">下载</el-button>
           <el-button
             v-if="excelCapable"
             :icon="Grid"
@@ -327,28 +411,28 @@
           >
             导出 Xmind
           </el-button>
-          <el-button :icon="Collection" :disabled="!finished || !output" @click="saveToKnowledge">
+          <el-button :icon="Collection" :disabled="!finished || !output || rejected || isAdopted('knowledge')" @click="saveToKnowledge">
             加入知识库
           </el-button>
-          <el-button :icon="DocumentAdd" :disabled="!finished || !output" @click="openAdoptAsset('requirement')">
+          <el-button :icon="DocumentAdd" :disabled="!finished || !output || rejected || isAdopted('requirement')" @click="openAdoptAsset('requirement')">
             添加需求
           </el-button>
           <el-button
             :icon="Warning"
             type="warning"
             plain
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || rejected || isAdopted('bug')"
             @click="openAdoptAsset('bug')"
           >
             添加缺陷
           </el-button>
-          <el-button :icon="Refresh" :disabled="!finished || !output" @click="openAdoptAsset('regression')">
+          <el-button :icon="Refresh" :disabled="!finished || !output || rejected || isAdopted('regression')" @click="openAdoptAsset('regression')">
             添加回归清单
           </el-button>
           <el-button
             v-if="capability === 'sql_analysis'"
             :icon="DataLine"
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || rejected || isAdopted('sql_analysis')"
             @click="openAdoptAsset('sql')"
           >
             添加 SQL 分析
@@ -357,7 +441,7 @@
             v-if="spec?.adoptable"
             type="success"
             :icon="Select"
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || rejected || isAdopted('case')"
             @click="openAdopt"
           >
             采纳为用例
@@ -366,7 +450,7 @@
             v-if="capability === 'report_generation'"
             type="success"
             :icon="Select"
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || rejected || isAdopted('report')"
             @click="openAdoptReport"
           >
             采纳为报告
@@ -376,7 +460,7 @@
             :icon="FolderAdd"
             type="success"
             :loading="importingSqlScript"
-            :disabled="!finished || !output"
+            :disabled="!finished || !output || rejected || isAdopted('sql_script')"
             @click="importToSqlScript"
           >
             添加为数据库脚本
@@ -386,8 +470,8 @@
             type="success"
             :icon="Odometer"
             :loading="importingScript"
-            :disabled="!finished || !output"
-            @click="importToAutomation('performance')"
+            :disabled="!finished || !output || rejected || isAdopted('automation_script')"
+            @click="askImportToAutomation('performance')"
           >
             加入性能测试
           </el-button>
@@ -396,10 +480,19 @@
             type="success"
             :icon="FolderAdd"
             :loading="importingScript"
-            :disabled="!finished || !output"
-            @click="importToAutomation(automationCategory)"
+            :disabled="!finished || !output || rejected || isAdopted('automation_script')"
+            @click="askImportToAutomation(automationCategory)"
           >
             添加为{{ automationScriptButtonLabel }}
+          </el-button>
+          <el-button
+            v-if="canReject"
+            type="danger"
+            plain
+            :icon="CircleClose"
+            @click="rejectCurrent"
+          >
+            驳回
           </el-button>
         </div>
 
@@ -427,7 +520,18 @@
 
             <!-- 所有能力默认看 markdown，JSON 类能力可在 markdown / JSON 间切换 -->
             <MarkdownView v-if="output && outputViewFormat === 'markdown'" :source="output" />
-            <pre v-else-if="output" class="cap-output__json">{{ prettyJson }}</pre>
+            <template v-else-if="output">
+              <el-alert
+                v-if="jsonParseFailed"
+                type="warning"
+                show-icon
+                :closable="false"
+                class="cap-output__issue"
+                title="结构化解析失败"
+                description="产出不是合法 JSON，已按原文展示；导出仍可按 Markdown 兜底，采纳需先修好格式。"
+              />
+              <pre class="cap-output__json">{{ prettyJson }}</pre>
+            </template>
             <el-empty v-if="!output && !mindNodes.length" :description="emptyDescription" :image-size="80" />
           </template>
 
@@ -518,8 +622,11 @@
                 :key="item.id"
                 type="button"
                 class="cap-history__item"
-                :class="{ 'is-active': historyDetail?.id === item.id }"
-                @click="openHistory(item)"
+                :class="{
+                  'is-active': historyDetail?.id === item.id,
+                  'is-compared': compareIds.includes(Number(item.id)),
+                }"
+                @click="compareMode ? toggleCompare(item) : openHistory(item)"
               >
                 <div class="cap-history__item-top">
                   <span class="cap-history__time">{{ dateTimeText(item.createdAt) }}</span>
@@ -616,6 +723,46 @@
       </div>
     </div>
 
+    <el-dialog v-model="compareVisible" title="两轮产出对比" width="760px" top="6vh">
+      <div v-if="compareLoading" class="muted" style="padding: 24px 0; text-align: center">
+        正在拉取两轮产出全文…
+      </div>
+      <template v-else-if="compareDiff">
+        <el-alert
+          type="info"
+          :closable="false"
+          show-icon
+          class="compare-summary"
+          :title="`新增 ${compareDiff.added.length} · 删除 ${compareDiff.removed.length} · 修改 ${compareDiff.modified.length}`"
+        />
+        <template v-if="compareDiff.added.length">
+          <h4 class="compare-group-title">新增</h4>
+          <div v-for="(line, i) in compareDiff.added" :key="`a${i}`" class="compare-row compare-row--added">
+            {{ line }}
+          </div>
+        </template>
+        <template v-if="compareDiff.removed.length">
+          <h4 class="compare-group-title">删除</h4>
+          <div v-for="(line, i) in compareDiff.removed" :key="`r${i}`" class="compare-row compare-row--removed">
+            {{ line }}
+          </div>
+        </template>
+        <template v-if="compareDiff.modified.length">
+          <h4 class="compare-group-title">修改</h4>
+          <div v-for="(item, i) in compareDiff.modified" :key="`m${i}`" class="compare-row compare-row--modified">
+            <span class="compare-before">{{ item.before }}</span>
+            <span class="compare-arrow">→</span>
+            <span class="compare-after">{{ item.after }}</span>
+          </div>
+        </template>
+        <el-empty
+          v-if="!compareDiff.added.length && !compareDiff.removed.length && !compareDiff.modified.length"
+          description="两轮产出完全一致"
+          :image-size="60"
+        />
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="reasoningVisible" title="推理过程" size="40%">
       <pre class="cap-output__json">{{ reasoning }}</pre>
     </el-drawer>
@@ -661,6 +808,12 @@
 
     <el-dialog v-model="knowledgeVisible" title="加入知识库" width="560px">
       <el-form label-width="80px">
+        <el-form-item label="项目" required>
+          <!-- 入池前必须确认归属：按项目过滤的知识库和待审池都靠这个字段 -->
+          <el-select v-model="knowledgeForm.projectId" placeholder="选择项目">
+            <el-option v-for="item in appStore.projects" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="标题" required>
           <el-input v-model="knowledgeForm.title" />
         </el-form-item>
@@ -687,6 +840,26 @@
       <template #footer>
         <el-button @click="knowledgeVisible = false">取消</el-button>
         <el-button type="primary" :loading="savingKnowledge" @click="confirmSaveKnowledge">保存</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="scriptProjectVisible" title="确认脚本归属项目" width="480px">
+      <el-form label-width="80px">
+        <el-form-item label="项目" required>
+          <!-- 脚本资产按项目归档：首次入库先确认归属，默认当前项目可改 -->
+          <el-select v-model="scriptProjectId" placeholder="选择项目">
+            <el-option v-for="item in appStore.projects" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="脚本资产按项目归档；默认当前项目，可在这里改成别的项目。"
+      />
+      <template #footer>
+        <el-button @click="scriptProjectVisible = false">取消</el-button>
+        <el-button type="primary" :loading="importingScript" @click="confirmImportToAutomation">入库</el-button>
       </template>
     </el-dialog>
     <el-dialog v-model="adoptVisible" title="采纳为测试用例" width="720px">
@@ -726,6 +899,18 @@
           {{ adoptSuspectsRestored ? '取消勾选疑似重复' : `一键恢复 ${adoptSuspectRows.length} 条` }}
         </el-button>
       </div>
+      <div v-if="adoptTypeGroups.length" class="adopt-type-filter">
+        <span class="adopt-type-filter__label">按类型勾选</span>
+        <el-checkbox
+          v-for="group in adoptTypeGroups"
+          :key="group.type"
+          :model-value="isTypeAllSelected(group.type)"
+          :indeterminate="isTypePartial(group.type)"
+          @change="toggleType(group.type)"
+        >
+          {{ caseTypeText(group.type) }}（{{ group.count }}）
+        </el-checkbox>
+      </div>
       <el-table
         ref="adoptTable"
         :data="adoptRows"
@@ -735,10 +920,10 @@
         @selection-change="onAdoptSelectionChange"
       >
         <el-table-column type="selection" width="42" />
-        <el-table-column label="用例标题" min-width="240" show-overflow-tooltip>
+        <el-table-column label="用例标题" min-width="240">
           <template #default="scope">
-            <span class="adopt-dup-title">
-              <span>{{ scope.row.title }}</span>
+            <div class="adopt-dup-title">
+              <el-input v-model="scope.row.title" size="small" @input="onAdoptTitleEdit(scope.row)" />
               <el-tooltip
                 v-if="scope.row.dupHit"
                 :content="dupHitTip(scope.row.dupHit)"
@@ -746,13 +931,36 @@
               >
                 <el-tag size="small" type="warning" effect="plain">疑似重复</el-tag>
               </el-tooltip>
-            </span>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column prop="caseType" label="类型" width="100" />
-        <el-table-column prop="priority" label="优先级" width="90" />
+        <el-table-column label="来源" width="82">
+          <template #default="scope">
+            <el-tag size="small" :type="adoptOriginMeta(scope.row.origin).type" effect="plain">
+              {{ adoptOriginMeta(scope.row.origin).text }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="类型" width="100">
+          <template #default="scope">{{ caseTypeText(scope.row.caseType) }}</template>
+        </el-table-column>
+        <el-table-column label="优先级" width="90">
+          <template #default="scope">
+            <el-tag size="small" :type="priorityTag(scope.row.priority)" effect="plain">
+              {{ scope.row.priority }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="步骤数" width="80" align="right">
           <template #default="scope">{{ scope.row.steps?.length ?? 0 }}</template>
+        </el-table-column>
+        <el-table-column label="判定" width="150">
+          <template #default="scope">
+            <ReviewItemBar
+              v-model:decision="scope.row.decision"
+              :options="adoptReviewOptions"
+            />
+          </template>
         </el-table-column>
       </el-table>
       <el-alert
@@ -763,8 +971,13 @@
         class="adopt-alert"
         :title="`AI 生成的用例需人工复核后再执行；本次已勾选 ${adoptSelection.length} 条，采纳后状态为「未执行」`"
       />
+      <div v-if="adoptRows.length" class="adopt-revision">
+        共 {{ adoptRows.length }} 条：AI 原样 {{ adoptOriginCounts.ai }} · 改过 {{ adoptOriginCounts.aiEdited }} · 手工 {{ adoptOriginCounts.manual }}
+        （修订率 {{ Math.round(adoptRevisionRate * 100) }}%）
+      </div>
       <el-empty v-if="!adoptRows.length" description="产出不是用例 JSON 数组，无法自动采纳" :image-size="80" />
       <template #footer>
+        <el-button :icon="Plus" @click="addManualRow">手工新增一行</el-button>
         <el-button @click="adoptVisible = false">取消</el-button>
         <el-button
           type="primary"
@@ -867,8 +1080,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
+import JsonInputTools from '@/components/JsonInputTools.vue'
 import {
   Back,
   CircleClose,
@@ -883,15 +1097,18 @@ import {
   Loading,
   Odometer,
   Picture,
+  Plus,
   Promotion,
   Refresh,
   Select,
+  Sort,
   Upload,
   Warning,
 } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import PromptOptimizer from '@/components/PromptOptimizer.vue'
+import ReviewItemBar from '@/components/ReviewItemBar.vue'
 import TestDataFilesPanel from './TestDataFilesPanel.vue'
 import TestDataSamplesPanel from './TestDataSamplesPanel.vue'
 import TestDataPoolPanel from './TestDataPoolPanel.vue'
@@ -917,8 +1134,10 @@ import { useBadgeStore } from '@/stores/badges'
 import { DEFAULT_KNOWLEDGE_CATEGORY, useKnowledgeCategoryStore } from '@/stores/knowledgeCategory'
 import { useLabStore } from '@/stores/lab'
 import { textareaHint } from '@/utils/inputHints'
-import { dateTimeText } from '@/utils/format'
+import { resolveRequirementText } from '@/utils/requirementDraft'
+import { caseTypeText, dateTimeText } from '@/utils/format'
 import { CAPABILITY_FORMS, optionPromptText, primaryFieldOf, visibleFields, visibleOptions } from './capabilityForms'
+import { parseCaseArray, parseStructured, unwrapRecords } from '@/utils/casePayload'
 import { testpointToMindNodes } from './mindmap'
 
 const route = useRoute()
@@ -951,6 +1170,11 @@ const capSubDesc = computed(() =>
 )
 
 const values = reactive<Record<string, string>>({})
+
+/** 判断能力字段是否承载 JSON 文本（按字段名/占位/标签识别）。 */
+function isJsonField(field: { name: string; placeholder?: string; label?: string }): boolean {
+  return `${field.name} ${field.placeholder ?? ''} ${field.label ?? ''}`.toUpperCase().includes('JSON')
+}
 /** 多选字段的选中项，单独存一份数组，提交时再拼成字符串。 */
 const multiValues = reactive<Record<string, string[]>>({})
 /** 单选与多选取值合并成联动判断的上下文，候选项的 showFor 要按平台数组收窄。 */
@@ -968,14 +1192,53 @@ const cancelled = ref(false)
 const stopping = ref(false)
 let streamAbort: AbortController | null = null
 let activeTaskId: number | null = null
+/** 执行代际：换能力 / 重新执行时 +1，旧流迟到的帧按代际丢弃，不污染新一轮产出。 */
+let runSeq = 0
+/** 历史详情请求代际：连续点两条历史时，慢的那条响应回来不能覆盖后点的。 */
+let historySeq = 0
 const output = ref('')
 const loadedRecordId = ref<number | null>(null)
+/** 从流水线「处理产出」跳进来：页头给「返回流水线」，别让人只能回实验室重找。 */
+const fromPipeline = computed(() => route.query.from === 'pipeline')
 const reasoning = ref('')
 const reasoningVisible = ref(false)
 const model = ref('')
 const latencyMs = ref(0)
 const egressWarning = ref('')
 const reviewRequired = ref(false)
+/** 回落帧没带回落库记录时的标记：复核状态未知按强制人审处理（宁可多审，不可漏审）。 */
+const reviewUnknown = ref(false)
+/** 后端缓冲过期/超量时 truncated:true：产出被削头削尾，需明确告知用户。 */
+const truncated = ref(false)
+/** 本次产出已驳回（终态）：驳回后不可再采纳，驳回原因写入审计。 */
+const rejected = ref(false)
+/** 本次产出已采纳过的资产类别：按钮直接禁用，后端 claim_adoption 幂等兜底双保险。 */
+const adoptedTargets = ref<string[]>([])
+/** 已采纳类别的摘要文案，产出区头部一次性展示（如「用例 × 5、需求」）。 */
+const adoptedSummaries = ref<string[]>([])
+const adoptedSummary = computed(() => adoptedSummaries.value.join('、'))
+/** 产出状态轨：生成中 → 待你审核 → 已采纳 / 生成完成，一眼看清这条产出卡在哪一步。 */
+const currentStatus = computed<{ label: string; type: 'success' | 'danger' | 'warning' | 'info' | 'primary' } | null>(() => {
+  if (running.value) {
+    return { label: stopping.value ? '正在停止…' : '生成中', type: 'primary' }
+  }
+  if (cancelled.value) {
+    return null
+  }
+  if (!finished.value) {
+    return null
+  }
+  if (rejected.value) {
+    return { label: '已驳回', type: 'danger' }
+  }
+  if (adoptedSummaries.value.length) {
+    return { label: `已采纳（${adoptedSummary.value}）`, type: 'success' }
+  }
+  if (reviewRequired.value) {
+    return { label: '待你审核', type: 'warning' }
+  }
+  return { label: '生成完成', type: 'success' }
+})
 const refs = ref<KnowledgeRef[]>([])
 const maskInfo = ref<MaskInfo | null>(null)
 /** GAP-29：本次产出的去重结论，由 done 帧带回；换产出必须跟着重置，否则旧判定会勾新行。 */
@@ -1012,6 +1275,31 @@ const WORD_CAPABILITIES = [...EXCEL_CAPABILITIES, 'report_generation']
 const templateKind = computed(() => TEMPLATE_KIND[capability.value] ?? '')
 const excelCapable = computed(() => EXCEL_CAPABILITIES.includes(capability.value))
 const wordCapable = computed(() => WORD_CAPABILITIES.includes(capability.value))
+
+/**
+ * 产出是否不完整：用户主动停止（cancelled）且流没有正常收尾（finished）。
+ * 有产出才算「截断」——停在首个增量前的空产出不需要告警。
+ */
+const interrupted = computed(
+  () => cancelled.value && !finished.value && Boolean(output.value.trim()),
+)
+
+/** 产出区顶部的问题告警：截断优先于 JSON 判型失败；空串表示没有需要打扰用户的问题。 */
+const outputIssue = computed<'' | 'interrupted' | 'invalid_json'>(() => {
+  if (interrupted.value) {
+    return 'interrupted'
+  }
+  // 只对「可采纳为用例」的能力做 JSON 判型：报告/分析类产出本来就是 Markdown
+  if (
+    finished.value &&
+    excelCapable.value &&
+    output.value.trim() &&
+    !parseCaseArray(output.value).length
+  ) {
+    return 'invalid_json'
+  }
+  return ''
+})
 
 const useTemplate = ref(false)
 const templateId = ref<number | null>(null)
@@ -1199,6 +1487,27 @@ const ASSET_LABEL: Record<AssetTarget, string> = {
   sql: 'SQL 分析',
 }
 
+/** 后端采纳目标 →「已采纳：xxx」摘要；sql 在 lab.py 里会落库成 sql_analysis。 */
+const ADOPTED_TARGET_SUMMARY: Record<string, string> = {
+  requirement: '需求',
+  bug: '缺陷',
+  regression: '回归清单',
+  sql_analysis: 'SQL 分析',
+  case: '用例',
+  report: '报告草稿',
+  sql_script: '数据库脚本',
+  automation_script: '自动化脚本',
+  knowledge: '知识库待审草稿',
+}
+
+function adoptedSummaryOf(target: string, payload?: Record<string, unknown>): string {
+  if (target === 'case') {
+    const count = Number(payload?.count ?? 0)
+    return count > 0 ? `用例 × ${count}` : '用例'
+  }
+  return ADOPTED_TARGET_SUMMARY[target] ?? ''
+}
+
 const adoptAssetVisible = ref(false)
 const adoptAssetTarget = ref<AssetTarget>('requirement')
 const adoptingAsset = ref(false)
@@ -1278,8 +1587,12 @@ async function confirmAdoptAsset(): Promise<void> {
       title: adoptAssetForm.title.trim(),
       moduleId: moduleId.value ?? undefined,
       versionId: adoptAssetForm.versionId ?? undefined,
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success(`已添加到${ASSET_LABEL[adoptAssetTarget.value]}：${result.title}`)
+    // 后端把 sql 落库成 sql_analysis，按钮禁用判断也用这个 key
+    const adoptedKey = adoptAssetTarget.value === 'sql' ? 'sql_analysis' : adoptAssetTarget.value
+    markAdopted(adoptedKey, ASSET_LABEL[adoptAssetTarget.value])
     adoptAssetVisible.value = false
     await badgeStore.load()
   } catch (err) {
@@ -1300,6 +1613,18 @@ const historyTotal = ref(0)
 const historyPage = ref(1)
 const historyLoading = ref(false)
 const historyDetail = ref<AiRecord | null>(null)
+/** 历史产出默认只看当前项目；用户显式勾选才跨项目回看。 */
+const historyAllProjects = ref(false)
+
+/* ---- 两轮差异对照 ---- */
+/** 对比模式：开启后点历史项是勾选（最多 2 条），而不是打开详情。 */
+const compareMode = ref(false)
+/** 勾选的历史记录 id，最多 2 条，按勾选顺序（先旧后新）。 */
+const compareIds = ref<number[]>([])
+const compareVisible = ref(false)
+const compareLoading = ref(false)
+/** 对比结果：新增 / 删除 / 修改。 */
+const compareDiff = ref<{ added: string[]; removed: string[]; modified: Array<{ before: string; after: string }> } | null>(null)
 
 /** 本次还没产出时，引导用户去看已有的历史记录。 */
 const emptyDescription = computed(() =>
@@ -1331,12 +1656,17 @@ const prettyHistoryJson = computed(() => {
   }
 })
 
-/** 只按能力过滤，不带项目条件：同一能力在不同项目下的产出都值得回看。 */
+/** 历史产出默认按当前项目过滤；勾「全部项目」才跨项目回看。 */
 async function loadHistory(page = 1): Promise<void> {
   historyLoading.value = true
   try {
     const result = await recordApi.list({
       capability: capability.value,
+      // 默认跟随当前项目：历史产出按项目过滤才是用户视角的「我的产出」；
+      // 显式勾「全部项目」或没选项目时才放开项目边界
+      ...(historyAllProjects.value || !appStore.currentProjectId
+        ? {}
+        : { projectId: appStore.currentProjectId }),
       pageNum: page,
       pageSize: HISTORY_PAGE_SIZE,
     })
@@ -1353,11 +1683,135 @@ async function loadHistory(page = 1): Promise<void> {
   }
 }
 
-async function openHistory(item: AiRecord): Promise<void> {
+/**
+ * 生成完成后的历史刷新：用户在第 1 页就原地刷最新列表；
+ * 翻在更后面的页时只同步总数，不拽走列表页码，也不清空正在看的详情。
+ */
+async function loadHistoryQuietly(): Promise<void> {
+  if (historyPage.value <= 1) {
+    await loadHistory(1)
+    return
+  }
   try {
-    historyDetail.value = await recordApi.get(Number(item.id))
+    const result = await recordApi.list({
+      capability: capability.value,
+      pageNum: 1,
+      pageSize: 1,
+    })
+    historyTotal.value = result.total
+  } catch {
+    // 静默失败：总数刷新不打扰用户
+  }
+}
+
+async function openHistory(item: AiRecord): Promise<void> {
+  const mySeq = ++historySeq
+  try {
+    const detail = await recordApi.get(Number(item.id))
+    // 请求期间用户又点了另一条：慢响应直接丢弃，不覆盖后点的那条
+    if (mySeq === historySeq) {
+      historyDetail.value = detail
+    }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '加载历史产出详情失败')
+    if (mySeq === historySeq) {
+      ElMessage.error(err instanceof Error ? err.message : '加载历史产出详情失败')
+    }
+  }
+}
+
+/** 切换对比模式：退出时清空勾选与上一次对比结果。 */
+function toggleCompareMode(): void {
+  compareMode.value = !compareMode.value
+  compareIds.value = []
+  compareDiff.value = null
+}
+
+/** 对比模式下点历史项是勾选/取消，最多 2 条，按勾选顺序先旧后新。 */
+function toggleCompare(item: AiRecord): void {
+  const id = Number(item.id)
+  const index = compareIds.value.indexOf(id)
+  if (index >= 0) {
+    compareIds.value = compareIds.value.filter((value) => value !== id)
+    return
+  }
+  if (compareIds.value.length >= 2) {
+    ElMessage.warning('最多对比两条记录，请先取消一条')
+    return
+  }
+  compareIds.value = [...compareIds.value, id]
+}
+
+/** 用例条目摘要：title + 优先级 + 步骤数 + 预期结果片段，用于同标题条目的内容比对。 */
+function caseDigest(item: Record<string, unknown>): string {
+  const title = String(item.title ?? '').trim()
+  const priority = String(item.priority ?? '')
+  const steps = Array.isArray(item.steps) ? item.steps.length : 0
+  const expected = String(item.expectedResult ?? item.verifyTarget ?? '').slice(0, 40)
+  return `${title}｜P=${priority}｜${steps} 步｜${expected}`
+}
+
+/** 结构化用例数组的两两 diff：按 title 认亲，新增 / 删除 / 修改。 */
+function diffCases(
+  before: Record<string, unknown>[],
+  after: Record<string, unknown>[],
+): { added: string[]; removed: string[]; modified: Array<{ before: string; after: string }> } {
+  const beforeMap = new Map(before.map((item) => [String(item.title ?? '').trim(), item]))
+  const afterMap = new Map(after.map((item) => [String(item.title ?? '').trim(), item]))
+  const added: string[] = []
+  const removed: string[] = []
+  const modified: Array<{ before: string; after: string }> = []
+  for (const title of afterMap.keys()) {
+    if (!beforeMap.has(title)) {
+      added.push(title)
+    }
+  }
+  for (const [title, item] of beforeMap) {
+    const counterpart = afterMap.get(title)
+    if (!counterpart) {
+      removed.push(title)
+    } else if (caseDigest(item) !== caseDigest(counterpart)) {
+      modified.push({ before: caseDigest(item), after: caseDigest(counterpart) })
+    }
+  }
+  return { added, removed, modified }
+}
+
+/** 非结构化产出的文本行 diff：只区分新增 / 删除行。 */
+function diffLines(
+  before: string,
+  after: string,
+): { added: string[]; removed: string[]; modified: Array<{ before: string; after: string }> } {
+  const beforeLines = new Set(before.split('\n').map((line) => line.trim()).filter(Boolean))
+  const afterLines = new Set(after.split('\n').map((line) => line.trim()).filter(Boolean))
+  return {
+    added: [...afterLines].filter((line) => !beforeLines.has(line)),
+    removed: [...beforeLines].filter((line) => !afterLines.has(line)),
+    modified: [],
+  }
+}
+
+/** 拉两条记录全文，能解析成用例数组就按标题 diff，否则按文本行 diff。 */
+async function openCompare(): Promise<void> {
+  if (compareIds.value.length !== 2) {
+    return
+  }
+  compareVisible.value = true
+  compareLoading.value = true
+  compareDiff.value = null
+  try {
+    const [before, after] = await Promise.all([
+      recordApi.get(compareIds.value[0]),
+      recordApi.get(compareIds.value[1]),
+    ])
+    const beforeCases = parseCaseArray(before.outputText ?? '')
+    const afterCases = parseCaseArray(after.outputText ?? '')
+    compareDiff.value = beforeCases.length || afterCases.length
+      ? diffCases(beforeCases, afterCases)
+      : diffLines(before.outputText ?? '', after.outputText ?? '')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '对比失败')
+  } finally {
+    compareLoading.value = false
   }
 }
 
@@ -1367,10 +1821,13 @@ function copyHistory(): void {
     ElMessage.warning('这条记录没有保存产出原文')
     return
   }
-  void navigator.clipboard.writeText(text).then(
-    () => ElMessage.success('已复制到剪贴板'),
-    () => ElMessage.error('复制失败，请手动选择文本'),
-  )
+  void copyTextToClipboard(text).then((ok) => {
+    if (ok) {
+      ElMessage.success('已复制到剪贴板')
+    } else {
+      ElMessage.error('复制失败，请手动选择文本复制')
+    }
+  })
 }
 
 function downloadHistory(): void {
@@ -1379,8 +1836,7 @@ function downloadHistory(): void {
     ElMessage.warning('这条记录没有保存产出原文')
     return
   }
-  const stamp = (historyDetail.value?.createdAt ?? '').replace(/[:.]/g, '-').slice(0, 19)
-  downloadText(text, `${capability.value}-${stamp || 'history'}.md`)
+  downloadText(text, `${capability.value}-${localStampOf(historyDetail.value?.createdAt) || 'history'}.md`)
 }
 
 /** 历史产出导出 Excel。 */
@@ -1464,8 +1920,16 @@ watch(outputTab, (tab) => {
   }
 })
 
-/** 产出展示格式：所有能力默认看 markdown，可切 JSON 看结构化原文。 */
+/** 产出展示格式：JSON 能力默认看结构化 JSON，Markdown 能力默认看渲染视图。 */
 const outputViewFormat = ref<'markdown' | 'json'>('markdown')
+
+/** 当前能力是否为 JSON 产出能力：据 spec.outputFormat 判型。 */
+const isJsonCapability = computed(() => spec.value?.outputFormat === 'json')
+
+/** 换能力 / 载入流水线记录时按能力重置视图格式，避免 JSON 能力停在 markdown 页签（反之亦然）。 */
+function resetOutputViewFormat(): void {
+  outputViewFormat.value = isJsonCapability.value ? 'json' : 'markdown'
+}
 
 /**
  * 可选变量以提示词模板的 optional 声明为准（后端会填「（未提供）」占位），
@@ -1480,6 +1944,19 @@ const prettyJson = computed(() => {
     return JSON.stringify(JSON.parse(output.value), null, 2)
   } catch {
     return output.value
+  }
+})
+
+/** JSON 视图下产出解析失败：不再静默回落，顶部给「结构化解析失败」徽标让用户能区分。 */
+const jsonParseFailed = computed(() => {
+  if (!output.value || outputViewFormat.value !== 'json') {
+    return false
+  }
+  try {
+    JSON.parse(output.value)
+    return false
+  } catch {
+    return true
   }
 })
 
@@ -1613,12 +2090,16 @@ function resetValues(): void {
   allFields.forEach((field) => {
     values[field.name] = field.defaultValue ?? ''
     if (field.type === 'multiselect') {
-      multiValues[field.name] = []
+      multiValues[field.name] = (field.defaultValue ?? '')
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean)
     }
   })
   // 目标类型与框架联动：默认框架若不适用于当前目标类型，落到第一个可用项
   syncFrameworkOptions()
-  const preset = String(route.query.text ?? '')
+  // 原文不在 URL 里：新链接只带短 token，旧链接仍是 ?text=，两种都还原
+  const preset = resolveRequirementText(route.query)
   if (preset && primaryField.value) {
     values[primaryField.value] = preset
   }
@@ -1631,6 +2112,16 @@ function resetValues(): void {
     labStore.currentModuleId = moduleId.value
   }
   syncModulePath()
+}
+
+/** 项目名称：下拉列出已有项目，同时允许直接输入新名称。 */
+function projectSuggestions(query: string, cb: (items: Array<{ value: string }>) => void): void {
+  const keyword = query.trim().toLowerCase()
+  cb(
+    appStore.projects
+      .filter((item) => !keyword || item.name.toLowerCase().includes(keyword))
+      .map((item) => ({ value: item.name })),
+  )
 }
 
 /** 框架候选项随目标类型联动，当前选中的框架不再可选时自动换成第一个可用项。 */
@@ -1767,6 +2258,7 @@ async function run(): Promise<void> {
   cancelled.value = false
   stopping.value = false
   activeTaskId = null
+  const mySeq = ++runSeq
   const controller = new AbortController()
   streamAbort = controller
   output.value = ''
@@ -1778,6 +2270,11 @@ async function run(): Promise<void> {
   latencyMs.value = 0
   refs.value = []
   reviewRequired.value = false
+  reviewUnknown.value = false
+  truncated.value = false
+  rejected.value = false
+  adoptedTargets.value = []
+  adoptedSummaries.value = []
   maskInfo.value = null
   dedupInfo.value = null
   const startedAt = Date.now()
@@ -1794,6 +2291,7 @@ async function run(): Promise<void> {
       },
       {
         onStart: (frame) => {
+          if (mySeq !== runSeq) return
           activeTaskId = frame.taskId == null ? null : Number(frame.taskId)
           egressWarning.value = String(frame.egressWarning ?? '')
           const list = frame.refs
@@ -1802,12 +2300,15 @@ async function run(): Promise<void> {
           }
         },
         onDelta: (content) => {
+          if (mySeq !== runSeq) return
           output.value += content
         },
         onReasoning: (content) => {
+          if (mySeq !== runSeq) return
           reasoning.value += content
         },
         onUsage: (usage) => {
+          if (mySeq !== runSeq) return
           const name = usage.model ?? usage.modelName
           if (typeof name === 'string' && name) {
             model.value = name
@@ -1815,9 +2316,11 @@ async function run(): Promise<void> {
         },
         onDegrade,
         onMask: (info) => {
+          if (mySeq !== runSeq) return
           maskInfo.value = info
         },
         onDone: (text, frame) => {
+          if (mySeq !== runSeq) return
           if (text) {
             output.value = text
           }
@@ -1826,14 +2329,21 @@ async function run(): Promise<void> {
           }
           finished.value = true
           reviewRequired.value = frame.reviewRequired === true
+          reviewUnknown.value = frame.reviewUnknown === true
+          truncated.value = frame.truncated === true
+          // done 帧带回落库记录号：采纳走 recordId 幂等键就靠它
+          if (frame.recordId != null) {
+            loadedRecordId.value = Number(frame.recordId)
+          }
           dedupInfo.value = readDedupConclusion(frame.dedup)
           latencyMs.value = Date.now() - startedAt
           // 用例类能力同步生成 Excel 产出，产出面板里直接可下载
           void prepareExcelArtifact()
-          // 本次执行已经入库，刷新历史列表，让计数和最新一条马上可见
-          void loadHistory(1)
+          // 本次执行已经入库：只刷第 1 页；用户正翻在后面时不拽走列表与正在看的详情
+          void loadHistoryQuietly()
         },
         onError: (message) => {
+          if (mySeq !== runSeq) return
           // 用户自己点停止时流会以「用户取消」收尾，这是预期结果，不该再弹红色错误
           if (!cancelled.value) {
             ElMessage.error(localizedError(message))
@@ -1887,15 +2397,54 @@ function buildVariables(): Record<string, string> {
   return payload
 }
 
+/**
+ * 复制到剪贴板：优先 navigator.clipboard；非安全上下文（http://局域网 IP）下
+ * navigator.clipboard 为 undefined，用 textarea + execCommand('copy') 兜底。
+ * 返回是否成功，由调用方给 toast，失败不静默。
+ */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // 落到下面的 execCommand 兜底
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+/** 本地时间 `YYYYMMDD-HHMM`：下载文件名不再用 UTC 日期（否则比页面晚 8 小时）。 */
+function localStampOf(iso?: string): string {
+  const date = iso ? new Date(iso) : new Date()
+  const pad = (num: number) => String(num).padStart(2, '0')
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`
+}
+
 function copyOutput(): void {
   if (!output.value) {
     ElMessage.warning('暂无产出')
     return
   }
-  void navigator.clipboard.writeText(output.value).then(
-    () => ElMessage.success('已复制到剪贴板'),
-    () => ElMessage.error('复制失败，请手动选择文本'),
-  )
+  void copyTextToClipboard(output.value).then((ok) => {
+    if (ok) {
+      ElMessage.success('已复制到剪贴板')
+    } else {
+      ElMessage.error('复制失败，请手动选择文本复制')
+    }
+  })
 }
 
 function download(): void {
@@ -1903,25 +2452,30 @@ function download(): void {
     ElMessage.warning('暂无产出')
     return
   }
-  downloadText(output.value, `${capability.value}-${new Date().toISOString().slice(0, 10)}.md`)
+  const label = spec.value?.label ?? capability.value
+  downloadText(output.value, `${label}-${localStampOf()}.md`)
 }
 
 function downloadText(text: string, filename: string): void {
-  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
+  // .md/.csv 前置 BOM，Excel 打开 UTF-8 中文不乱码
+  const content = /\.(md|markdown|csv|txt)$/i.test(filename) ? `\ufeff${text}` : text
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
   // 文件名兜底：保证下载的文件始终带 .md 扩展名
-  link.download = filename || `产出-${new Date().toISOString().slice(0, 10)}.md`
+  link.download = filename || `产出-${localStampOf()}.md`
   link.click()
   URL.revokeObjectURL(url)
 }
 
 const knowledgeVisible = ref(false)
 const savingKnowledge = ref(false)
-const knowledgeForm = reactive({ title: '', category: DEFAULT_KNOWLEDGE_CATEGORY, tags: '' })
+const knowledgeForm = reactive({ projectId: null as number | null, title: '', category: DEFAULT_KNOWLEDGE_CATEGORY, tags: '' })
 
 function saveToKnowledge(): void {
+  // 首次入池必须让用户确认项目归属（默认当前项目，可改）
+  knowledgeForm.projectId = appStore.currentProjectId
   knowledgeForm.title = `${spec.value?.label ?? capability.value} ${new Date().toLocaleString('zh-CN')}`
   knowledgeForm.category = DEFAULT_KNOWLEDGE_CATEGORY
   knowledgeForm.tags = ''
@@ -1929,6 +2483,10 @@ function saveToKnowledge(): void {
 }
 
 async function confirmSaveKnowledge(): Promise<void> {
+  if (!knowledgeForm.projectId) {
+    ElMessage.warning('请选择项目')
+    return
+  }
   if (!knowledgeForm.title.trim()) {
     ElMessage.warning('标题为必填项')
     return
@@ -1942,11 +2500,16 @@ async function confirmSaveKnowledge(): Promise<void> {
       category: knowledgeForm.category,
       tags: knowledgeForm.tags,
       moduleId: moduleId.value,
+      projectId: knowledgeForm.projectId ?? undefined,
       sourceType: 'ai_output',
       producer: capability.value,
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success('已进入待审核池，审核通过后才计入数字资产')
+    markAdopted('knowledge', '知识库待审草稿')
     knowledgeVisible.value = false
+    // 知识库待审数是实时分区，入池后要重算角标
+    await badgeStore.load()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存失败')
   } finally {
@@ -1954,9 +2517,90 @@ async function confirmSaveKnowledge(): Promise<void> {
   }
 }
 
-/** 采纳弹窗里的一行：用例载荷 + 本次判重命中（没命中就没有 dupHit）。 */
+/**
+ * 标记某类资产已采纳：产出区对应按钮禁用 + 头部摘要文案。
+ * 后端 claim_adoption 已按 recordId+target 幂等，这里只做即时的 UI 反馈。
+ */
+function markAdopted(target: string, summary: string): void {
+  if (!adoptedTargets.value.includes(target)) {
+    adoptedTargets.value = [...adoptedTargets.value, target]
+  }
+  if (summary && !adoptedSummaries.value.includes(summary)) {
+    adoptedSummaries.value = [...adoptedSummaries.value, summary]
+  }
+}
+
+function isAdopted(target: string): boolean {
+  return adoptedTargets.value.includes(target)
+}
+
+/** 是否可驳回：有落库记录号、尚未采纳也未驳回。驳回是终态，与采纳互斥。 */
+const canReject = computed(
+  () => Boolean(loadedRecordId.value) && finished.value && !rejected.value && !adoptedSummaries.value.length,
+)
+
+/** 驳回并留意见：原因必填，写入审计；驳回后该产出进入终态，不可再采纳。 */
+async function rejectCurrent(): Promise<void> {
+  if (!loadedRecordId.value) {
+    return
+  }
+  let note = ''
+  try {
+    const { value } = await ElMessageBox.prompt(
+      '请填写驳回原因（写清要改什么），驳回后该产出进入终态，不可再采纳。',
+      '驳回产出',
+      {
+        confirmButtonText: '驳回',
+        cancelButtonText: '取消',
+        inputType: 'textarea',
+        inputPlaceholder: '例如：结论缺少数据支撑、用例覆盖不全',
+        inputValidator: (text: string) => (text.trim() ? true : '请填写驳回原因'),
+      },
+    )
+    note = value
+  } catch {
+    return
+  }
+  try {
+    await recordApi.review(loadedRecordId.value, 'rejected', note)
+    rejected.value = true
+    // 驳回后待复核徽标回落，立即重算
+    await badgeStore.load()
+    ElMessage.success('已驳回，该产出进入终态')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '驳回失败')
+  }
+}
+
+/** 中断产出的复制：先确认用户知道内容可能被截断，再落剪贴板。 */
+async function copyInterruptedOutput(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '产出可能被截断，复制内容仅供留档核对，请勿直接采纳。',
+      '复制不完整产出',
+      { type: 'warning', confirmButtonText: '仍要复制', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    const ok = await copyTextToClipboard(output.value)
+    if (ok) {
+      ElMessage.success('已复制原文')
+    } else {
+      ElMessage.error('复制失败，请手动选择文本复制')
+    }
+  } catch {
+    ElMessage.error('复制失败，请手动选择文本复制')
+  }
+}
+
+/** 采纳弹窗里的一行：用例载荷 + 本次判重命中 + 采纳来源（AI 原样 / 改过 / 手工）。 */
 interface AdoptRow extends AdoptCaseItem {
   dupHit?: LabDedupHit
+  origin?: 'ai' | 'ai_edited' | 'manual'
+  /** 条目判定：认可（默认）采纳，有异议过滤不采纳。 */
+  decision?: 'ok' | 'disputed'
 }
 
 /** done 帧里的 dedup 是未知类型：不是对象就当作本次没做判定。 */
@@ -1970,6 +2614,11 @@ function readDedupConclusion(raw: unknown): LabDedupConclusion | null {
 const adoptVisible = ref(false)
 const adopting = ref(false)
 const adoptRows = ref<AdoptRow[]>([])
+/** 采纳判定只分「认可 / 有异议」两态：有异议的用例采纳时过滤掉，不落正式资产。 */
+const adoptReviewOptions = [
+  { value: 'ok', label: '认可' },
+  { value: 'disputed', label: '有异议' },
+]
 /** 当前勾选集：默认不含疑似重复，用户可自行恢复。 */
 const adoptSelection = ref<AdoptRow[]>([])
 const adoptTable = ref<{
@@ -2032,6 +2681,74 @@ function onAdoptProjectChange(): void {
   void loadAdoptScope()
 }
 
+/** 只把标量转文本：嵌套对象不 String() 成 `[object Object]`。 */
+function stepScalar(value: unknown): string {
+  if (typeof value === 'string') {
+    return value
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  return ''
+}
+
+/** 优先级徽标色：P0 红、P1 黄、P2 灰，其余默认。 */
+function priorityTag(priority: string): 'danger' | 'warning' | 'info' | 'primary' {
+  if (priority === 'P0') return 'danger'
+  if (priority === 'P1') return 'warning'
+  if (priority === 'P2') return 'info'
+  return 'primary'
+}
+
+/** 采纳来源徽标：AI 原样 / 已修订 / 手工补充。 */
+function adoptOriginMeta(origin?: string): { text: string; type: 'info' | 'warning' | 'success' } {
+  if (origin === 'manual') return { text: '手工补', type: 'success' }
+  if (origin === 'ai_edited') return { text: '已修订', type: 'warning' }
+  return { text: 'AI 原样', type: 'info' }
+}
+
+/** 采纳行的来源计数：AI 原样 / 改过 / 手工。 */
+const adoptOriginCounts = computed(() => {
+  const counts = { ai: 0, aiEdited: 0, manual: 0 }
+  for (const row of adoptRows.value) {
+    const origin = row.origin ?? 'ai'
+    if (origin === 'manual') counts.manual += 1
+    else if (origin === 'ai_edited') counts.aiEdited += 1
+    else counts.ai += 1
+  }
+  return counts
+})
+
+/** 修订率 = 改过 + 手工 占全部的比例，作为「AI 用例生成深度」的采纳侧证据。 */
+const adoptRevisionRate = computed(() => {
+  const total = adoptRows.value.length
+  if (!total) return 0
+  return (adoptOriginCounts.value.aiEdited + adoptOriginCounts.value.manual) / total
+})
+
+/** 行内改标题即标记 ai_edited：只有 AI 原样才升级成「已修订」，手工补的不回退。 */
+function onAdoptTitleEdit(row: AdoptRow): void {
+  if (row.origin !== 'manual') {
+    row.origin = 'ai_edited'
+  }
+}
+
+/** 手工新增一行：来源 manual，默认勾选，改完标题直接可采纳。 */
+function addManualRow(): void {
+  const row: AdoptRow = {
+    title: '',
+    caseType: 'functional',
+    priority: 'P2',
+    steps: [],
+    origin: 'manual',
+    decision: 'ok',
+  }
+  adoptRows.value = [...adoptRows.value, row]
+  void nextTick().then(() => {
+    adoptTable.value?.toggleRowSelection(row, true)
+  })
+}
+
 /** 把不同能力的 JSON 产出归一成用例草稿结构。 */
 function toAdoptItems(raw: unknown): AdoptCaseItem[] {
   if (!Array.isArray(raw)) {
@@ -2056,8 +2773,9 @@ function toAdoptItems(raw: unknown): AdoptCaseItem[] {
             }
             const item = (step ?? {}) as Record<string, unknown>
             return {
-              action: String(item.action ?? item.step ?? ''),
-              expected: String(item.expected ?? ''),
+              // 模型给 desc/text/operation 时按同一语义归一，不再静默丢成 0 步骤
+              action: stepScalar(item.action ?? item.step ?? item.desc ?? item.text ?? item.operation),
+              expected: stepScalar(item.expected ?? item.expectedResult ?? item.verifyTarget),
             }
           })
           .filter((step) => step.action.trim() || step.expected.trim())
@@ -2092,7 +2810,8 @@ function withDupMarks(rows: AdoptCaseItem[]): AdoptRow[] {
   }
   return rows.map((row) => {
     const hit = byTitle.get(String(row.title ?? '').trim())
-    return hit ? { ...row, dupHit: hit } : { ...row }
+    const base = { ...row, decision: (row as AdoptRow).decision ?? ('ok' as const) }
+    return hit ? { ...base, dupHit: hit } : base
   })
 }
 
@@ -2104,6 +2823,40 @@ const adoptSuspectsRestored = computed(
     adoptSuspectRows.value.length > 0 &&
     adoptSuspectRows.value.every((row) => adoptSelection.value.includes(row)),
 )
+
+/** 按用例类型分组统计，供采纳弹窗「按类型勾选」分维度快捷勾选。 */
+const adoptTypeGroups = computed(() => {
+  const counts = new Map<string, number>()
+  for (const row of adoptRows.value) {
+    const type = String(row.caseType ?? 'functional')
+    counts.set(type, (counts.get(type) ?? 0) + 1)
+  }
+  return [...counts.entries()].map(([type, count]) => ({ type, count }))
+})
+
+function isTypeAllSelected(type: string): boolean {
+  const rows = adoptRows.value.filter((row) => String(row.caseType ?? 'functional') === type)
+  return rows.length > 0 && rows.every((row) => adoptSelection.value.includes(row))
+}
+
+function isTypePartial(type: string): boolean {
+  const rows = adoptRows.value.filter((row) => String(row.caseType ?? 'functional') === type)
+  const selected = rows.filter((row) => adoptSelection.value.includes(row)).length
+  return selected > 0 && selected < rows.length
+}
+
+/** 点类型勾选框：该类型全选或全不选。 */
+function toggleType(type: string): void {
+  const table = adoptTable.value
+  if (!table) {
+    return
+  }
+  const rows = adoptRows.value.filter((row) => String(row.caseType ?? 'functional') === type)
+  const allSelected = rows.every((row) => adoptSelection.value.includes(row))
+  for (const row of rows) {
+    table.toggleRowSelection(row, !allSelected)
+  }
+}
 
 /** 判定口径与比对基数：让用户知道少勾的这几条是按什么判出来的。 */
 const adoptDedupText = computed(() => {
@@ -2181,18 +2934,19 @@ function dupHitTip(hit: LabDedupHit): string {
 }
 
 async function openAdopt(): Promise<void> {
-  try {
-    const parsed = JSON.parse(output.value) as unknown
-    adoptRows.value = withDupMarks(toAdoptItems(parsed))
-  } catch {
-    adoptRows.value = []
-    ElMessage.warning('产出不是合法 JSON，无法自动采纳')
-  }
-  adoptSelection.value = []
-  if (!adoptRows.value.length) {
-    adoptVisible.value = true
+  // 与后端导出同一口径：裸数组 / {cases|list|data} 包装 / ```json 围栏都认
+  const parsed = parseStructured(output.value)
+  adoptRows.value = parsed.ok ? withDupMarks(toAdoptItems(unwrapRecords(parsed.value))) : []
+  if (!parsed.ok) {
+    ElMessage.warning('产出不是合法 JSON，无法自动采纳；请检查原文里的代码块是否完整')
     return
   }
+  if (!adoptRows.value.length) {
+    // 解析出 0 条时开弹窗只会得到一张空白表：明确告诉用户去原文里定位问题
+    ElMessage.warning('产出里没有解析出可采纳的结构化条目；请检查原文 JSON 是否为 {cases:[…]} 包装或条目数组')
+    return
+  }
+  adoptSelection.value = []
   adoptForm.projectId = appStore.currentProjectId
   await loadAdoptScope()
   if (adoptForm.projectId === appStore.currentProjectId) {
@@ -2212,6 +2966,12 @@ async function confirmAdopt(): Promise<void> {
     ElMessage.warning('请先勾选要采纳的用例')
     return
   }
+  // 判定为「有异议」的用例不落正式资产，只采纳「认可」的
+  const adoptable = adoptSelection.value.filter((row) => row.decision !== 'disputed')
+  if (!adoptable.length) {
+    ElMessage.warning('没有可采纳的用例（已勾选的都被标记为有异议）')
+    return
+  }
   adopting.value = true
   try {
     const result = await caseApi.adopt({
@@ -2219,9 +2979,13 @@ async function confirmAdopt(): Promise<void> {
       moduleId: adoptForm.moduleId,
       requirementId: adoptForm.requirementId,
       versionId: adoptForm.versionId,
-      cases: adoptSelection.value,
+      cases: adoptable,
+      // recordId + case 是后端幂等键：双击/重试直接回传首次结果
+      recordId: loadedRecordId.value ?? undefined,
     })
-    ElMessage.success(`已采纳 ${result.count} 条用例`)
+    const rate = Math.round((result.revision?.revisionRate ?? 0) * 100)
+    ElMessage.success(`已采纳 ${result.count} 条用例（修订率 ${rate}%）`)
+    markAdopted('case', `用例 × ${result.count}`)
     adoptVisible.value = false
     await badgeStore.load()
   } catch (err) {
@@ -2304,8 +3068,10 @@ async function confirmAdoptReport(): Promise<void> {
       periodStart: reportPeriod.value?.[0] ?? '',
       periodEnd: reportPeriod.value?.[1] ?? '',
       content: output.value,
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success('已采纳为报告草稿')
+    markAdopted('report', '报告草稿')
     reportAdoptVisible.value = false
     await badgeStore.load()
     void router.push(`/reports/${report.id}`)
@@ -2354,13 +3120,35 @@ function scriptNameOf(category: AutomationCategory): string {
  * ai=true 时编号走 AI_ 前缀独立序列（AI_AUTO-W / AI_AUTO-A / AI_AUTO-I / AI_PERF），
  * 与人工创建脚本互不干扰。
  */
-async function importToAutomation(category: AutomationCategory): Promise<void> {
+/** 入库前确认脚本归属项目：默认当前项目，允许改（脚本资产按项目归档）。 */
+const scriptProjectVisible = ref(false)
+const scriptProjectId = ref<number | null>(null)
+const pendingScriptCategory = ref<AutomationCategory | null>(null)
+
+function askImportToAutomation(category: AutomationCategory): void {
   if (!output.value.trim()) {
     ElMessage.warning('暂无产出')
     return
   }
-  if (!appStore.currentProjectId) {
-    ElMessage.warning('请先选择项目，再加入自动化脚本')
+  pendingScriptCategory.value = category
+  scriptProjectId.value = appStore.currentProjectId
+  scriptProjectVisible.value = true
+}
+
+async function confirmImportToAutomation(): Promise<void> {
+  const category = pendingScriptCategory.value
+  if (!category) return
+  if (!scriptProjectId.value) {
+    ElMessage.warning('请选择项目')
+    return
+  }
+  scriptProjectVisible.value = false
+  await importToAutomation(category, scriptProjectId.value)
+}
+
+async function importToAutomation(category: AutomationCategory, projectId: number): Promise<void> {
+  if (!output.value.trim()) {
+    ElMessage.warning('暂无产出')
     return
   }
   importingScript.value = true
@@ -2369,8 +3157,9 @@ async function importToAutomation(category: AutomationCategory): Promise<void> {
       output: output.value,
       category,
       name: scriptNameOf(category),
-      projectId: appStore.currentProjectId,
-      moduleId: moduleId.value ?? undefined,
+      projectId,
+      // 功能点只对当前项目有效：改了归属项目就不能再带旧节点
+      moduleId: projectId === appStore.currentProjectId ? moduleId.value ?? undefined : undefined,
       description: values.scenario ?? '',
       framework: category === 'performance' ? 'jmeter' : values.framework ?? '',
       language: category === 'performance' ? 'xml' : 'python',
@@ -2379,6 +3168,7 @@ async function importToAutomation(category: AutomationCategory): Promise<void> {
       targetType: category === 'performance' ? 'performance' : category,
       source: 'ai',
       ai: true,
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success(`已入库：${script.scriptNo}`)
     await badgeStore.load()
@@ -2406,6 +3196,7 @@ async function importToSqlScript(): Promise<void> {
       projectId: appStore.currentProjectId ?? undefined,
       description: values.intent ?? values.schemaDesc ?? '',
       ai: true,
+      recordId: loadedRecordId.value ?? undefined,
     })
     ElMessage.success(`已入库：${script.scriptNo}`)
     await badgeStore.load()
@@ -2428,13 +3219,13 @@ const pageActive = ref(true)
 let mountedOnce = false
 
 watch(
-  () => route.query.text,
+  () => [route.query.text, route.query.textToken],
   () => {
     // keep-alive 下其他页面的查询变化也会触发，隐藏时不能清掉本页填好的内容
     if (!pageActive.value) {
       return
     }
-    if (route.query.text) {
+    if (route.query.text || route.query.textToken) {
       resetValues()
     }
   },
@@ -2448,14 +3239,40 @@ onActivated(() => {
 
 onDeactivated(() => {
   pageActive.value = false
+  // 切页不中止旧流会让模型产出继续落到看不见的组件里：离开页面时直接取消
+  if (running.value) {
+    cancelled.value = true
+    streamAbort?.abort()
+    if (activeTaskId) {
+      void labApi.cancelTask(activeTaskId).catch(() => {})
+    }
+  }
 })
 watch(capability, () => {
+  // 换能力先断旧流：旧产出的增量帧不允许追加到新能力的产出区
+  if (running.value) {
+    cancelled.value = true
+    streamAbort?.abort()
+    if (activeTaskId) {
+      void labApi.cancelTask(activeTaskId).catch(() => {})
+    }
+  }
+  running.value = false
   resetValues()
+  resetOutputViewFormat()
   output.value = ''
   loadedRecordId.value = null
   excelArtifact.value = null
   reasoning.value = ''
   finished.value = false
+  cancelled.value = false
+  reviewRequired.value = false
+  reviewUnknown.value = false
+  truncated.value = false
+  rejected.value = false
+  adoptedTargets.value = []
+  adoptedSummaries.value = []
+  dedupInfo.value = null
   xmindTree.value = []
   // 换能力就换一套模板：类别不同，已选模板不能再沿用
   useTemplate.value = false
@@ -2467,15 +3284,25 @@ watch(capability, () => {
   historyTotal.value = 0
   historyPage.value = 1
   historyDetail.value = null
+  compareMode.value = false
+  compareIds.value = []
+  compareDiff.value = null
   void loadHistory(1)
 })
 
 async function loadPipelineRecord(): Promise<void> {
   const id = Number(route.query.recordId ?? 0)
   output.value = ''
+  resetOutputViewFormat()
   model.value = ''
   latencyMs.value = 0
   finished.value = false
+  cancelled.value = false
+  reviewUnknown.value = false
+  truncated.value = false
+  rejected.value = false
+  adoptedTargets.value = []
+  adoptedSummaries.value = []
   loadedRecordId.value = null
   if (!id) return
   try {
@@ -2489,6 +3316,11 @@ async function loadPipelineRecord(): Promise<void> {
     latencyMs.value = record.latencyMs ?? 0
     finished.value = Boolean(record.outputText)
     reviewRequired.value = record.reviewRequired
+    // 深链/刷新打开历史记录时按记录真实状态还原：驳回是终态，采纳入口必须保持禁用
+    rejected.value = record.reviewStatus === 'rejected'
+    for (const item of record.adoptions ?? []) {
+      markAdopted(item.target, adoptedSummaryOf(item.target, item.payload))
+    }
     loadedRecordId.value = record.id
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载流水线产出失败')
@@ -2510,6 +3342,7 @@ onMounted(async () => {
     void router.replace('/lab')
     return
   }
+  resetOutputViewFormat()
   await labStore.loadModuleOptions(appStore.currentProjectId ?? undefined)
   syncModulePath()
   await loadVersionOptions()
@@ -2739,6 +3572,9 @@ watch(
 
 .cap-output {
   min-height: 420px;
+  /* 长产出限制产出区自身滚动，操作条吸顶，不用滚回页面顶部才能复制/下载 */
+  max-height: calc(100vh - 150px);
+  overflow-y: auto;
 }
 
 .cap-output__head {
@@ -2840,6 +3676,11 @@ watch(
 .cap-history__item.is-active {
   border-color: var(--el-color-primary);
   background: var(--aitp-primary-soft);
+}
+
+.cap-history__item.is-compared {
+  border-color: var(--el-color-success);
+  background: var(--el-color-success-light-9, #f0f9eb);
 }
 
 .cap-history__item-top {
@@ -2969,13 +3810,18 @@ watch(
   color: var(--aitp-text-weak);
 }
 
-/* 产出物操作条：复制 / 下载 / 导出 / 采纳 / 入库都挂在产出区 */
+/* 产出物操作条：复制 / 下载 / 导出 / 采纳 / 入库都挂在产出区；吸顶不随长产出滚走 */
 .cap-output__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 6px 0;
+  background: var(--aitp-panel);
 }
 
 .cap-output__actions :deep(.el-button + .el-button) {
@@ -3009,6 +3855,83 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* 采纳修订率：AI 原样 / 改过 / 手工 一条常驻统计 */
+.adopt-revision {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--aitp-text-weak);
+}
+
+/* 采纳弹窗按类型勾选的分组条 */
+.adopt-type-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--aitp-border);
+  border-radius: 8px;
+  background: var(--aitp-subtle);
+}
+
+.adopt-type-filter__label {
+  font-size: 12px;
+  color: var(--aitp-text-weak);
+}
+
+/* ---- 两轮差异对照 ---- */
+.compare-summary {
+  margin-bottom: 12px;
+}
+
+.compare-group-title {
+  margin: 14px 0 6px;
+  font-size: 13px;
+  color: var(--aitp-text);
+}
+
+.compare-row {
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.compare-row--added {
+  background: var(--el-color-success-light-9, #f0f9eb);
+  color: var(--el-color-success);
+}
+
+.compare-row--removed {
+  background: var(--el-color-danger-light-9, #fef0f0);
+  color: var(--el-color-danger);
+  text-decoration: line-through;
+}
+
+.compare-row--modified {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  background: var(--el-color-warning-light-9, #fdf6ec);
+}
+
+.compare-row--modified .compare-before {
+  color: var(--el-color-danger);
+  text-decoration: line-through;
+}
+
+.compare-row--modified .compare-arrow {
+  color: var(--aitp-text-weak);
+  flex-shrink: 0;
+}
+
+.compare-row--modified .compare-after {
+  color: var(--el-color-success);
 }
 
 /* 生成去重结论块：需求导入/测试点等非采纳弹窗路径也能看到判重过程 */

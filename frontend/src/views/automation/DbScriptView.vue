@@ -11,12 +11,14 @@
 
     <el-tabs v-model="activeTab" class="db-script-tabs">
       <el-tab-pane label="关系型数据库" name="relational" />
-      <el-tab-pane label="非关系型数据库（即将支持）" name="nonrelational" />
+      <el-tab-pane label="非关系型数据库（暂不支持脚本管理）" name="nonrelational" />
     </el-tabs>
 
-    <!-- 非关系型：占位 -->
+    <!-- 非关系型：暂不支持脚本资产，只读检查点已支持 Mongo/Redis -->
     <div v-if="activeTab === 'nonrelational'" class="db-script-placeholder">
-      <el-empty description="功能开发中，敬请期待......" />
+      <el-empty
+        description="非关系型脚本资产管理暂不支持；只读检查点已支持 MongoDB / Redis，可在执行环境中配置后用于 DB 步骤只读校验。"
+      />
     </div>
 
     <!-- 关系型：SQL 脚本库 -->
@@ -69,12 +71,12 @@
         <el-form-item label="脚本类型">
           <el-radio-group v-model="form.scriptType">
             <el-radio value="relational">关系型数据库脚本</el-radio>
-            <el-radio value="nonrelational" disabled>非关系型数据库脚本（即将支持）</el-radio>
+            <el-radio value="nonrelational" disabled>非关系型数据库脚本（暂不支持）</el-radio>
           </el-radio-group>
         </el-form-item>
         <el-empty
           v-if="form.scriptType === 'nonrelational'"
-          description="功能开发中，敬请期待......"
+          description="非关系型脚本资产管理暂不支持；只读检查点支持 MongoDB / Redis。"
         />
         <template v-else>
         <el-row :gutter="12">
@@ -120,7 +122,7 @@
             placeholder="多条语句用分号分隔；{{var}} 引用变量；写操作（INSERT/UPDATE/DELETE/DDL）在「执行前/后」场景放开"
           />
           <p class="muted" style="font-size: 12px; margin-top: 6px">
-            本页「只读校验」固定走只读路径，写操作（INSERT/UPDATE/DELETE/DDL）不会执行，也不会用于正式造数；需要造数时请使用支持写路径的执行前预处理 / 执行后处理场景（支持 MySQL/PostgreSQL 协议族、达梦、SQLite；非关系库写路径开发中）。
+            本页「只读校验」固定走只读路径，写操作（INSERT/UPDATE/DELETE/DDL）不会执行，也不会用于正式造数；需要造数时请使用支持写路径的执行前预处理 / 执行后处理场景（支持 MySQL/PostgreSQL 协议族、达梦、SQLite；非关系库写路径暂不支持，只读检查点支持 MongoDB/Redis）。
           </p>
           <p class="env-hint">
             变量用法：SQL 里用 <code class="text-mono" v-pre>{{变量名}}</code> 引用，例：
@@ -238,6 +240,8 @@ const fetcher = async (params: Record<string, unknown>) => {
     pageSize: Number(params.pageSize ?? 20),
   }
   if (appStore.currentProjectId) query.projectId = appStore.currentProjectId
+  // 未选项目时显式声明「跨项目总览」，避免漏传 projectId 被当成默认全库
+  else query.scope = 'all'
   const keyword = String(params.keyword ?? '').trim()
   if (keyword) query.keyword = keyword
   const refFilter = String(params.referenced ?? '').trim()

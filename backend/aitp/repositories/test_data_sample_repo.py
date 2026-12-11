@@ -118,11 +118,16 @@ class TestDataSampleRepository(BaseRepository):
         ).fetchall()
         return [sample_public(dict(row)) for row in rows]
 
-    def expired(self, now: str) -> list[dict[str, Any]]:
+    def expired(self, now: str, project_id: int | None = None) -> list[dict[str, Any]]:
+        """到期样本查询；传 project_id 时只取本项目，避免跨项目误清理。"""
+        where = ["is_deleted = 0", "expires_at <> ''", "expires_at <= ?"]
+        params: list[Any] = [now]
+        if project_id is not None:
+            where.append("project_id = ?")
+            params.append(int(project_id))
         rows = self.conn.execute(
-            "SELECT * FROM biz_test_data_sample"
-            " WHERE is_deleted = 0 AND expires_at <> '' AND expires_at <= ?"
+            f"SELECT * FROM biz_test_data_sample WHERE {' AND '.join(where)}"
             " ORDER BY id",
-            (now,),
+            params,
         ).fetchall()
         return [dict(row) for row in rows]

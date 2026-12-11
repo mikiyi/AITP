@@ -18,6 +18,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from ..ai import cost as ai_cost
 from ..ai.capability_codes import (
+    BINDABLE_CAPABILITIES,
     CAPABILITIES,
     CAP_PROMPT_OPTIMIZE,
     OUTPUT_JSON,
@@ -80,6 +81,8 @@ class CapabilityRun:
     model: str
     prompt_code: str
     latency_ms: int
+    #: 可读模型标签「档案名（模型）」：轨迹与预检展示用，没配档案时退化成模型名
+    model_label: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
     degrade: dict[str, Any] = field(default_factory=dict)
     egress: str = EGRESS_NONE
@@ -106,6 +109,7 @@ class CapabilityRun:
             "output": self.output,
             "raw": self.raw,
             "model": self.model,
+            "modelLabel": self.model_label,
             "promptCode": self.prompt_code,
             "latencyMs": self.latency_ms,
             "usage": self.usage,
@@ -246,6 +250,18 @@ def _egress_of(config: ResolvedAIConfig) -> tuple[str, str]:
     if egress == EGRESS_NONE:
         return egress, ""
     return egress, EGRESS_WARNING
+
+
+def model_label_of(config: ResolvedAIConfig, model: str = "") -> str:
+    """可读模型标签：有档案名时「档案名（模型）」，否则退回模型名。
+
+    执行轨迹与预检标签都要回答「这次到底是谁在跑」，只给模型串看不出用的是哪个档案。
+    """
+    name = str(config.profile_name or "").strip()
+    model_text = str(model or config.model or "").strip()
+    if name and model_text:
+        return f"{name}（{model_text}）"
+    return name or model_text
 
 
 
@@ -692,7 +708,7 @@ def prepare_run(
     resolved_images = list(images or [])
     if resolved_images:
         candidates, resolved_images, vision_note = ai_input_service.adapt_candidates(
-            candidates, resolved_images)
+            candidates, resolved_images, conn)
         if vision_note:
             extra_system = "\n\n".join(part for part in (extra_system, vision_note) if part)
     if resolved_images:
@@ -779,7 +795,7 @@ def execute_run(
         outcome.degrade.to_config = chosen.result.model or outcome.config.model
         outcome.degrade.message = (
             "模型没有返回正文（推理内容可能已占满输出额度）。"
-            "请在「设置 → AI 设置 → LLM设置 → 编辑档案 → 高级设置 → 最大 Token」里调大该档案的单次最大 Token 后重试。"
+            "请在「设置 → AI 设置 → 大模型设置 → 编辑档案 → 高级设置 → 最大 Token」里调大该档案的单次最大 Token 后重试。"
         )
     schema_payload = schema_payload_of(finalization)
     dedup_payload = dedup_payload_of(finalization, plan)
@@ -792,6 +808,7 @@ def execute_run(
         model=chosen.result.model or outcome.config.model,
         prompt_code=plan.binding.prompt_code,
         latency_ms=sum(item.result.latency_ms for item in outcomes),
+        model_label=model_label_of(chosen.config, chosen.result.model or outcome.config.model),
         usage=merged_usage,
         degrade=outcome.degrade.as_dict(),
         egress=egress,
@@ -1179,6 +1196,7 @@ def capability_cards(codes: Iterable[str] | None = None) -> list[dict[str, Any]]
     for code in codes:
         card = capability_card(CAPABILITIES[code])
         card["useCount"] = use_counts.get(code, 0)
+        card["bindable"] = code in BINDABLE_CAPABILITIES
         result.append(card)
     return result
 
@@ -1403,15 +1421,15 @@ def normalize_module_routes(raw: list[Any], top_k: int) -> list[dict[str, Any]]:
 # ---------------- 路由输入准备 ----------------
 
 def module_options(conn: sqlite3.Connection, project_id: int | None) -> list[dict[str, Any]]:
-    """项目下的全部节点（模块/子模块/功能），带完整路径，供功能点路由使用。"""
+    """项目下的全部节点（模块/子模块/功能），带完整路径，供功能点路由使用。
+
+    没给项目就返回空：替用户挑一个项目去匹配功能点，等于把产物归到别人项目里。
+    """
+    if project_id is None:
+        return []
     from ..repositories.project_repo import ProjectRepository
 
     module_repo = ModuleRepository(conn)
-    if project_id is None:
-        projects = ProjectRepository(conn).list_all({"status": "active"}, None, limit=200)
-        if not projects:
-            return []
-        project_id = int(projects[0]["id"])
     project = ProjectRepository(conn).get(project_id)
     if not project:
         return []
@@ -1436,11 +1454,50 @@ def _capability_catalog_text(catalog: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+#: 功能点目录送进提示词的字数上限：大项目几千节点会把提示词撑爆，
+#: 截断后显式告知模型「没列全」，让它按名称判断而不是硬选一个目录内的 id
+MAX_MODULE_CATALOG_CHARS = 6000
+
+
 def _module_catalog_text(options: list[dict[str, Any]]) -> str:
-    lines = []
+    lines: list[str] = []
+    used = 0
     for item in options:
-        lines.append(f"- id={item['id']}｜{item['path']}｜类型：{item['nodeType']}")
+        line = f"- id={item['id']}｜{item['path']}｜类型：{item['nodeType']}"
+        if lines and used + len(line) + 1 > MAX_MODULE_CATALOG_CHARS:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    if len(lines) < len(options):
+        lines.append(
+            f"- （目录共 {len(options)} 个节点，受长度限制只列出前 {len(lines)} 个；"
+            "未列出的节点请按名称语义自行判断，不要凭空编造 id）"
+        )
     return "\n".join(lines)
+
+
+#: 能力路由最低分：低于该分的候选对用户是噪音，不进计划（关键词兜底为 0.35 起，不受影响）
+CAPABILITY_ROUTE_MIN_SCORE = 0.2
+#: 功能点路由最低分：要求命中节点名或至少两段路径，避免一个泛词就绑定功能点
+MODULE_ROUTE_MIN_SCORE = 0.4
+
+
+def _canonical_module_routes(
+    routes: list[dict[str, Any]], options: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """只保留目录里真实存在的功能点，路径以库里的完整路径为准。
+
+    模型可能返回目录外的 id（幻觉或别的项目），直接采信会让计划归属到错的功能点，
+    甚至带进别的项目里执行。
+    """
+    by_id = {int(item["id"]): item for item in options}
+    result: list[dict[str, Any]] = []
+    for route in routes:
+        option = by_id.get(int(route.get("moduleId") or 0))
+        if option is None:
+            continue
+        result.append({**route, "path": str(option["path"])})
+    return result
 
 
 def route_text(
@@ -1453,13 +1510,19 @@ def route_text(
     """智能路由：一次给出「用哪个能力」与「归到哪个功能点」。
 
     模型可用时走提示词路由，模型不可用或输出不可解析时按关键词打分兜底，
-    保证没有 API Key 也能给出候选。
+    保证没有 API Key 也能给出候选。`capabilitySource` / `moduleSource` 分开
+    回传，用户在界面上能看出这一步是模型判断还是关键词兜底。
     """
     registry = get_registry()
     catalog = capability_catalog()
-    source = "fallback"
+    capability_source = "fallback"
+    module_source = "none"
     capability_routes: list[dict[str, Any]] = []
     module_routes: list[dict[str, Any]] = []
+    # 路由本身也要花 token：两次模型调用（能力 + 功能点）的用量必须如实回传，
+    # 否则用户只看到「匹配了一下」，不知道这次匹配的成本。
+    usages: list[Any] = []
+    route_models: list[str] = []
 
     try:
         prompt = registry.render("intent-router", {
@@ -1470,17 +1533,24 @@ def route_text(
             available_candidates(None), build_messages(prompt), mask_enabled=cloud_mask_enabled(conn)
         )
         prompt_usage.record(conn, "intent-router")
+        usages.append(outcome.result.usage)
+        route_models.append(outcome.result.model or outcome.config.model)
         payload = parse_route_payload(outcome.result.content or "")
         capability_routes = normalize_capability_routes(payload.get("routes") or [], top_k)
         if capability_routes:
-            source = "ai"
+            capability_source = "ai"
     except Exception:  # noqa: BLE001
         capability_routes = []
     # 关键词命中始终参与排序，避免本地小模型固定回复把真正相关的能力挤掉
     keyword_routes = score_capabilities(text, max(top_k, 6))
     capability_routes = fuse_capability_routes(capability_routes, keyword_routes, top_k)
     if capability_routes and all(item.get("source") == "fallback" for item in capability_routes):
-        source = "fallback"
+        capability_source = "fallback"
+    # 低分候选不展示：0.0x 的「也可能相关」只会让用户多花时间排除
+    capability_routes = [
+        item for item in capability_routes
+        if float(item.get("score") or 0) >= CAPABILITY_ROUTE_MIN_SCORE
+    ]
 
     options = module_options(conn, project_id)
     if options:
@@ -1493,14 +1563,24 @@ def route_text(
                 available_candidates(None), build_messages(prompt), mask_enabled=cloud_mask_enabled(conn)
             )
             prompt_usage.record(conn, "module-router")
+            usages.append(outcome.result.usage)
+            route_models.append(outcome.result.model or outcome.config.model)
             payload = parse_route_payload(outcome.result.content or "")
             module_routes = normalize_module_routes(payload.get("routes") or [], top_k)
+            module_routes = _canonical_module_routes(module_routes, options)
             if module_routes:
-                source = "ai"
+                module_source = "ai"
         except Exception:  # noqa: BLE001
             module_routes = []
         if not module_routes:
             module_routes = score_modules(text, options, top_k)
+            module_source = "fallback" if module_routes else "none"
+        module_routes = [
+            item for item in module_routes
+            if float(item.get("score") or 0) >= MODULE_ROUTE_MIN_SCORE
+        ]
+        if not module_routes:
+            module_source = "none"
 
     # 能力候选带上最匹配的功能点，前端点选后可直接带着归属进入
     best_module = module_routes[0] if module_routes else None
@@ -1515,7 +1595,16 @@ def route_text(
     return {
         "capabilityRoutes": capability_routes,
         "moduleRoutes": module_routes,
-        "source": source,
+        # 兼容旧字段：任一维是模型判断就算 ai
+        "source": "ai" if "ai" in (capability_source, module_source) else "fallback",
+        "capabilitySource": capability_source,
+        "moduleSource": module_source,
+        # 本次匹配的 token 用量（没调模型时 calls=0）：凭空猜的成本比不显示更糟
+        "usage": {
+            **_merge_usages(usages),
+            "calls": len(usages),
+            "model": route_models[0] if route_models else "",
+        },
         "text": text,
     }
 
@@ -1565,25 +1654,62 @@ def route_input(
 # ---------------- 知识库检索上下文（问答助手用） ----------------
 
 def retrieve_knowledge_context(
-    conn: sqlite3.Connection, question: str, limit: int = 5
-) -> tuple[str, list[dict[str, Any]], str]:
-    """从正式知识库检索上下文，返回 (带 [K1] 标记的正文, 引用清单, 失败原因)。
+    conn: sqlite3.Connection, question: str, limit: int = 5,
+    project_id: int | None = None, mode: str = "kb", egress: str = EGRESS_NONE,
+) -> tuple[str, list[dict[str, Any]], str, str]:
+    """从正式知识库 + 本地知识池检索上下文，返回 (正文, 引用清单, 失败原因, 池提示)。
 
     第三个元素为空表示检索正常。失败必须和「没检索到」区分开：
     把异常咽下去会让模型在没有任何依据的情况下照常作答。
+    第四个元素是本地知识池的降级提示（索引缺失/换机/口令错）：
+    池出问题时正式库结果照常返回，只把「哪份索引不可用」告诉用户。
+    ``mode`` 为问答页面选的模式：直答看「本地资料参与直答」、混合看「参与混合检索」。
+    ``egress`` 是本次作答模型的出网级别：非本机时必须过外发闸门（方案 §12），
+    ``local_only`` 直接剔除池结果，``masked_text`` 只保留脱敏后的文本。
     """
     from ..repositories.knowledge_repo import KnowledgeRepository
+    from . import pool_search
 
     if not question.strip():
-        return "", [], ""
+        return "", [], "", ""
     try:
-        result = _search_kb_for_ask(conn, question, KnowledgeRepository, limit)
+        result = _search_kb_for_ask(conn, question, KnowledgeRepository, limit,
+                                    project_id=project_id)
     except Exception as exc:  # noqa: BLE001 - 检索失败要显式回传，不能伪装成空结果
         logger.warning("知识库检索失败: %s", exc)
-        return "", [], f"知识库检索失败（{type(exc).__name__}），本次回答没有引用任何知识条目"
-    rows = result.get("list") or []
+        return "", [], f"知识库检索失败（{type(exc).__name__}），本次回答没有引用任何知识条目", ""
+    # 阶段 3：本地知识池作为第二路召回并入；池任何异常都只降级、不打断正式库
+    pool_result: dict[str, Any]
+    conf: dict[str, bool] = dict(pool_search.SETTING_DEFAULTS)
+    try:
+        conf = pool_search.settings(conn)
+        allow_pool = conf["enabled"] and bool(conf.get("answer_kb" if mode == "kb" else "answer_hybrid"))
+        pool_result = (pool_search.search(conn, question, limit=max(1, int(limit)))
+                       if allow_pool else {"rows": [], "pools": 0, "warnings": []})
+    except Exception as exc:  # noqa: BLE001 - 池检索失败不能影响正式库问答
+        logger.warning("本地知识池检索失败: %s", exc)
+        pool_result = {"rows": [], "pools": 0, "warnings": []}
+    pool_rows = list(pool_result.get("rows") or [])
+    # 阶段 6 外发闸门：云端模型只拿脱敏文本；设置成不外发时宁可不引用，也不偷偷外发
+    egress_note = ""
+    if pool_rows and egress != EGRESS_NONE:
+        if not conf.get("egress_masked"):
+            pool_rows = []
+            egress_note = ("本次作答使用云端模型，按「本地资料不外发」设置，本地资料未参与本次回答；"
+                           "可在「设置 → 本地知识池 → 外发方式」改为「脱敏后外发」。")
+        else:
+            pool_rows, masked_hits = pool_search.mask_rows(pool_rows)
+            egress_note = (f"本地资料已脱敏后参与本次回答（命中 {masked_hits} 处敏感信息，"
+                           "原文未外发）。")
+    pool_warning = pool_search.warning_text(list(pool_result.get("warnings") or []))
+    pool_warning = "；".join(part for part in (egress_note, pool_warning) if part)
+    rows = pool_search.fuse_with_formal(
+        [dict(row) for row in (result.get("list") or [])],
+        pool_rows,
+        max(1, int(limit)),
+    )
     if not rows:
-        return "", [], ""
+        return "", [], "", pool_warning
 
     blocks: list[str] = []
     refs: list[dict[str, Any]] = []
@@ -1591,18 +1717,26 @@ def retrieve_knowledge_context(
         marker = f"K{index}"
         title = str(row.get("title") or "")
         content = str(row.get("content") or "")
+        source = str(row.get("source") or pool_search.SOURCE_KB)
         blocks.append(f"[{marker}] {title}\n{content}")
-        refs.append({
+        ref: dict[str, Any] = {
             "marker": marker,
             "articleId": row.get("id"),
             "title": title,
             "category": row.get("category"),
-        })
-    return "\n\n".join(blocks), refs, ""
+            "source": source,
+        }
+        if source == pool_search.SOURCE_POOL:
+            ref["poolId"] = row.get("poolId")
+            ref["poolName"] = row.get("poolName")
+            ref["relPath"] = row.get("relPath")
+        refs.append(ref)
+    return "\n\n".join(blocks), refs, "", pool_warning
 
 
 def _search_kb_for_ask(
-    conn: sqlite3.Connection, question: str, repo_cls: type[Any], limit: int
+    conn: sqlite3.Connection, question: str, repo_cls: type[Any], limit: int,
+    project_id: int | None = None,
 ) -> dict[str, Any]:
     """问答链路专用检索：复用正式库的表 / 列 / published 过滤，额外开启兜底切词。
 
@@ -1615,14 +1749,23 @@ def _search_kb_for_ask(
     from ..db.fts import hybrid_search
     from .knowledge_embedding_service import fuse_with_literal
 
+    # 项目内问答只召回「本项目 + 全局」知识，避免把其他项目私有条目作为引用；
+    # 没有项目上下文时只召回全局知识，绝不能退化成全库检索
+    where = "review_status = 'published'"
+    where_params: list[Any] = []
+    if project_id is not None:
+        where += " AND (project_id IS NULL OR project_id = ?)"
+        where_params.append(int(project_id))
+    else:
+        where += " AND project_id IS NULL"
     result = hybrid_search(
         conn,
         fts_table=str(repo_cls.FTS_TABLE),
         content_table=str(repo_cls.table),
         keyword=question,
         columns=list(repo_cls.FTS_COLUMNS),
-        extra_where="review_status = 'published'",
-        extra_params=(),
+        extra_where=where,
+        extra_params=tuple(where_params),
         page_num=1,
         page_size=max(1, int(limit)),
         fallback_on_empty=True,
@@ -1631,7 +1774,7 @@ def _search_kb_for_ask(
     rows = result.get("list") or []
     # 四期专项 B：有嵌入模型时把向量召回一起融进问答引用；无模型时保持原样。
     fused, used_vector = fuse_with_literal(
-        conn, question, [dict(row) for row in rows], project_id=None,
+        conn, question, [dict(row) for row in rows], project_id=project_id,
         limit=max(1, int(limit)),
     )
     if used_vector:

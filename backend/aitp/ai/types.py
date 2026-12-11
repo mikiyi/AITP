@@ -56,10 +56,12 @@ class ResolvedAIConfig:
 
     @property
     def egress(self) -> str:
-        """输入是否会离开本机。"""
+        """输入是否会离开本机：档案标本地还不够，地址必须是回环。"""
         from ..common.constants import EGRESS_NONE, EGRESS_THIRD_PARTY
+        from ..common.net import is_loopback_url
 
-        return EGRESS_NONE if self.is_local else EGRESS_THIRD_PARTY
+        local_safe = self.is_local and is_loopback_url(self.base_url)
+        return EGRESS_NONE if local_safe else EGRESS_THIRD_PARTY
 
     def as_dict(self) -> dict[str, Any]:
         return {

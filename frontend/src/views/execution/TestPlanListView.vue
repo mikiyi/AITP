@@ -311,8 +311,10 @@
       </div>
 
       <el-table
+        ref="caseTableRef"
         v-loading="caseLoading"
         :data="candidates"
+        row-key="id"
         border
         size="small"
         max-height="340"
@@ -371,7 +373,7 @@
 </template>
 
 <script setup lang="ts">
-import { onActivated, onMounted, reactive, ref, watch } from 'vue'
+import { nextTick, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Calendar, MagicStick, Plus, Refresh, RefreshLeft, Search, VideoPlay } from '@element-plus/icons-vue'
@@ -416,6 +418,10 @@ const prodDialog = ref<InstanceType<typeof ProdConfirmDialog> | null>(null)
 const caseLoading = ref(false)
 const candidates = ref<TestCase[]>([])
 const selectedCaseIds = ref<number[]>([])
+const caseTableRef = ref<{
+  clearSelection: () => void
+  toggleRowSelection: (row: TestCase, selected?: boolean) => void
+} | null>(null)
 const launchPlan = ref<TestPlan | null>(null)
 const launchForm = reactive({
   name: '',
@@ -479,6 +485,14 @@ async function applyPreset(): Promise<void> {
       versionId: launchPlan.value.versionId ?? undefined,
     })
     candidates.value = result.cases as unknown as TestCase[]
+    // 圈选结果必须同步回表格勾选态：只改 selectedCaseIds 会出现「已选 N 条但一个勾都没有」，
+    // 用户随手点一行就会被 selection-change 覆盖成 1 条。
+    await nextTick()
+    caseTableRef.value?.clearSelection()
+    const picked = new Set(result.caseIds.map(Number))
+    for (const row of candidates.value) {
+      caseTableRef.value?.toggleRowSelection(row, picked.has(Number(row.id)))
+    }
     selectedCaseIds.value = result.caseIds
     ElMessage.success(`按预设圈选 ${result.count} 条用例`)
   } catch (err) {
@@ -795,6 +809,11 @@ async function openLaunch(row: TestPlan): Promise<void> {
 async function loadCandidates(): Promise<void> {
   const plan = launchPlan.value
   if (!plan) return
+  // 手动筛选与范围预设是两套圈选口径：筛选后必须清掉预设与旧勾选，
+  // 否则提交时仍按预设圈选，实际入轮数量与表格里看到的不一致
+  launchForm.scopePreset = ''
+  selectedCaseIds.value = []
+  caseTableRef.value?.clearSelection()
   caseLoading.value = true
   try {
     candidates.value = await fetchAllPages((pageNum, pageSize) => caseApi.list({
@@ -825,7 +844,14 @@ async function launchRun(): Promise<void> {
     ElMessage.warning('轮次名称不能为空')
     return
   }
-  if (!selectedCaseIds.value.length && !launchForm.scopePreset) {
+  // 手动筛选后即使一条没勾，也按当前筛选结果落库，不能悄悄退回预设圈选
+  const hasFilter = Boolean(
+    launchFilter.requirementId || launchFilter.caseType || launchFilter.priority,
+  )
+  const caseIds = selectedCaseIds.value.length
+    ? [...selectedCaseIds.value]
+    : (hasFilter ? candidates.value.map((row) => Number(row.id)) : [])
+  if (!caseIds.length && !launchForm.scopePreset) {
     ElMessage.warning('请先勾选要执行的用例，或选择范围预设后按预设圈选')
     return
   }
@@ -842,10 +868,10 @@ async function launchRun(): Promise<void> {
     const run = await testPlanApi.createRun(launchPlan.value.id, {
       name: launchForm.name,
       envId: launchForm.envId,
-      caseIds: selectedCaseIds.value,
+      caseIds,
       roundType: launchForm.roundType || undefined,
       goal: launchForm.goal || undefined,
-      scopePreset: launchForm.scopePreset || undefined,
+      scopePreset: caseIds.length ? undefined : (launchForm.scopePreset || undefined),
       plannedStart: launchForm.plannedRange?.[0] || undefined,
       plannedEnd: launchForm.plannedRange?.[1] || undefined,
     })

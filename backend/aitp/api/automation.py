@@ -16,13 +16,14 @@ from typing import Any
 from flask import Blueprint, Response, current_app, request, send_file
 
 from ..common.automation_frameworks import default_for, framework_codes, normalize_platforms
-from ..common.validators import check_choice, optional_str, require_int, require_str
+from ..common.validators import check_choice, optional_int, optional_str, require_int, require_str
 from ..envelope import ok
 from ..errors import AppError, ErrorCode
 from ..repositories.automation_repo import CATEGORY_API, CATEGORY_APP, CATEGORY_LABEL, CATEGORY_PERFORMANCE, CATEGORY_SUFFIX, CATEGORY_WEB, MATCH_MODE_CASE_NO, MATCH_MODES, RUN_MODE_JMETER, SCRIPT_CATEGORIES, SCRIPT_STATUSES, SCRIPT_STATUS_DISABLED, AutomationRunRepository, AutomationScriptRepository, run_summary, script_summary
 from ..repositories.script_asset_repo import AutomationScriptVersionRepository, UiElementRepository
 from ..services import nav_badge_service
 from ..services import (
+    ai_record_service,
     audit_service,
     automation_jobs,
     automation_service,
@@ -39,6 +40,7 @@ from .helpers import (
     guard_project_scope,
     keyword_of,
     page_args,
+    project_scope,
     page_payload,
     path_int,
     query_filters,
@@ -339,12 +341,28 @@ def list_scripts() -> Response:
         items.append(item)
     # referenced 是计算字段，从请求串直接读
     ref_param = str(request.args.get("referenced") or "").strip().lower()
-    if ref_param in ("true", "false"):
-        want = ref_param == "true"
-        items = [item for item in items if bool(item["referenced"]) == want]
     payload = page_payload(page)
-    payload["list"] = items
-    payload["total"] = len(items)
+    if ref_param in ("true", "false"):
+        # 引用过滤依赖场景步骤计算，无法下推 SQL：有序列出全量后过滤，再按页切片
+        want = ref_param == "true"
+        matched: list[dict[str, Any]] = []
+        for batch in repo.iter_rows(filters, keyword_of() or None):
+            for row in batch:
+                item = script_summary(row)
+                refs = refs_map.get(int(row.get("id") or 0), [])
+                item["refs"] = refs
+                item["referenced"] = len(refs) > 0
+                if bool(item["referenced"]) == want:
+                    matched.append(item)
+        size = int(payload.get("pageSize") or page_size)
+        offset = (max(1, page_num) - 1) * size
+        payload["list"] = matched[offset:offset + size]
+        # total / pages 统一用「筛选后命中总数」，与 list() 同口径，翻页按同一分母计算
+        payload["total"] = len(matched)
+        payload["pages"] = (len(matched) + size - 1) // size
+    else:
+        payload["list"] = items
+        payload["total"] = page.total
     # 四个分类的计数要跟列表同一口径，否则切到 A 项目仍显示全库脚本数
     payload["categoryCounts"] = repo.count_by_category(filters.get("project_id"))
     return ok(payload)
@@ -439,6 +457,17 @@ def delete_script(pk: str) -> Response:
     row = repo.get(target)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "脚本不存在")
+    guard_project_scope(row, project_scope(), "自动化脚本")
+    # 被接口场景引用的脚本不能直接删：场景里只存 scriptNo，删掉后要等运行才报脚本不存在
+    refs = repo.scenario_refs(row.get("project_id")).get(target, [])
+    if refs:
+        names = "、".join(
+            f"{ref.get('refNo') or ''} {ref.get('name') or ''}".strip() for ref in refs[:5]
+        )
+        raise AppError(
+            ErrorCode.ILLEGAL_OPERATION,
+            f"脚本仍被 {len(refs)} 个接口场景引用（{names}），请先在场景中移除引用",
+        )
     repo.soft_delete(target)
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_DELETE, audit_service.RESOURCE_AUTOMATION_SCRIPT,
@@ -505,6 +534,10 @@ def copy_script(pk: str) -> Response:
 def list_script_versions(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
+    script = AutomationScriptRepository(conn).get(target)
+    if script is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "脚本不存在")
+    guard_project_scope(script, scope_arg(), "自动化脚本")
     page = AutomationScriptVersionRepository(conn).list(
         {"script_id": target}, None, page_num=1, page_size=100)
     return ok({"list": [
@@ -523,21 +556,35 @@ def script_diff(pk: str) -> Response:
     row = repo.get(target)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "脚本不存在")
+    guard_project_scope(row, scope_arg(), "自动化脚本")
     vrepo = AutomationScriptVersionRepository(conn)
-    base_id = optional_str(request.args.get("base"), "base", 20)
-    target_id = optional_str(request.args.get("target"), "target", 20) or "current"
+    base_raw = optional_str(request.args.get("base"), "base", 20)
+    target_raw = optional_str(request.args.get("target"), "target", 20) or "current"
+    # base/target 是版本号字符串；非数字必须报参数错误，不能落成 500。
+    base_id = optional_int(base_raw, "base")
+    target_id: int | str = "current"
+    if target_raw != "current":
+        target_id = require_int(target_raw, "target")
+
+    def version_content(version_id: int, label: str) -> str:
+        version_row = vrepo.get(version_id)
+        if (
+            version_row is None
+            or int(version_row.get("is_deleted") or 0) != 0
+            or int(version_row.get("script_id") or 0) != target
+        ):
+            raise AppError(ErrorCode.RESOURCE_NOT_FOUND, f"{label}版本不存在")
+        return str(version_row.get("content") or "")
+
     base_content = str(row.get("content") or "")
-    if base_id:
-        base_row = vrepo.get(int(base_id))
-        base_content = str((base_row or {}).get("content") or "")
-    if target_id == "current":
-        target_content = str(row.get("content") or "")
-    else:
-        target_row = vrepo.get(int(target_id))
-        target_content = str((target_row or {}).get("content") or "")
+    if base_id is not None:
+        base_content = version_content(base_id, "基准")
+    target_content = str(row.get("content") or "")
+    if target_id != "current":
+        target_content = version_content(int(target_id), "目标")
     diff = list(difflib.unified_diff(
         base_content.splitlines(), target_content.splitlines(),
-        fromfile=f"v{base_id or 'current'}", tofile=target_id, lineterm="",
+        fromfile=f"v{base_id or 'current'}", tofile=str(target_id), lineterm="",
     ))
     return ok({"diff": diff, "base": base_id or "current", "target": target_id})
 
@@ -549,7 +596,12 @@ def review_script_version(pk: str, vid: str) -> Response:
     row = vrepo.get(path_int(vid))
     if row is None or int(row.get("script_id") or 0) != path_int(pk):
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "版本不存在")
-    status = check_choice(str(body().get("status") or ""), ("approved", "rejected"), "status")
+    script = AutomationScriptRepository(conn).get(path_int(pk))
+    if script is None:
+        raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "脚本不存在")
+    data = body()
+    guard_project_scope(script, project_scope(data), "自动化脚本")
+    status = check_choice(str(data.get("status") or ""), ("approved", "rejected"), "status")
     vrepo.update(int(row["id"]), {"review_status": status})
     commit(conn)
     return ok({"id": row["id"], "reviewStatus": status})
@@ -598,9 +650,11 @@ def update_element(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     repo = UiElementRepository(conn)
-    if repo.get(target) is None:
+    row = repo.get(target)
+    if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "元素不存在")
     data = body()
+    guard_project_scope(row, project_scope(data), "页面元素")
     payload: dict[str, Any] = {}
     for key, col in (("name", "name"), ("selector", "selector"), ("page", "page"), ("description", "description")):
         if key in data:
@@ -617,8 +671,10 @@ def delete_element(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     repo = UiElementRepository(conn)
-    if repo.get(target) is None:
+    row = repo.get(target)
+    if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "元素不存在")
+    guard_project_scope(row, project_scope(), "页面元素")
     repo.soft_delete(target)
     commit(conn)
     return ok({"deleted": True})
@@ -633,6 +689,7 @@ def run_script(pk: str) -> Response:
     row = repo.get(target)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "脚本不存在")
+    guard_project_scope(row, project_scope(body()), "自动化脚本")
     if str(row.get("status") or "") == SCRIPT_STATUS_DISABLED:
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "脚本已停用，先启用再执行")
 
@@ -663,7 +720,8 @@ def run_script(pk: str) -> Response:
               })
         return ok({"queued": True, "task": task})
     result = automation_service.execute_script(
-        conn, row, _db_path(), timeout, test_run_id
+        conn, row, _db_path(), timeout, test_run_id,
+        env_id=_optional_int(row.get("env_id")),
     )
     commit(conn)
     audit(conn, audit_service.AUDIT_ACTION_EXECUTE, audit_service.RESOURCE_AUTOMATION_RUN,
@@ -692,6 +750,8 @@ def batch_run_scripts() -> Response:
     raw_ids = data.get("scriptIds")
     if not isinstance(raw_ids, list) or not raw_ids:
         raise AppError(ErrorCode.PARAM_ERROR, "请至少选择一个自动化脚本")
+    if len(raw_ids) > 20:
+        raise AppError(ErrorCode.PARAM_ERROR, "一次最多批量执行 20 个脚本，请分批投递")
     test_run_id = _check_test_run(conn, data.get("testRunId"))
     timeout = _optional_int(data.get("timeoutSeconds"))
     if timeout is not None and timeout <= 0:
@@ -699,7 +759,7 @@ def batch_run_scripts() -> Response:
 
     repo = AutomationScriptRepository(conn)
     scripts: list[dict[str, Any]] = []
-    for raw in raw_ids[:20]:
+    for raw in raw_ids:
         script_id = _optional_int(raw)
         row = repo.get(script_id) if script_id else None
         if row is None:
@@ -867,9 +927,15 @@ def create_from_output() -> Response:
     content = _extract_code(output, _CODE_LANGUAGES.get(category, ("python", "py")))
     if not content:
         raise AppError(ErrorCode.PARAM_ERROR, "产出里没有可入库的代码内容")
+    record_id = _optional_int(data.get("recordId"))
+    project_id = require_project(conn, require_int(data.get("projectId"), "projectId"))
+    existing = ai_record_service.claim_adoption(
+        conn, record_id, "automation_script", project_id=project_id,
+    )
+    if existing is not None:
+        return ok(existing)
 
     payload = _write_payload(data)
-    project_id = require_project(conn, require_int(data.get("projectId"), "projectId"))
     payload["project_id"] = project_id
     if not str(payload.get("framework") or "").strip():
         # AI 产出未带框架时按类别落默认框架，避免列表「框架」列空着
@@ -892,9 +958,13 @@ def create_from_output() -> Response:
     script_no = repo.next_script_no(category, ai=ai)
     payload["script_no"] = script_no
     script_id = repo.insert(payload)
+    result = script_summary(repo.get(script_id) or {})
+    ai_record_service.finish_adoption(
+        conn, record_id, "automation_script", result,
+        note=f"采纳为自动化脚本 {script_no}",
+    )
     nav_badge_service.increase_for(conn, f"automation_{category}")
     commit(conn)
-    row = repo.get(script_id) or {}
     audit(conn, audit_service.AUDIT_ACTION_IMPORT, audit_service.RESOURCE_AUTOMATION_SCRIPT,
           script_id, name, {"scriptNo": script_no, "category": category, "source": "ai"})
-    return ok(script_summary(row))
+    return ok(result)

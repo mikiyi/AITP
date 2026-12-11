@@ -15,7 +15,8 @@ from ..errors import AppError, ErrorCode
 from ..repositories.ai_record_repo import AIRecordRepository
 from ..services import ai_record_service, audit_service
 from .helpers import (
-    audit, body, commit, db, keyword_of, page_args, page_payload, path_int, scope_arg,
+    audit, body, commit, db, keyword_of, page_args, page_payload, path_int, project_scope,
+    scope_arg,
 )
 
 bp = Blueprint("ai_records", __name__)
@@ -64,9 +65,18 @@ def list_records() -> Response:
 
 @bp.get("/<pk>")
 def get_record(pk: str) -> Response:
+    """执行记录详情。
+
+    带了 projectId 就校验归属：别的项目的产出按「不存在」处理，避免换个 id
+    就能读到别项目的产出。没带 projectId 时保持兼容（深链、未选项目）。
+    """
     conn = db()
+    target = path_int(pk)
+    project_id = scope_arg()
+    if project_id is not None:
+        ai_record_service.check_record_project(conn, target, project_id)
     repo = AIRecordRepository(conn)
-    detail = repo.get_detail(path_int(pk))
+    detail = repo.get_detail(target)
     if not detail:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "执行记录不存在")
     return ok(repo.decorate(detail, full=True))
@@ -77,9 +87,13 @@ def review_record(pk: str) -> Response:
     conn = db()
     target = path_int(pk)
     data = body()
+    project_id = project_scope(data)
+    assert project_id is not None
+    ai_record_service.check_record_project(conn, target, project_id)
     status = require_str(data.get("status"), "status", 20)
     note = str(data.get("note") or "").strip()[:1000]
-    result = ai_record_service.apply_review(conn, target, status, note)
+    reviewer = str(data.get("reviewer") or "").strip()[:64]
+    result = ai_record_service.apply_review(conn, target, status, note, reviewer=reviewer)
     commit(conn)
     audit(
         conn,

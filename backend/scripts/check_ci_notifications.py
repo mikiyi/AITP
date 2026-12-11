@@ -320,6 +320,25 @@ def main() -> int:
 
         # ---------------- 通知渠道 ----------------
         collector_url = f"http://127.0.0.1:{port}/hook"
+        api.expect("默认拒绝回环 Webhook 地址", "POST", "/api/v1/settings/notifications",
+                   ErrorCode.PARAM_ERROR, {
+                       "name": "回环地址", "webhookUrl": collector_url,
+                       "events": ["run.completed"],
+                   })
+        api.expect("默认拒绝私网 Webhook 地址", "POST", "/api/v1/settings/notifications",
+                   ErrorCode.PARAM_ERROR, {
+                       "name": "内网地址", "webhookUrl": "http://10.1.2.3/hook",
+                       "events": ["run.completed"],
+                   })
+        api.expect("默认拒绝链路本地 Webhook 地址", "POST", "/api/v1/settings/notifications",
+                   ErrorCode.PARAM_ERROR, {
+                       "name": "链路本地地址", "webhookUrl": "http://169.254.169.254/latest",
+                       "events": ["run.completed"],
+                   })
+        api.data("PUT", "/api/v1/settings/config", {
+            "items": [{"key": "notify.allow_private_webhook", "value": "true",
+                       "valueType": "bool"}],
+        })
         global_channel = create_channel(
             api, "全局测试群", collector_url, ["run.completed", "backup.failed"], None
         )
@@ -337,6 +356,14 @@ def main() -> int:
         check("渠道保存订阅事件",
               set(global_channel.get("events") or []) == {"run.completed", "backup.failed"},
               str(global_channel)[:200])
+        allow_audits = api.data(
+            "GET", "/api/v1/settings/audit-logs?resourceType=notification_channel&pageSize=100"
+        )
+        check("显式放行内网 Webhook 时写审计",
+              any((item.get("detail") or {}).get("privateWebhook") is True
+                  and (item.get("detail") or {}).get("host") == "127.0.0.1"
+                  for item in allow_audits.get("list") or []),
+              str(allow_audits.get("list"))[:300])
 
         api.expect("非法 Webhook 地址被拒绝", "POST", "/api/v1/settings/notifications",
                    ErrorCode.PARAM_ERROR, {
@@ -369,6 +396,10 @@ def main() -> int:
         check("测试通知同步发送成功",
               tested.get("success") is True and int(tested.get("httpStatus") or 0) == 200,
               str(tested)[:200])
+        check("测试发送不回显对端响应体",
+              "responseText" not in tested and "response_text" not in tested
+              and str(tested.get("message")) == "HTTP 200"
+              and "ok" not in str(tested.get("message")), str(tested)[:200])
         check("接收器收到测试通知",
               wait_for(lambda: len(Collector.received) >= 1), str(Collector.received)[:300])
         test_payload = Collector.received[-1]["body"] if Collector.received else {}
@@ -385,6 +416,22 @@ def main() -> int:
         check("测试发送写发送记录",
               test_log.get("status") == "success" and int(test_log.get("attempts") or 0) == 1,
               str(test_log)[:240])
+        check("测试发送不把对端响应体落库",
+              not str(test_log.get("response_text") or ""), str(test_log)[:240])
+        # 投递前二次校验：开关关掉后，已保存的内网渠道也不能再出网
+        api.data("PUT", "/api/v1/settings/config", {
+            "items": [{"key": "notify.allow_private_webhook", "value": "false",
+                       "valueType": "bool"}],
+        })
+        blocked = api.data("POST",
+                           f"/api/v1/settings/notifications/{global_channel['id']}/test")
+        check("关闭开关后内网渠道投递被拒绝",
+              blocked.get("success") is False and blocked.get("httpStatus") == 0
+              and "不允许指向" in str(blocked.get("message") or ""), str(blocked)[:300])
+        api.data("PUT", "/api/v1/settings/config", {
+            "items": [{"key": "notify.allow_private_webhook", "value": "true",
+                       "valueType": "bool"}],
+        })
         logs_api = api.data("GET", "/api/v1/settings/notification-logs?pageSize=100")
         check("发送记录接口返回事件筛选项",
               any(item.get("value") == "test.ping" for item in logs_api.get("eventOptions") or []),

@@ -215,7 +215,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowDown, ArrowRight, Refresh } from '@element-plus/icons-vue'
@@ -685,7 +685,7 @@ async function onDrop(target: string): Promise<void> {
   dragCase.value = null
   if (!item || !kanbanRunId.value || item.result === target) return
   try {
-    await testRunApi.recordCase(kanbanRunId.value, item.caseId, { result: target })
+    await testRunApi.recordCase(kanbanRunId.value, item.id, { result: target })
     ElMessage.success(`已将 ${item.caseNo} 标记为${kanbanColumns.find((c) => c.value === target)?.label}`)
     await loadKanbanCases()
     await load()
@@ -729,6 +729,16 @@ watch(() => appStore.currentProjectId, () => {
 })
 
 onMounted(load)
+
+// 宿主页面被 keep-alive 缓存、从计划/轮次/缺陷页返回时不会重新挂载，指标会停在旧数据上
+let overviewActivated = false
+onActivated(() => {
+  if (!overviewActivated) {
+    overviewActivated = true
+    return
+  }
+  void load()
+})
 
 defineExpose({ reload: load })
 </script>

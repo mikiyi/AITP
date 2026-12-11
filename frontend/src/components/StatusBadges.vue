@@ -57,7 +57,7 @@
           <div class="sb-tip__title">AI 配置</div>
           <template v-if="aiConfigured">
             <div>类别：{{ aiLocal ? '本地模型（不出本机）' : '第三方 LLM（会上传第三方）' }}</div>
-            <div>生效模型：{{ ai!.provider }} / {{ ai!.model || '未指定' }}</div>
+            <div>生效模型：{{ providerText(ai!.provider) }} / {{ ai!.model || '未指定' }}</div>
             <div v-if="ai!.baseUrl" class="sb-tip__path">接口地址：{{ ai!.baseUrl }}</div>
             <div v-if="ai!.profileName">档案：{{ ai!.profileName }}</div>
             <div>来源层：{{ sourceText }}</div>
@@ -82,6 +82,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { AiStatus, HealthStatus } from '@/api/types'
+import { providerText } from '@/utils/format'
 
 const props = defineProps<{
   online: boolean
@@ -125,7 +126,7 @@ const aiClass = computed(() => {
 })
 const aiAria = computed(() => {
   if (!aiConfigured.value) return 'AI 未配置'
-  return `${aiLocal.value ? '本地模型' : '第三方 LLM'}：${ai.value!.provider}/${ai.value!.model || '未指定'}`
+  return `${aiLocal.value ? '本地模型' : '第三方 LLM'}：${providerText(ai.value!.provider)}/${ai.value!.model || '未指定'}`
 })
 const sourceText = computed(() => {
   const labels = ai.value?.sourceLabels ?? {}
@@ -136,7 +137,7 @@ const sourceText = computed(() => {
 })
 const candidateText = computed(() =>
   (ai.value?.candidates ?? [])
-    .map((item) => `${item.profileName || item.provider}/${item.model || '未指定'}`)
+    .map((item) => `${item.profileName || providerText(item.provider)}/${item.model || '未指定'}`)
     .join(' → '),
 )
 </script>

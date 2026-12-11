@@ -202,7 +202,7 @@ test('智能路由：截图先转文本再匹配', async ({ page }) => {
   await expect(transcript).toContainText('图片转写')
   await expect(page.getByText('AITP 猜测的归属功能点')).toBeVisible()
   await expect(entry.locator('.smart-entry__advanced .smart-entry__card').first()).toBeHidden()
-  await entry.getByRole('button', { name: '高级：手动选择单个能力' }).click()
+  await entry.getByRole('button', { name: '高级：只执行其中一个能力（会离开当前计划）' }).click()
   await expect(entry.locator('.smart-entry__advanced .smart-entry__card').first()).toBeVisible()
   expect(payload?.attachmentIds, '匹配请求应带上附件编号').toHaveLength(1)
   await expect.poll(() => preflights.length).toBeGreaterThan(0)
@@ -221,9 +221,16 @@ test('智能路由：截图先转文本再匹配', async ({ page }) => {
   await expect.poll(() => preflights.length).toBeGreaterThan(1)
   expect(preflights.at(-1).variables?.requirement).toContain('E2E 二次编辑')
 
+  // 归属功能点决定能力是否启用：本用例验的是「附件转文本 → 短 token 带到流水线」，
+  // 切到不绑定，避免依赖库里某个节点当下是否启用了该能力。
+  await entry.locator('.smart-entry__card', { hasText: '不绑定功能点' }).click()
+  await expect(entry.locator('.smart-entry__plan-owner')).toContainText('不绑定功能点')
+
   await entry.getByRole('button', { name: '按计划执行' }).click()
-  await expect(page).toHaveURL(/\/lab\/pipeline\?text=/)
-  expect(new URL(page.url()).searchParams.get('text')).toContain('E2E 二次编辑')
+  await expect(page).toHaveURL(/\/lab\/pipeline\?.*textToken=/)
+  // 原文不再进地址栏：改写后的文本由短 token 草稿带过去，URL 里不该出现 text
+  expect(new URL(page.url()).searchParams.get('text')).toBeNull()
+  await expect(page.getByRole('textbox', { name: '需求原文' }).first()).toHaveValue(/E2E 二次编辑/)
   assertHealthy(health)
 })
 

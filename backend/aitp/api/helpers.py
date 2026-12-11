@@ -81,7 +81,18 @@ def path_int(pk: Any, field: str = "id") -> int:
 
 
 def page_payload(page: Page) -> dict[str, Any]:
-    return page.as_dict()
+    """分页响应：附带 pageSize 收敛标记，避免「传 500 只回 100」被当成全量。"""
+    payload = page.as_dict()
+    raw = request.args.get("pageSize")
+    requested = 0
+    if raw not in (None, ""):
+        try:
+            requested = int(raw)
+        except (TypeError, ValueError):
+            requested = 0
+    payload["pageSizeRequested"] = requested or page.pageSize
+    payload["pageSizeClamped"] = requested > page.pageSize
+    return payload
 
 
 def audit(
@@ -114,6 +125,18 @@ def scope_arg(args: Any = None, field: str = "projectId") -> int | None:
     if raw in (None, ""):
         return None
     return require_int(raw, field)
+
+
+def project_scope(data: dict[str, Any] | None = None, required: bool = True) -> int | None:
+    """写操作取项目上下文：请求体优先，其次查询串；required 时缺参直接拒绝。"""
+    raw = (data or {}).get("projectId")
+    if raw in (None, ""):
+        raw = request.args.get("projectId")
+    if raw in (None, ""):
+        if required:
+            raise AppError(ErrorCode.PARAM_ERROR, "缺少 projectId，无法校验资源归属")
+        return None
+    return require_int(raw, "projectId")
 
 
 def guard_project_scope(

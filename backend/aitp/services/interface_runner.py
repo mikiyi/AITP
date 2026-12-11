@@ -32,6 +32,7 @@ from ..repositories.case_execution_repo import CaseExecutionRepository
 from ..repositories.test_case_repo import TestCaseRepository
 from ..repositories.test_env_repo import TestEnvRepository
 from ..repositories.test_run_repo import (
+    RUN_COMPLETED,
     RUN_FAILED,
     RUN_PASSED,
     TestRunCaseRepository,
@@ -1296,6 +1297,8 @@ def run_run_case(
     run = TestRunRepository(conn).get(run_id)
     if run is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "测试轮次不存在")
+    if str(run.get("status") or "") == RUN_COMPLETED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "轮次已完成，结果已冻结，不能再执行接口用例")
     row = TestRunCaseRepository(conn).get_of_run(run_id, run_case_id)
     if row is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "轮次用例不存在")
@@ -1369,6 +1372,9 @@ def run_batch(
     run = TestRunRepository(conn).get(run_id)
     if run is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "测试轮次不存在")
+    # 执行矩阵用 writeback=False 旁路执行已完成轮次，不受此限；普通轮次执行必须拦住
+    if writeback and str(run.get("status") or "") == RUN_COMPLETED:
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "轮次已完成，结果已冻结，不能再执行接口用例")
     env = _load_env(conn, env_id if env_id is not None else run.get("env_id"))
     if base_url is not None:
         env = {**env, "app_base_url": str(base_url)}

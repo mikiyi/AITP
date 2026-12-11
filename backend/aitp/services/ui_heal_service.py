@@ -487,12 +487,36 @@ def list_events(conn: sqlite3.Connection, *, project_id: int | None = None,
     }
 
 
+def _writeback_elements(conn: sqlite3.Connection, event: dict[str, Any]) -> list[dict[str, Any]]:
+    """原定位器在元素库里的所有匹配项，供人工确认写回时选择具体元素。"""
+    old_locator = str(event.get("old_locator") or "")
+    project_id = int(event.get("project_id") or 0)
+    if not old_locator or not project_id:
+        return []
+    rows = UiElementRepository(conn).list_all(
+        {"project_id": project_id, "selector": old_locator}, limit=50,
+    )
+    return [
+        {
+            "id": int(row["id"]),
+            "name": str(row.get("name") or ""),
+            "page": str(row.get("page") or ""),
+            "selector": str(row.get("selector") or ""),
+        }
+        for row in rows
+        if str(row.get("selector") or "") == old_locator
+    ]
+
+
 def get_event(conn: sqlite3.Connection, event_id: int,
               project_id: int | None = None) -> dict[str, Any]:
     row = UiHealEventRepository(conn).get(int(event_id))
     if row is None or (project_id is not None and int(row.get("project_id") or 0) != int(project_id)):
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "自愈事件不存在")
-    return event_public(row)
+    payload = event_public(row)
+    # 列表接口不返回候选元素（避免 N+1）；详情/确认前按原定位器查一次
+    payload["elementCandidates"] = _writeback_elements(conn, dict(row))
+    return payload
 
 
 def _open_event(conn: sqlite3.Connection, event_id: int, project_id: int | None) -> dict[str, Any]:

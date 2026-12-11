@@ -176,13 +176,13 @@ def data_of(
 
 # ---------------- 造数 ----------------
 
-def publish_knowledge(client: Any, title: str, content: str) -> None:
+def publish_knowledge(client: Any, title: str, content: str, project_id: int) -> None:
     """知识条目要先过待审池才算发布，装配只认 published 的条目。"""
     draft = data_of(client, "POST", f"{V1}/knowledge/drafts", {
         "title": title, "content": content, "summary": title,
-        "category": "通用", "sourceType": "manual"})
+        "category": "通用", "sourceType": "manual", "projectId": project_id})
     data_of(client, "POST", f"{V1}/knowledge/drafts/{draft['id']}/review",
-            {"action": "approve", "comment": "验收通过"})
+            {"projectId": project_id, "action": "approve", "comment": "验收通过"})
 
 
 def seed_project(client: Any, code: str, name: str) -> dict[str, int]:
@@ -228,10 +228,14 @@ def seed_project(client: Any, code: str, name: str) -> dict[str, int]:
             "projectId": project_id, "moduleId": ids["feature"],
             "title": f"验证码超时时间显示错误-{index}",
             "description": "倒计时读到的剩余秒数比服务端有效期长。", "severity": "P3"})
-    publish_knowledge(client, "验证码时效与重发规范", "验证码有效期 60 秒，重发间隔不小于 10 秒。")
-    publish_knowledge(client, "登录模块手机号规则", "手机号登录需先校验验证码，超时后重发。")
-    publish_knowledge(client, "验证码倒计时口径", "倒计时以服务端剩余有效期为准，不允许本地估算。")
-    publish_knowledge(client, "验证码重发频率限制", "验证码重发每分钟不超过 3 次，超时后重新计时。")
+    publish_knowledge(client, "验证码时效与重发规范",
+                      "验证码有效期 60 秒，重发间隔不小于 10 秒。", project_id)
+    publish_knowledge(client, "登录模块手机号规则",
+                      "手机号登录需先校验验证码，超时后重发。", project_id)
+    publish_knowledge(client, "验证码倒计时口径",
+                      "倒计时以服务端剩余有效期为准，不允许本地估算。", project_id)
+    publish_knowledge(client, "验证码重发频率限制",
+                      "验证码重发每分钟不超过 3 次，超时后重新计时。", project_id)
     return ids
 
 

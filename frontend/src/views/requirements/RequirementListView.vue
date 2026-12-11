@@ -64,13 +64,19 @@
         </template>
         <template #actions="{ row }">
           <el-button link type="primary" @click.stop="openEdit(row)">编辑</el-button>
+          <el-button link type="warning" @click.stop="openPipeline(row)">流水线增补</el-button>
           <el-button link type="success" @click.stop="openKnowledge(row)">加入知识库</el-button>
           <el-button link type="danger" @click.stop="remove(row)">删除</el-button>
         </template>
       </BaseProTable>
     </div>
 
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑需求' : '新建需求'" width="640px">
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editing ? '编辑需求' : '新建需求'"
+      width="640px"
+      :before-close="(done: () => void) => requestClose(done)"
+    >
       <el-form :model="form" label-width="80px">
         <el-form-item label="标题" required>
           <el-input v-model="form.title" placeholder="例如 手机号+验证码登录" />
@@ -122,7 +128,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="requestClose()">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -207,6 +213,45 @@
     </el-dialog>
   </div>
 
+  <el-dialog v-model="pipelineVisible" title="来自流水线的澄清与验收标准" width="760px">
+    <p class="muted">
+      这些增补项由「需求→用例流水线」的人工审阅写入需求正文，正文里带「运行 #id」小节可追溯。
+    </p>
+    <el-table v-loading="pipelineLoading" :data="pipelineSyncedRows" size="small" border>
+      <el-table-column label="运行" width="120">
+        <template #default="{ row }">
+          #{{ row.id }}
+          <el-tag v-if="(row.revisionRound ?? 1) > 1" size="small" type="info" effect="plain">
+            第 {{ row.revisionRound }} 轮
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="同步时间" width="170">
+        <template #default="{ row }">{{ dateTimeText(row.clarificationSync?.syncedAt) }}</template>
+      </el-table-column>
+      <el-table-column label="增补内容" min-width="200">
+        <template #default="{ row }">
+          澄清 {{ row.clarificationSync?.questions ?? 0 }} 条 · 验收标准 {{ row.clarificationSync?.criteria ?? 0 }} 条
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="110">
+        <template #default="{ row }">
+          <el-button link type="primary" @click="goPipeline(row)">查看运行</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+    <el-alert
+      v-if="!pipelineLoading && !pipelineSyncedRows.length"
+      type="info"
+      :closable="false"
+      show-icon
+      title="这个需求还没有流水线回写的澄清或验收标准"
+    />
+    <template #footer>
+      <el-button @click="pipelineVisible = false">关闭</el-button>
+    </template>
+  </el-dialog>
+
     <AddToKnowledgeDialog
       v-model="knowledgeVisible"
       :title="knowledgePayload.title"
@@ -218,7 +263,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onActivated, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Upload } from '@element-plus/icons-vue'
 import BaseProTable, { type ColumnDef, type SearchField, type TableExpose } from '@/components/BaseProTable.vue'
@@ -227,14 +273,79 @@ import AddToKnowledgeDialog from '@/components/AddToKnowledgeDialog.vue'
 import AiAttachmentInput from '@/components/AiAttachmentInput.vue'
 import AttachmentManager from '@/components/AttachmentManager.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
-import { projectVersionApi, requirementApi } from '@/api'
+import { labApi, projectVersionApi, requirementApi } from '@/api'
 import { CASE_PRIORITY_OPTIONS } from '@/constants/enums'
-import type { DocumentAttachment, Requirement, RequirementImportItem, RequirementImportSplit } from '@/api/types'
+import type {
+  DocumentAttachment,
+  PipelineRun,
+  Requirement,
+  RequirementImportItem,
+  RequirementImportSplit,
+} from '@/api/types'
 import { useProjectScope } from '@/composables/useProjectScope'
 import { useProjectExtraQuery, useProjectVersionOptions } from '@/composables/useProjectOptions'
+import { useDirtyGuard } from '@/composables/useDirtyGuard'
+import { dateTimeText } from '@/utils/format'
 import { useAppStore } from '@/stores/app'
 
 const appStore = useAppStore()
+const router = useRouter()
+
+// ---------------- 流水线回写的澄清/验收标准 ----------------
+
+const pipelineVisible = ref(false)
+const pipelineLoading = ref(false)
+const pipelineRows = ref<PipelineRun[]>([])
+const pipelineTarget = ref<Requirement | null>(null)
+
+const pipelineSyncedRows = computed(() => pipelineRows.value)
+
+async function openPipeline(requirement: Requirement): Promise<void> {
+  pipelineTarget.value = requirement
+  pipelineVisible.value = true
+  pipelineLoading.value = true
+  pipelineRows.value = []
+  try {
+    const projectId = appStore.currentProjectId
+    if (!projectId) return
+    // 过滤下推到数据库，total 只统计已回写运行；再按过滤后的 total 翻页，
+    // 既不会被大量未回写运行拖慢，也不会在已回写记录超过 5000 条时截断。
+    const all: PipelineRun[] = []
+    const pageSize = 100
+    let pageNum = 1
+    let total = 0
+    do {
+      const result = await labApi.pipelineRuns(projectId, {
+        requirementId: requirement.id,
+        clarificationSynced: true,
+        pageNum,
+        pageSize,
+      })
+      const batch = result.list ?? []
+      if (!batch.length) break
+      all.push(...batch)
+      total = Number(result.total ?? all.length)
+      pageNum += 1
+    } while (all.length < total)
+    pipelineRows.value = all
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载流水线运行失败')
+  } finally {
+    pipelineLoading.value = false
+  }
+}
+
+async function goPipeline(run: PipelineRun): Promise<void> {
+  pipelineVisible.value = false
+  await router.push({
+    path: '/lab/pipeline',
+    query: {
+      ...(pipelineTarget.value ? { requirementId: String(pipelineTarget.value.id) } : {}),
+      runId: String(run.id),
+      mode: 'requirement',
+    },
+  })
+}
 
 /** 列表只展示本页当前项目的需求。 */
 const extraQuery = useProjectExtraQuery()
@@ -316,12 +427,30 @@ const form = reactive({
   status: 'draft',
   source: '',
 })
+/** 弹窗打开时的表单+待上传附件快照：关闭前比对，防止误点遮罩/取消丢输入。 */
+const formBaseline = ref('')
+function formSnapshot(): string {
+  return JSON.stringify({
+    form: { ...form },
+    pending: reqAttachmentRef.value?.pendingCount ?? 0,
+  })
+}
+const { confirmDiscard } = useDirtyGuard(() => formSnapshot() !== formBaseline.value)
+
+async function requestClose(done?: () => void): Promise<void> {
+  if (!(await confirmDiscard())) return
+  if (done) {
+    done()
+  } else {
+    dialogVisible.value = false
+  }
+}
 
 /** 表单里的版本下拉跟随表单中选的项目。 */
 const formVersionOptions = ref<Array<{ label: string; value: number }>>([])
 const formVersionProjectId = ref<number | null>(null)
 
-watch(() => form.projectId, async (pid) => {
+async function loadFormVersionOptions(pid: number | null): Promise<void> {
   if (!pid) {
     formVersionOptions.value = []
     formVersionProjectId.value = null
@@ -339,7 +468,19 @@ watch(() => form.projectId, async (pid) => {
   } catch {
     formVersionOptions.value = []
   }
-}, { immediate: true })
+}
+
+watch(() => form.projectId, (pid) => void loadFormVersionOptions(pid), { immediate: true })
+
+// keep-alive 缓存下返回本页不会重新挂载：版本管理页新增的版本要靠激活时重拉
+let formVersionActivated = false
+onActivated(() => {
+  if (!formVersionActivated) {
+    formVersionActivated = true
+    return
+  }
+  void loadFormVersionOptions(form.projectId ?? null)
+})
 
 /** 表单里换了项目，版本必须跟着换，否则会挂到别的项目的版本上。 */
 function onProjectChange(): void {
@@ -383,6 +524,7 @@ function openCreate(): void {
     status: 'draft',
     source: '',
   })
+  formBaseline.value = formSnapshot()
   dialogVisible.value = true
 }
 
@@ -397,6 +539,7 @@ function openEdit(row: Requirement): void {
     status: row.status ?? 'draft',
     source: row.source ?? '',
   })
+  formBaseline.value = formSnapshot()
   dialogVisible.value = true
 }
 
