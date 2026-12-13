@@ -23,7 +23,17 @@ async function confirmRestore(page: Page, action: '取消' | '恢复默认'): Pr
   const box = page.locator('.el-message-box')
   await expect(box).toBeVisible({ timeout: 10_000 })
   await expect(box).toContainText('恢复为系统内置默认值')
+  if (action === '取消') {
+    await box.getByRole('button', { name: action }).click()
+    return
+  }
+  // 确认后必须等后端删键请求真的返回，否则紧跟的 API 读取会拿到旧值（高负载下必现）
+  const done = page.waitForResponse(
+    (resp) => resp.url().includes('/settings/reset/') && resp.request().method() === 'POST',
+    { timeout: 15_000 },
+  )
   await box.getByRole('button', { name: action }).click()
+  await done
 }
 
 async function configMap(): Promise<Record<string, string>> {

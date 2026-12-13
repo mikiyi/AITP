@@ -11,7 +11,27 @@
       </div>
     </div>
 
+    <el-alert type="info" :closable="false" show-icon class="kb-retrieval-hint">
+      <template #title>两条检索链路：正式知识库用 RAG，本地知识池用 SAG2</template>
+      <div class="kb-retrieval-hint__row">
+        <el-tag size="small" effect="plain" type="primary">RAG</el-tag>
+        正式知识库：字面/同义词召回 + 向量召回（需配好向量模型）按 RRF 融合后再交给大模型整合；未配置向量模型时自动只用关键词，不阻塞问答。
+      </div>
+      <div class="kb-retrieval-hint__row">
+        <el-tag size="small" effect="plain" type="success">SAG2</el-tag>
+        本地知识池：本机加密索引 + 中文 2-gram 关键词召回，不依赖向量模型；命中结果再与正式库做二次 RRF 融合（同内容正式库优先），资料默认不出本机。
+      </div>
+    </el-alert>
+
     <div class="panel panel-pad">
+      <div class="pool-head">
+        <div>
+          <h3>正式知识库（RAG）</h3>
+          <div class="muted">
+            条目以 Markdown 落盘、SQLite 只存索引与元数据；问答检索走 RAG，命中正文带引用编号交给模型整合。
+          </div>
+        </div>
+      </div>
       <el-form label-width="180px" v-loading="loading">
         <el-form-item label="Markdown 存放目录">
           <el-input v-model="storagePath" placeholder="留空则使用默认目录（AITP_ROOT/knowledge）" />
@@ -59,9 +79,9 @@
     <div class="panel panel-pad pool-panel">
       <div class="pool-head">
         <div>
-          <h3>本地知识池</h3>
+          <h3>本地知识池（SAG2）</h3>
           <div class="muted">
-            把本机目录里的资料建成加密索引参与问答检索；资料不出本机，也不开放给 MCP 调用。
+            把本机目录里的资料建成加密索引参与问答检索：检索用中文 2-gram 关键词召回（SAG2），不依赖向量模型，命中后再与正式库做 RRF 融合；资料不出本机，也不开放给 MCP 调用。
           </div>
         </div>
         <div class="pool-head-actions">
@@ -674,6 +694,19 @@ onBeforeUnmount(stopPoolPolling)
   font-size: 12px;
   line-height: 1.5;
   margin-top: 4px;
+}
+
+.kb-retrieval-hint {
+  margin-bottom: 16px;
+}
+
+.kb-retrieval-hint__row {
+  margin-top: 6px;
+  line-height: 1.6;
+}
+
+.kb-retrieval-hint__row .el-tag {
+  margin-right: 6px;
 }
 
 .storage-info {
