@@ -52,6 +52,8 @@ const MODULE_LABELS: Record<string, string> = {
   lab: '实验室',
   composite: '多入口顺序执行',
   'knowledge-assistant': '知识库问答',
+  // 需求流水线会话在库里存英文 module，列表与筛选项都要显示中文
+  requirement_pipeline: '需求流水线',
 }
 
 /** 能力编码 → 中文名称；列表展示中文，筛选仍按编码提交。 */

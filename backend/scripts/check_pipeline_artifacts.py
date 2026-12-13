@@ -97,6 +97,26 @@ def wait_port(port: int, timeout: float = 15.0) -> bool:
     return False
 
 
+def check_session_module_label() -> None:
+    """需求流水线会话的中文标签：后端伪能力表 + 三处前端展示映射都不能缺。
+
+    GAP-37：会话/记录页不得直接露出 ``requirement_pipeline`` 这类英文编号。
+    """
+    from aitp.ai import capability_codes
+
+    label = capability_codes.label_of(pipeline_service.PIPELINE_SESSION_MODULE)
+    check("流水线会话 module 有中文标签", label == "需求流水线", label)
+    targets = {
+        "会话列表": ROOT / "frontend" / "src" / "views" / "lab" / "SessionListView.vue",
+        "执行记录列表": ROOT / "frontend" / "src" / "views" / "lab" / "RecordListView.vue",
+        "AI 记录 store": ROOT / "frontend" / "src" / "stores" / "lab.ts",
+    }
+    for name, path in targets.items():
+        text = path.read_text(encoding="utf-8")
+        check(f"{name}把 requirement_pipeline 映射成中文",
+              "requirement_pipeline" in text and "需求流水线" in text, str(path))
+
+
 def new_conn(path: pathlib.Path) -> sqlite3.Connection:
     init_db(path)
     conn = sqlite3.connect(str(path))
@@ -1018,6 +1038,7 @@ def main() -> int:
     pure_conn = new_conn(pure_dir / "pure.db")
     try:
         check_tokenizer()
+        check_session_module_label()
         check_coverage_happy_path()
         check_coverage_negative_controls()
         check_resolver_and_hook(pure_conn)

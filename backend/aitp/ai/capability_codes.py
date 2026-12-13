@@ -51,9 +51,11 @@ CAP_CASE_PATCH = "case_patch"
 # 顺序执行的父记录不是可执行能力，只用于把整条流水线归成一条记录
 CAP_COMPOSITE = "composite"
 
-#: 非能力入口的伪能力中文名：不能出现在能力清单里，但记录列表要显示中文
+#: 非能力入口的伪能力中文名：不能出现在能力清单里，但记录/会话列表要显示中文
 PSEUDO_CAPABILITY_LABELS: dict[str, str] = {
     CAP_COMPOSITE: "多入口顺序执行",
+    # 需求流水线把会话 module 写成英文编号，前端各列表统一按这里的中文名展示
+    "requirement_pipeline": "需求流水线",
 }
 
 # 输出格式

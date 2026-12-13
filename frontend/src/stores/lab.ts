@@ -8,6 +8,8 @@ const EXTRA_CAPABILITY_LABELS: Record<string, string> = {
   lab: '实验室',
   composite: '多入口顺序执行',
   'knowledge-assistant': '知识库问答',
+  // 需求流水线会话的 module 落库值是英文编号，页面必须显示中文
+  requirement_pipeline: '需求流水线',
 }
 
 /** AI 实验室状态：能力目录、功能点选项、当前会话。 */

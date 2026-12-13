@@ -56,6 +56,10 @@ test.describe('本地知识池', () => {
     await expect(panel).toContainText('可手动释放')
     await expect(panel).toContainText('1 GB')
     await expect(panel).toContainText('15 分钟')
+    // 两条检索链路的口径：正式知识库 RAG、本地知识池 SAG2
+    await expect(page.locator('.kb-retrieval-hint')).toContainText('RAG')
+    await expect(page.locator('.kb-retrieval-hint')).toContainText('SAG2')
+    await expect(panel.getByText('本地知识池（SAG2）')).toBeVisible()
     // 初始没有常驻索引
     await expect(page.locator(`${PANEL} .pool-runtime`)).toContainText('0 B')
     await expect(panel.locator('.el-switch').first()).not.toHaveClass(/is-checked/)

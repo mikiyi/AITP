@@ -70,6 +70,7 @@ const stats = reactive({ pending: 0, notRequired: 0, approved: 0, rejected: 0 })
 /** 顺序编排不是能力清单里的条目，但执行记录会显示它，筛选项要能选到。 */
 const EXTRA_CAPABILITY_LABELS: Record<string, string> = {
   composite: '多入口顺序执行',
+  requirement_pipeline: '需求流水线',
 }
 
 const columns: ColumnDef[] = [

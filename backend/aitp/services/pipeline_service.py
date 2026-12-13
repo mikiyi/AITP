@@ -84,6 +84,8 @@ from .pipeline_coverage import (
 logger = logging.getLogger(__name__)
 
 TEMPLATE_CODE = "requirement_to_cases"
+#: 需求流水线会话的 module 落库值；中文名由 capability_codes.PSEUDO_CAPABILITY_LABELS 兜底
+PIPELINE_SESSION_MODULE = "requirement_pipeline"
 CONFIG_GATE_MODE_KEY = "ai.pipeline.coverage_gate_mode"
 GATE_WARN = "warn"
 GATE_BLOCK = "block"
@@ -449,7 +451,7 @@ def start_requirement_pipeline(
     session_repo = AISessionRepository(conn)
     if session_id is None or session_repo.get(session_id) is None:
         session_id = session_repo.insert({"title": f"需求流水线-{req.get('title') or run_id}",
-                                          "module": "requirement_pipeline"})
+                                          "module": PIPELINE_SESSION_MODULE})
         conn.commit()
 
     artifacts: dict[str, Any] = {}
