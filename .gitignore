@@ -54,3 +54,8 @@ frontend/e2e/.state.json
 /tests/
 /specs/
 /seed.spec.ts
+
+# QA 工装安装的代理定义与 MCP 注册（本机配置，不入库）
+/.claude/
+/.codex/
+/.mcp.json
