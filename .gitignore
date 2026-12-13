@@ -48,3 +48,9 @@ playwright-mcp/
 frontend/test-results/
 frontend/e2e/results.json
 frontend/e2e/.state.json
+
+# QA 验收产物（quality-assurance-agent：产物、临时脚本与生成目录，只留本机不入库）
+/.qa-agent/
+/tests/
+/specs/
+/seed.spec.ts

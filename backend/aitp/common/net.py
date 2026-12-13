@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import urllib.request
+from typing import Any
 from urllib.parse import urlsplit
 
 #: 外发目标命中内网时的统一报错文案（保存与投递两处共用，便于前端提示与门禁断言）
@@ -117,3 +119,21 @@ def assert_outbound_url(url: str, *, allow_private: bool = False) -> str:
             "如确需访问内网，请先开启 notify.allow_private_webhook"
         )
     return url
+
+
+class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """跟随 3xx 前逐个校验跳转目标，防止用重定向把请求带到内网地址。
+
+    只拦「跳转到哪」，不禁止跳转本身：钉钉/企微等渠道存在正常 302。
+    初始解析与真正连接之间的 DNS rebinding 窗口仍是已知残余风险。
+    """
+
+    def __init__(self, *, allow_private: bool = False) -> None:
+        super().__init__()
+        self._allow_private = allow_private
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str,
+                         headers: Any, newurl: str) -> Any:
+        """跳转目标先过出口策略，再交给标准实现。"""
+        assert_outbound_url(newurl, allow_private=self._allow_private)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)

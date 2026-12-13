@@ -279,15 +279,17 @@ def index_pool(
         tmp_db.unlink(missing_ok=True)
 
 
-def clear_pool_index(conn: sqlite3.Connection, pool_id: int) -> bool:
-    """删除池的密文索引并回到 empty；不删除原目录中的任何文件。"""
+def reset_pool_metadata(conn: sqlite3.Connection, pool_id: int) -> str:
+    """只把池的状态与容量统计清回 empty，返回原密文文件名，**不删文件**。
+
+    调用方应在事务提交成功后再调 :func:`remove_index_file`：先改元数据再删文件，
+    即使删文件失败也只会多留一个孤儿密文，不会出现「元数据说有索引、磁盘上没有」。
+    """
     repo = PoolRepository(conn)
     pool = repo.get(pool_id)
     if pool is None:
-        return False
+        return ""
     enc_name = str(pool.get("enc_file") or "")
-    if enc_name:
-        (INDEX_DIR / enc_name).unlink(missing_ok=True)
     repo.update(
         pool_id,
         {
@@ -300,4 +302,32 @@ def clear_pool_index(conn: sqlite3.Connection, pool_id: int) -> bool:
             "last_indexed_at": None,
         },
     )
+    return enc_name
+
+
+def remove_index_file(enc_name: str) -> bool:
+    """尽力删除密文索引；文件名称为空或删除失败只记日志，不打断主流程。"""
+    name = str(enc_name or "").strip()
+    if not name:
+        return False
+    try:
+        (INDEX_DIR / name).unlink(missing_ok=True)
+        return True
+    except OSError:
+        logger.warning("知识池密文索引删除失败 %s", name, exc_info=True)
+        return False
+
+
+def clear_pool_index(conn: sqlite3.Connection, pool_id: int) -> bool:
+    """清空池索引并立即删除密文；不删除原目录中的任何文件。
+
+    保留「立即删除」语义供离线脚本与直接调用方使用；接口层需要
+    「先提交元数据再删文件」时，改用 :func:`reset_pool_metadata` +
+    :func:`remove_index_file` 组合。
+    """
+    repo = PoolRepository(conn)
+    if repo.get(pool_id) is None:
+        return False
+    enc_name = reset_pool_metadata(conn, pool_id)
+    remove_index_file(enc_name)
     return True

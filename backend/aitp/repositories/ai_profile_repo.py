@@ -43,6 +43,20 @@ class AIProfileRepository(BaseRepository):
             (keep_id,),
         )
 
+    def reset_all_prices(self) -> int:
+        """把所有未删除档案的单价清零、币种回落 CNY，返回受影响行数。
+
+        用单条 UPDATE 代替分页遍历，避免档案超过单页上限时只清零一部分。
+        """
+        cur = self.conn.execute(
+            """
+            UPDATE sys_ai_profile
+            SET price_input_micros = 0, price_output_micros = 0, price_currency = 'CNY'
+            WHERE is_deleted = 0
+            """
+        )
+        return int(cur.rowcount or 0)
+
     def list_active(self) -> RowList:
         """启用中的档案，按优先级降序（本地模型与云端模型一起排）。"""
         rows = self.conn.execute(

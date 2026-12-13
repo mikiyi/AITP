@@ -30,9 +30,42 @@ from .helpers import body, commit, db, path_int
 bp = Blueprint("local_pool", __name__)
 logger = logging.getLogger(__name__)
 
-#: pool_id -> 正在跑的索引线程，防止同一池被重复触发
-_RUNNING: dict[int, threading.Thread] = {}
+#: pool_id -> 正在跑的索引线程或变更占位，防止同一池被并发操作
+_RUNNING: dict[int, threading.Thread | "_MutationGuard"] = {}
 _LOCK = threading.Lock()
+
+
+class _MutationGuard:
+    """变更占位：改目录/删除/清除期间占住 `_RUNNING`，让并发建索引直接被拒。
+
+    占位只在 `_LOCK` 内做检查与登记，真正的 DB 写操作在锁外执行：
+    索引线程会先拿库写锁再在 finally 里拿 `_LOCK`，若请求线程持锁写库，
+    两把锁会交叉等待形成死锁。
+    """
+
+    def is_alive(self) -> bool:
+        """对 `_RUNNING` 的调用方保持「运行中」语义。"""
+        return True
+
+
+_MUTATING = _MutationGuard()
+
+
+def _reserve_mutation(pool_id: int, busy_message: str) -> None:
+    """在 `_LOCK` 内确认没有索引跑着并占位，失败抛参数错误。"""
+    with _LOCK:
+        running = _RUNNING.get(pool_id)
+        if running is not None and running.is_alive():
+            raise AppError(ErrorCode.PARAM_ERROR, busy_message)
+        _RUNNING[pool_id] = _MUTATING
+
+
+def _release_mutation(pool_id: int) -> None:
+    """释放变更占位；只清自己登记的占位，不误删真实线程。"""
+    with _LOCK:
+        if _RUNNING.get(pool_id) is _MUTATING:
+            _RUNNING.pop(pool_id, None)
+
 
 
 def _public(row: dict[str, Any]) -> dict[str, Any]:
@@ -128,7 +161,7 @@ def _run_index(pool_id: int, db_path: str) -> None:
 
 @bp.get("")
 def list_pools() -> Response:
-    """列出全部池（不含路径）。"""
+    """列出全部池（含资料目录，供设置页回显与编辑目录）。"""
     repo = PoolRepository(db())
     page = repo.list(page_num=1, page_size=200, order_by="id", order="asc")
     return ok({"items": [_public(row) for row in page.list], "total": page.total})
@@ -174,6 +207,7 @@ def update_pool(pool_id: Any) -> Response:
     repo = PoolRepository(conn)
     row = _get_or_404(repo, pk)
     reindex_required = False
+    stale_enc = ""
     if "rootPath" in payload:
         raw = str(payload.get("rootPath") or "").strip()
         try:
@@ -181,19 +215,21 @@ def update_pool(pool_id: Any) -> Response:
         except local_pool_index.PoolPathError as exc:
             raise AppError(ErrorCode.PARAM_ERROR, str(exc)) from exc
         if str(normalized) != str(row.get("root_path") or ""):
-            with _LOCK:
-                running = _RUNNING.get(pk)
-            if running is not None and running.is_alive():
-                raise AppError(ErrorCode.PARAM_ERROR, "该池正在建索引，请等完成后再更换目录")
-            local_pool_index.clear_pool_index(conn, pk)
-            pool_search.release(pk)
-            repo.update(pk, {"root_path": str(normalized)})
-            reindex_required = True
+            _reserve_mutation(pk, "该池正在建索引，请等完成后再更换目录")
+            try:
+                stale_enc = local_pool_index.reset_pool_metadata(conn, pk)
+                pool_search.release(pk)
+                repo.update(pk, {"root_path": str(normalized)})
+                reindex_required = True
+            finally:
+                _release_mutation(pk)
     if "enabled" in payload:
         repo.set_enabled(pk, bool(payload.get("enabled")))
     if "modalities" in payload:
         repo.update(pk, {"modalities": str(payload.get("modalities") or "doc")})
     commit(conn)
+    # 先提交元数据再删旧密文：删文件失败最多留个孤儿文件，不会出现「说有索引却没文件」
+    local_pool_index.remove_index_file(stale_enc)
     data = _public(_get_or_404(repo, pk))
     data["reindexRequired"] = reindex_required
     return ok(data)
@@ -206,14 +242,16 @@ def delete_pool(pool_id: Any) -> Response:
     conn = db()
     repo = PoolRepository(conn)
     _get_or_404(repo, pk)
-    with _LOCK:
-        running = _RUNNING.get(pk)
-    if running is not None and running.is_alive():
-        raise AppError(ErrorCode.PARAM_ERROR, "该池正在建索引，请等完成后再删除")
-    local_pool_index.clear_pool_index(conn, pk)
-    pool_search.release(pk)
-    repo.delete(pk)
-    commit(conn)
+    stale_enc = ""
+    _reserve_mutation(pk, "该池正在建索引，请等完成后再删除")
+    try:
+        stale_enc = local_pool_index.reset_pool_metadata(conn, pk)
+        pool_search.release(pk)
+        repo.delete(pk)
+        commit(conn)
+    finally:
+        _release_mutation(pk)
+    local_pool_index.remove_index_file(stale_enc)
     return ok({"id": pk, "deleted": True})
 
 
@@ -246,13 +284,15 @@ def clear_index(pool_id: Any) -> Response:
     conn = db()
     repo = PoolRepository(conn)
     _get_or_404(repo, pk)
-    with _LOCK:
-        running = _RUNNING.get(pk)
-    if running is not None and running.is_alive():
-        raise AppError(ErrorCode.PARAM_ERROR, "该池正在建索引，请等完成后再清除")
-    local_pool_index.clear_pool_index(conn, pk)
-    pool_search.release(pk)
-    commit(conn)
+    stale_enc = ""
+    _reserve_mutation(pk, "该池正在建索引，请等完成后再清除")
+    try:
+        stale_enc = local_pool_index.reset_pool_metadata(conn, pk)
+        pool_search.release(pk)
+        commit(conn)
+    finally:
+        _release_mutation(pk)
+    local_pool_index.remove_index_file(stale_enc)
     return ok(_public(_get_or_404(repo, pk)))
 
 
