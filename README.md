@@ -391,7 +391,7 @@ python tools/package_offline.py --no-wheels  # 只验包结构（安装时需联
 | 测试用例 | 左侧测试点树筛选 + 右侧列表；用例 CRUD、状态流转、xlsx 导入导出、覆盖矩阵、批量执行；可切只读脑图（测试点树为骨架、用例为叶子） |
 | 缺陷 | 缺陷 CRUD、状态机流转、关联用例、日志附件、原始执行证据下钻；编号全局唯一并带来源前缀（手工 `BUG-` / AI `AI_BUG-` / 自动化 `Auto_BUG-`，软删不复用）；详情页可上传/预览/下载/删除截图（`data/bug-screenshots/<缺陷编号>/`，`pic_<编号>_001` 递增，单张 10MB、单号 30 张）；自动化/场景失败按「关闭 / 待审（默认）/ 自动」三档流转，待审档先入列表顶部「缺陷待审」区，人工确认才落正式缺陷并关联用例，「忽略」即终态 |
 | 断言库 | 可复用断言规则按项目/功能点共享，接口用例以 `lib:编号` 引用，支持 JSON Schema 断言与失败差异对比 |
-| 数据库查询检查点 | 接口断言新增 `db:` 目标（`db:` 比首行首列 / `db:rows:` 比行数 / `db:json:` 比结果 JSON），场景新增「数据库」步骤；连接取自执行环境（口令走 OS 密钥库），只读强制（拒绝写操作/多语句/INTO）、超时与 200 行上限，`{{var}}` 参数化；适配 MySQL/PostgreSQL 协议族国产库（OceanBase/TiDB/GBase/金仓/瀚高/openGauss/GaussDB/神通）、达梦、ClickHouse、SQLite、MongoDB、Redis，驱动懒加载缺装给提示；查询语句与结果进统一证据 |
+| 数据库查询检查点 | 接口断言新增 `db:` 目标（`db:` 比首行首列 / `db:rows:` 比行数 / `db:json:` 比结果 JSON），场景新增「数据库」步骤；连接取自执行环境（口令走 OS 密钥库），只读路径强制拒绝写操作/多语句/INTO、超时与 200 行上限，`{{var}}` 参数化；适配 MySQL/PostgreSQL 协议族国产库（OceanBase/TiDB/GBase/金仓/瀚高/openGauss/GaussDB/神通）、达梦、ClickHouse、SQLite、MongoDB、Redis，驱动懒加载缺装给提示；非关系库另支持写路径（执行前造数/执行后清理）：MongoDB 的 insert/update/delete（多行文档、update/delete 默认单条，批量须显式 `multi`）与 Redis 命令白名单（每行一条）；Elasticsearch 走 `_search`、InfluxDB 只放 InfluxQL 的 SELECT/SHOW、Cassandra 只放 CQL 的 SELECT/WITH，写路径越界明确拒绝；查询语句与结果进统一证据 |
 | 知识库 | 待审池 → 正式库、版本、审核、引用保护、全文检索 |
 | 测试报告 | 报告生成/采纳、ECharts 图表、指标趋势、导出 |
 | 执行与证据 | 接口 / 自动化 / 手工 / 回归 / **探索性**五条执行路径统一留一份证据快照，轮次、缺陷、报告三处可下钻到原始请求响应与日志 |
@@ -560,7 +560,7 @@ cd frontend && npm run build                                              # 前�
 | `check_ci_notifications.py` | CI 触发与 Webhook 通知（GAP-10），自带本地 HTTP 接收器 | 看令牌哈希、通知渠道生效范围与发送记录 |
 | `check_context_assembler.py` | 上下文装配：三档限量、按项目/功能点召回模块/用例/缺陷/知识、预览与实装同口径（GAP-27） | 看 `backend/aitp/services/context_assembler.py` 的档位与召回 |
 | `check_db.py` | 数据层：PRAGMA、外键约束、种子量、软删、并发写 | 看 `backend/aitp/db` 迁移与连接配置 |
-| `check_db_checkpoint.py` | 数据库查询检查点（方案 A）：只读闸门（写操作/多语句/INTO 拒绝）、Redis 只读白名单、Mongo 查询解析、SQLite 真执行 `db:`/`db:rows:`/`db:json:` 断言与 `{{var}}` 参数化、行数上限、场景 database 步骤断言/变量提取、证据留查询语句、国产库缺驱动给安装提示 | 看 `services/db_checkpoint_service.py` 与 `interface_runner._eval_db_rule` |
+| `check_db_checkpoint.py` | 数据库查询检查点（方案 A）：只读闸门（写操作/多语句/INTO 拒绝）、Redis 命令白名单（只读 + 写路径）、Mongo 查询解析与 insert/update/delete 写路径、Elasticsearch `_search` / InfluxQL SELECT·SHOW / CQL SELECT 只读解析、SQLite 真执行 `db:`/`db:rows:`/`db:json:` 断言与 `{{var}}` 参数化、行数上限、场景 database 步骤断言/变量提取、证据留查询语句、国产库与非关系库缺驱动给安装提示 | 看 `services/db_checkpoint_service.py` 与 `interface_runner._eval_db_rule` |
 | `check_db_concurrency.py` | 并发写与取号竞态：16 并发创建不撞唯一键、报成功数等于落库数、写锁统计（GAP-26） | 看 `backend/aitp/db/write_guard.py` 与各仓储取号 |
 | `check_dedup.py` | 生成去重判定口径：归一化、阈值分档、mark/increment 行为、payload 下标对齐（GAP-29） | 看 `backend/aitp/services/dedup_service.py` |
 | `check_env_config.py` | 测试环境配置：CRUD、多台应用服务器、国产/非关系库类型与默认端口、口令加密掩码、健康探测、默认环境唯一 | 看环境配置接口与密钥库落盘 |
