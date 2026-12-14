@@ -748,22 +748,51 @@ def check_full_flow(api: Api, db_path: pathlib.Path) -> int:
           str(dict(nav) if nav else None))
     conn.close()
 
-    # 幂等：再次采纳不新增
-    again = api.data("POST", f"/api/v1/lab/pipeline/runs/{run_id}/adopt", {})
-    check("全链路-重复采纳幂等不新增", again["adopted"]["casesCreated"] == MOCK_SERVER_CASE_COUNT,
-          str(again["adopted"]))
+    # 终态保护：重复采纳与终态取消都必须被明确拒绝，且不新增资产
+    _, again = api.call("POST", f"/api/v1/lab/pipeline/runs/{run_id}/adopt", {})
+    check("全链路-重复采纳被拒", again.get("code") == ErrorCode.ILLEGAL_OPERATION,
+          str(again.get("code")))
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     second_count = conn.execute(
         "SELECT COUNT(*) AS c FROM biz_test_case WHERE project_id=? AND is_deleted=0", (project_id,)
     ).fetchone()["c"]
     conn.close()
-    check("全链路-幂等后用例总数不变", second_count == MOCK_SERVER_CASE_COUNT, f"count={second_count}")
+    check("全链路-重复采纳后用例总数不变", second_count == MOCK_SERVER_CASE_COUNT, f"count={second_count}")
 
-    # 已结束运行取消为安全 no-op
-    cancelled = api.data("POST", f"/api/v1/lab/pipeline/runs/{run_id}/cancel", {})
-    check("全链路-终态运行取消不改状态", cancelled["status"] == "adopted",
-          str(cancelled.get("status")))
+    # 已结束运行取消同样拒绝，不再静默返回 200
+    _, cancelled = api.call("POST", f"/api/v1/lab/pipeline/runs/{run_id}/cancel", {})
+    check("全链路-终态运行取消被拒", cancelled.get("code") == ErrorCode.ILLEGAL_OPERATION,
+          str(cancelled.get("code")))
+
+    # 0 条可采纳草稿：禁止只物化测试点（门禁失败/模型没产出用例时的兜底）
+    empty_req = api.data("POST", "/api/v1/requirements", {
+        "projectId": project_id, "title": "零用例采纳守门", "status": "approved",
+    })
+    empty_run = api.data("POST", "/api/v1/lab/pipeline/runs", {
+        "projectId": project_id, "requirementId": int(empty_req["id"]), "gateMode": "warn",
+    })
+    empty_rid = int(empty_run["id"])
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "UPDATE biz_ai_pipeline_artifact SET payload_json='[]'"
+        " WHERE run_id=? AND artifact_type=?",
+        (empty_rid, ARTIFACT_CASE_DRAFTS),
+    )
+    conn.commit()
+    conn.close()
+    api.data("POST", f"/api/v1/lab/pipeline/runs/{empty_rid}/review",
+             {"decision": "approved", "comment": "无草稿也通过评审"})
+    _, no_case = api.call("POST", f"/api/v1/lab/pipeline/runs/{empty_rid}/adopt", {})
+    check("全链路-零用例采纳被拒", no_case.get("code") == ErrorCode.ILLEGAL_OPERATION,
+          str(no_case.get("code")))
+    conn = sqlite3.connect(str(db_path))
+    empty_modules = conn.execute(
+        "SELECT COUNT(*) FROM biz_module WHERE project_id=? AND is_deleted=0", (project_id,)
+    ).fetchone()[0]
+    conn.close()
+    check("全链路-零用例采纳不新增模块", empty_modules == module_count,
+          f"before={module_count} after={empty_modules}")
 
     def review_and_adopt(target_run: JsonDict) -> JsonDict:
         rid = int(target_run["id"])

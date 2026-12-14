@@ -98,6 +98,7 @@ import type {
   ImageAttachment,
   KnowledgeEmbeddingStatus,
   MaskInfo,
+  MaskPreviewInfo,
   MaskRuleItem,
   MaskRulesResult,
   ModuleCoverageResult,
@@ -833,8 +834,16 @@ export const knowledgeApi = {
   }) =>
     postLong<KnowledgeAnswer>('/knowledge/ask', body),
   /** 问答助手历史：默认最近一条会话，页面挂载时回放，换菜单/重启后不丢问答。 */
-  assistantHistory: (sessionId?: number | null) =>
-    get<AssistantHistory>('/knowledge/assistant/history', sessionId ? { sessionId } : {}),
+  assistantHistory: (
+    sessionId?: number | null,
+    options?: { projectId?: number; beforeId?: number; limit?: number },
+  ) =>
+    get<AssistantHistory>('/knowledge/assistant/history', {
+      ...(sessionId ? { sessionId } : {}),
+      ...(options?.projectId ? { projectId: options.projectId } : {}),
+      ...(options?.beforeId ? { beforeId: options.beforeId } : {}),
+      ...(options?.limit ? { limit: options.limit } : {}),
+    }),
   /** 列出指定会话的历史归档（超过 50 轮的对话自动归档）。 */
   assistantArchives: (sessionId: number) =>
     get<{ list: AssistantArchiveItem[] }>('/knowledge/assistant/archives', { sessionId }),
@@ -1226,7 +1235,7 @@ export const aiApi = {
       mask: MaskInfo
     }>('/ai/prompts/optimize', { capability, rawText }),
   /** 外发前的站内检查：识别文本里的敏感信息，只回类型与数量。 */
-  maskPreview: (text: string) => post<MaskInfo>('/ai/mask/preview', { text }),
+  maskPreview: (text: string) => post<MaskPreviewInfo>('/ai/mask/preview', { text }),
 }
 
 /** AI 执行记录：证据、缺项、风险点与人工复核结论。 */

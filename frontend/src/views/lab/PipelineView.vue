@@ -1663,6 +1663,10 @@ async function adoptCurrent(): Promise<void> {
     return
   }
   const plannedCount = useSelection ? selectedIndexes.length : caseDrafts.value.length
+  if (!plannedCount) {
+    ElMessage.warning('本次运行没有可采纳的用例草稿，请先生成或补充用例后再采纳')
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `采纳后测试点物化进功能点树、用例草稿转正式用例（草稿不会提前写入）。本次采纳用例 ${plannedCount} 条，是否继续？`,

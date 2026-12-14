@@ -4,7 +4,7 @@
 
 个人版的AI 测试工作台 —— **单用户、本地优先、离线可用**、**提示词工程，大模型调用数据脱敏**的质量管控工具。
 
-当前版本 **v2.9.3**：与后端 `aitp.__version__`、`db/migrator.py::APP_VERSION`、`GET /api/v1/health` 的
+当前版本 **v2.9.4**：与后端 `aitp.__version__`、`db/migrator.py::APP_VERSION`、`GET /api/v1/health` 的
 `appVersion` 以及迁移记录的 `app_version` 同源，一处升级四处一致。
 
 把 AI 实验室、测试用例、缺陷、日志分析、SQL 分析、回归、报告、知识库、任务清单、工作台配置利用AI的LLM辅助测试工作，收进同一条闭环：
@@ -56,9 +56,20 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 
 **数据边界**：引擎开源、评测集私有。仓库内只有公开规则构造的演示用例（T+1 交收、印花税、适当性等），不含任何真实业务样本与客户数据。
 
-- **口径核对**：迁移 99 份（至 102）、`/api/v1` 路由 603 条 / 53 个蓝图、确定性门禁 107 个脚本（`backend/scripts` 下 107 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 107 项）
+- **口径核对**：迁移 99 份（至 102）、`/api/v1` 路由 603 条 / 53 个蓝图、确定性门禁 108 个脚本（`backend/scripts` 下 108 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 108 项）
 
 设计说明见 [EVAL.md](EVAL.md)。
+
+## v2.9.4 更新（验收问题回修与检索口径说明）
+
+- **本地知识池一致性**：更换资料目录改为「先重置池元数据、再删旧密文索引」，删文件失败只告警，不再出现「元数据说有索引、磁盘没有」；建索引期间的删除 / 清除 / 换目录统一被变更占位挡下，避免索引线程把旧目录结果写回新配置；页面路径与注释口径同步对齐
+- **安全收口**：通知 Webhook 的 3xx 跳转逐跳校验出口地址，回环 / 链路本地 / 私网 / 保留段一律拒绝，堵住跳转绕过；模型档案单价「恢复默认」改为单条全量清零，超过 500 个档案也不会漏
+- **脱敏试跑直显效果**：AI 设置「外发脱敏」表下的「试跑脱敏」支持多行贴入，给出命中类型与次数之外，直接展示按当前规则替换后的文本，命中占位高亮并支持一键复制（未命中保持原样），保存前就能核对占位效果；试跑仍只在本机计算，不落库、不发云端
+- **问答历史归档**：同一分钟内的多次溢出归档合并为一组，修复唯一键冲突导致的 500；新增门禁 `check_assistant_archive`（50/51 轮边界、单批上限、同分钟合并、软删与编号格式）
+- **AI 页面中文口径**：需求流水线会话在会话记录、执行记录列表与筛选项统一显示「需求流水线」，不再露出 `requirement_pipeline`；`check_pipeline_artifacts` 增加 4 条断言防回退
+- **知识库设置说明**：页面顶部标明两条检索链路——正式知识库走 `RAG`（字面/同义词 + 向量召回按 RRF 融合，未配向量模型时自动只走关键词），本地知识池走 `SAG2`（本机加密索引 + 中文 2-gram 关键词召回，再与正式库二次 RRF 融合，资料默认不出本机）；中英 README 与帮助页同步
+- **质量工程**：迁移 99 份（至 102）、接口 603 个 / 53 蓝图、确定性门禁 108 项、E2E 43 spec / 181 条
+- **版本**：v2.9.4
 
 ## v2.9.3 更新（第一批阻塞问题修复）
 
@@ -520,7 +531,7 @@ cd frontend && npm run build                                              # 前�
 - `check_ai_live` 被 runner 永久排除：它打真实商汤模型接口、烧额度且非确定性，需要时单独手工跑。
 - 新增门禁脚本只要放进 `backend/scripts` 且命名 `check_*.py`，runner 自动纳入，无需改 runner。
 
-门禁清单（runner 实际执行 107 项 = 107 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 107 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 108 行）：
+门禁清单（runner 实际执行 108 项 = 108 个 `check_*.py` 去掉 `check_ai_live`，再加 `smoke_api.py`；下表列出全部 108 个 check 脚本，含不运行的 `check_ai_live`，以及 smoke，共 109 行）：
 
 | 脚本 | 含义 | 失败怎么查 |
 | --- | --- | --- |
@@ -532,7 +543,8 @@ cd frontend && npm run build                                              # 前�
 | `check_ai_local_billing.py` | 本地（自托管）档案不参与计费：写侧归零、单价接口拒绝、成本表与币种不被残留值带偏、实跑成本落 NULL | 看 `cost.is_local_profile` 与 `api/settings.py`、`api/lab.py` 的计费字段处理 |
 | `check_api_scenario.py` | 多接口串联场景：顺序执行 + JSONPath 变量提取 + `{{var}}` 传到后续步骤、每步断言复用接口断言口径、失败即停、数据驱动逐条跑整个场景、执行历史落库、场景 automation 步骤引用自动化脚本并同步执行（自带 `/login` `/order` 桩服务） | 看 `services/api_scenario_service.py` 与 `api/api_scenarios.py` |
 | `check_egress_guard.py` | 数据外发确认只看实际会用的首选模型：本地首选不打扰，云端首选才弹，候选链照旧完整返回 | 看 `knowledge_assistant_service.egress_plan` 与前端 `stores/aiGuard.ts` |
-| `check_assistant_history.py` | 问答历史按会话落库：一问一答进 `biz_ai_session/biz_ai_message`（能力 `knowledge-assistant`）、回放带模式与引用、留档时间一致所以「加入知识库」不会重复入池、非法/别的模块会话不被放行、超上限只回放最近这些且不落 `biz_ai_record` | 看 `knowledge_assistant_service.history/record_qa` 与 `api/knowledge.py::_persist_qa` |
+| `check_assistant_history.py` | 问答历史按会话落库：一问一答进 `biz_ai_session/biz_ai_message`（能力 `knowledge-assistant`）、回放带模式与引用、留档时间一致所以「加入知识库」不会重复入池、非法/别的模块会话不被放行、默认只回最近 10 轮并给出 `beforeId` 翻页游标、带项目时跳过绑定到别的项目的会话、超上限不落 `biz_ai_record` | 看 `knowledge_assistant_service.history/record_qa` 与 `api/knowledge.py::_persist_qa` |
+| `check_assistant_fixes.py` | 问答助手评测问题修复回归：流式直答不再偷偷调模型（BUG-01）、域外问题零召回（BUG-02）、`【需人工复核】` 进 `reviewRequired`（BUG-03）、入池正文只存回答且历史包装在检索侧剥离（BUG-05）、回放成本按 token 估算与时延回退实测（BUG-07/08）、同名同内容只引用一次（BUG-09）、queued 滞留跑批被回收（BUG-10）、纯大模型不带「未引用知识库」（BUG-11）、导出 json/md 带回答正文（BUG-13） | 看 `lab_service` 的 `_is_relevant/_dedupe_rows/strip_conversation_wrapper`、`ai/safety.py`、`eval_runner` 的 `_timing_of_entry/reap_stale_runs` 与 `eval_service.export_run` |
 | `check_assistant_thinking.py` | 问答助手思考过程：`reasoningTokens` 进计费口径、ask-stream 走 SSE 且无可用 AI 配置时以 error 事件收尾、思考默认不落库、opt-in 才写 reasoning 且回放带 thinkingText | 看 `knowledge_assistant_service.record_qa/history` 与前端「仅当次会话可见」提示 |
 | `check_assistant_archive.py` | 问答历史归档边界：恰好 50 轮不归档、第 51 轮归档溢出量并保留 50 轮、单批最多 50 轮、同一分钟的连续归档合并为一组（避免唯一键冲突）、归档编号 12 位数字且为软删可追溯 | 看 `knowledge_assistant_service.archive_if_needed/list_archives` |
 | `check_async_races.py` | 异步调度竞态：矩阵并发双跑只允许一个成功、任务取消不再假成功（queued→running 竞态后按真实状态处理） | 看矩阵调度互斥与 `services/job_queue.py` 的取消分支 |

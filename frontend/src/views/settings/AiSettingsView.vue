@@ -514,9 +514,12 @@
             <div class="ai-mask-preview">
               <el-input
                 v-model="maskPreviewText"
+                type="textarea"
+                :rows="2"
+                resize="vertical"
                 size="small"
                 class="ai-mask-preview__input"
-                placeholder="贴一段文本试跑当前规则（不会保存，也不发云端）"
+                placeholder="贴一段文本试跑当前规则（支持多行；不会保存，也不发云端）"
               />
               <el-button size="small" :loading="previewingMask" @click="runMaskPreview">试跑脱敏</el-button>
               <span v-if="maskPreview && maskPreview.count" class="ai-mask-preview__result">
@@ -530,6 +533,18 @@
                 >{{ item.label }} ×{{ item.count }}</el-tag>
               </span>
               <span v-else-if="maskPreview" class="muted">未命中任何规则</span>
+              <div v-if="maskPreview" class="ai-mask-preview__masked">
+                <div class="ai-mask-preview__masked-head">
+                  <span class="muted">{{ maskPreview.count ? '脱敏后：' : '脱敏后（未命中，保持原样）：' }}</span>
+                  <el-button link size="small" @click="copyMaskedText">复制脱敏后文本</el-button>
+                </div>
+                <code class="ai-mask-preview__masked-text">
+                  <template v-for="(segment, index) in maskedSegments" :key="index">
+                    <mark v-if="segment.hit">{{ segment.text }}</mark>
+                    <template v-else>{{ segment.text }}</template>
+                  </template>
+                </code>
+              </div>
             </div>
 
             <div v-for="(note, index) in maskRuleNotes" :key="index" class="ai-mask-note">{{ note }}</div>
@@ -823,7 +838,7 @@ import type {
   AiProfilePrice,
   AiStatus,
   KnowledgeEmbeddingStatus,
-  MaskInfo,
+  MaskPreviewInfo,
   MaskRuleItem,
   SelfCheckResult,
 } from '@/api/types'
@@ -890,7 +905,7 @@ const maskRuleNotes = ref<string[]>([])
 const maskRulesCustomized = ref(false)
 const maskRulesLoaded = ref(false)
 const maskPreviewText = ref('')
-const maskPreview = ref<MaskInfo | null>(null)
+const maskPreview = ref<MaskPreviewInfo | null>(null)
 const previewingMask = ref(false)
 const costLoading = ref(false)
 let aiConfigLoadVersion = 0
@@ -1428,7 +1443,35 @@ async function restoreMaskRules(): Promise<void> {
 const { restoring: restoringMaskEnabled, restore: restoreMaskEnabled } =
   useRestoreDefaults('ai-mask', loadAiConfig, '外发脱敏总开关（恢复为开启）')
 
-/** 站内试跑：只回类型与数量，原文不发云端也不落库 */
+/** 把脱敏结果按当前占位文本切成片段，命中片段高亮，便于一眼看清替换效果 */
+const maskedSegments = computed<{ text: string; hit: boolean }[]>(() => {
+  const masked = maskPreview.value?.maskedText ?? ''
+  if (!masked) return []
+  const tokens = Array.from(new Set(
+    maskRules.value.map((rule) => String(rule.replacement || '')).filter(Boolean),
+  )).sort((a, b) => b.length - a.length)
+  if (!tokens.length) return [{ text: masked, hit: false }]
+  const escaped = tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const hits = new Set(tokens)
+  return masked
+    .split(new RegExp(`(${escaped.join('|')})`, 'g'))
+    .filter((part) => part !== '')
+    .map((part) => ({ text: part, hit: hits.has(part) }))
+})
+
+/** 复制脱敏后文本：只读本地试跑结果，不触发任何网络请求 */
+async function copyMaskedText(): Promise<void> {
+  const text = maskPreview.value?.maskedText ?? ''
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制脱敏后文本')
+  } catch {
+    ElMessage.error('复制失败，请手动选中文本复制')
+  }
+}
+
+/** 站内试跑：返回脱敏后文本与命中类型，只在本机计算，不落库也不发云端 */
 async function runMaskPreview(): Promise<void> {
   if (!maskPreviewText.value.trim()) {
     ElMessage.info('先粘贴一段要试跑的文本')
@@ -2161,6 +2204,36 @@ onActivated(() => {
 
 .ai-mask-preview__tag {
   margin-right: 6px;
+}
+
+.ai-mask-preview__masked {
+  flex-basis: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.ai-mask-preview__masked-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.ai-mask-preview__masked-text {
+  font-family: inherit;
+}
+
+.ai-mask-preview__masked-text mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  color: inherit;
+  background: color-mix(in srgb, var(--el-color-warning) 22%, transparent);
 }
 
 .ai-mask-note {

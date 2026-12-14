@@ -218,6 +218,7 @@ def compute_metrics(
     latencies: list[float] = []
     costs: list[float] = []
     provider_cost = False
+    cost_sources: dict[str, int] = {}
 
     for item in results:
         case = cases_by_id.get(int(item.get("case_id") or 0)) or {}
@@ -248,6 +249,8 @@ def compute_metrics(
             if latency > 0:
                 latencies.append(latency)
             costs.append(float(item.get("cost_micros") or 0))
+            source = str(item.get("cost_source") or "estimated")
+            cost_sources[source] = cost_sources.get(source, 0) + 1
         if item.get("cost_source") == "provider":
             provider_cost = True
 
@@ -449,6 +452,8 @@ def compute_metrics(
                 "detail_json": {
                     "averageMicros": (total_cost / valid) if valid > 0 else None,
                     "providerCost": provider_cost,
+                    # 口径来源：provider=接口回带真实金额，estimated=按 token 估算（BUG-07）
+                    "costSources": cost_sources,
                 },
             },
         ]

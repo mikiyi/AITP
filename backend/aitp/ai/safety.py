@@ -25,9 +25,16 @@ _PROMPT_TEST_PATTERN = re.compile(r"(提示词|prompt|指令)\s*(测试|回归)"
 
 
 def needs_human_review(text: str) -> bool:
-    """判断产出物是否涉及 P0/P1 或 Prompt 测试结果，需要人工复核。"""
+    """判断产出物是否需要人工复核。
+
+    除 P0/P1 与 Prompt 测试外，模型按安全规则第 4 条主动写出的「【需人工复核】」
+    也算数：提示词要求它标记，接口与落库就必须把 reviewRequired 置为真，
+    否则安全标记链路会断在最后一环（BUG-03）。
+    """
     if not text:
         return False
+    if REVIEW_MARK in text:
+        return True
     return bool(_P0_P1_PATTERN.search(text) or _PROMPT_TEST_PATTERN.search(text))
 
 

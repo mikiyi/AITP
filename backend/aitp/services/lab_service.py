@@ -239,9 +239,9 @@ def available_candidates(profile_id: int | None) -> list[ResolvedAIConfig]:
         require_key=False,
     )
     if profile_id is not None:
-        pinned = [c for c in candidates if c.profile_id == profile_id]
-        if pinned:
-            candidates = pinned + [c for c in candidates if c.profile_id != profile_id]
+        # 显式指定档案时只走这一个档案：跨档案降级会把用户明确指定的模型
+        # 静默换成别的档案（本地→云端），既违背指定意图，也可能把数据送出本机。
+        return [c for c in candidates if c.profile_id == profile_id]
     return candidates
 
 
@@ -700,6 +700,12 @@ def prepare_run(
 
     candidates = available_candidates(profile_id)
     if not candidates:
+        if profile_id is not None:
+            raise AppError(
+                ErrorCode.AI_CREDENTIAL_MISSING,
+                "指定的 AI 档案不可用（未配置模型地址或密钥），已阻止自动切换到其他档案；"
+                "请检查该档案配置后重试。",
+            )
         raise AppError(
             ErrorCode.AI_CREDENTIAL_MISSING,
             "没有可用的 AI 模型，请先在「设置 → AI 设置」点「新增AI档案」，或配置环境变量。",
@@ -1653,6 +1659,126 @@ def route_input(
 
 # ---------------- 知识库检索上下文（问答助手用） ----------------
 
+#: 问答链路词面覆盖门槛：问题关键词在条目里的命中比例下限（BUG-02）
+MIN_LEXICAL_COVERAGE = 0.34
+#: 至少命中这么多关键词才认（问题本身词少时按实际词数收敛）
+MIN_LEXICAL_TERMS = 2
+#: 单条知识进入上下文的最大字符数：超长条目按段裁剪，避免直答整段照抄噪声
+KB_CONTEXT_BLOCK_CHARS = 1200
+
+_QUERY_TERM_RE = re.compile(r"[0-9a-zA-Z]{3,}|[\u4e00-\u9fff]+")
+#: 词表里没覆盖到的疑问前缀（「什么是幂等」→「幂等」）
+_QUESTION_PREFIX_RE = re.compile(r"什么是|啥是|何为|是何|的意思|的含义")
+#: 「加入知识库」历史条目的对话包装：## 提问 / ## 回答 / > 来源：知识库问答助手…
+_WRAPPER_QUESTION = "## 提问"
+_WRAPPER_ANSWER = "## 回答"
+_WRAPPER_SOURCE = "> 来源：知识库问答助手"
+
+
+def strip_conversation_wrapper(text: str) -> str:
+    """剥离历史「加入知识库」条目里的对话包装，只留回答正文。
+
+    BUG-05：早期入库的问答助手条目正文是整段对话（提问 + 回答 + 来源脚注），
+    检索时原样拼进直答与提示词，既污染答案也放大外发范围。
+    新条目已只存正文；这里对历史条目做读取侧清洗，不需要改库。
+    """
+    body = str(text or "")
+    if _WRAPPER_QUESTION not in body:
+        return body
+    pos = body.find(_WRAPPER_ANSWER)
+    answer = body[pos + len(_WRAPPER_ANSWER):] if pos >= 0 else body
+    lines = [
+        line for line in answer.splitlines()
+        if not line.lstrip().startswith(_WRAPPER_SOURCE)
+    ]
+    return "\n".join(lines).strip()
+
+
+def _clean_question(question: str) -> str:
+    """去掉疑问词与疑问前缀，留下判定/兜底检索用的关键词。"""
+    from ..db.fts import strip_question_words
+
+    text = strip_question_words(question) or question
+    return _QUESTION_PREFIX_RE.sub(" ", text).strip()
+
+
+def _query_terms(question: str) -> list[str]:
+    """把问题拆成判定用关键词：去掉疑问词后，中文取 2 字切片，英文取整词。"""
+    stripped = _clean_question(question)
+    terms: list[str] = []
+    seen: set[str] = set()
+    for token in _QUERY_TERM_RE.findall(stripped):
+        if token.isascii():
+            pieces = [token.lower()]
+        elif len(token) <= 2:
+            pieces = [token]
+        else:
+            pieces = [token[i:i + 2] for i in range(len(token) - 1)]
+        for piece in pieces:
+            if piece not in seen:
+                seen.add(piece)
+                terms.append(piece)
+    return terms
+
+
+def _is_relevant(question_terms: list[str], row: dict[str, Any]) -> bool:
+    """词面覆盖 + 向量相似度双门槛：任一达标即认为相关。"""
+    from .knowledge_embedding_service import MIN_ASK_SCORE
+
+    if float(row.get("vectorScore") or 0.0) >= MIN_ASK_SCORE:
+        return True
+    if not question_terms:
+        return True
+    hay = " ".join(
+        str(row.get(key) or "") for key in ("title", "content", "snippet", "tags")
+    ).lower()
+    matched = sum(1 for term in question_terms if term in hay)
+    if matched < min(MIN_LEXICAL_TERMS, len(question_terms)):
+        return False
+    return matched / len(question_terms) >= MIN_LEXICAL_COVERAGE
+
+
+def _pool_relevant(question_terms: list[str], row: dict[str, Any]) -> bool:
+    """池命中也要过相关性门槛（BUG-02）：FTS/bm25 只排序不过滤，域外问题照样凑满 5 条。
+
+    池块没有向量分，按「问题头部词是否落在本块」判断：长问句的核心词集中在开头，
+    「量子纠缠通信…」这类域外问题头部词在池里必然缺失；头部没中时再放宽到
+    过半词命中，避免同义改写把真命中误杀。
+    """
+    if not question_terms:
+        return True
+    hay = " ".join(
+        str(row.get(key) or "") for key in ("relPath", "headingPath", "text", "title", "content")
+    ).lower()
+    head = question_terms[:min(3, len(question_terms))]
+    head_hits = sum(1 for term in head if term in hay)
+    matched = sum(1 for term in question_terms if term in hay)
+    if head_hits >= 2:
+        return True
+    # 短问句只切出一个词时按单词命中判断，避免「幂等」这类问题被整题丢弃
+    if len(question_terms) == 1:
+        return head_hits == 1
+    # 头部只中一个词（如正文里偶然出现「回调」）不算相关，需过半词命中才放行
+    return matched >= max(3, int(len(question_terms) * 0.5))
+
+
+def _dedupe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按「标题 + 正文指纹」去重：同名同内容的测试残留条目只引用一次（BUG-09）。"""
+    import hashlib
+
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        text = " ".join(str(row.get("content") or "").split())
+        raw = f"{str(row.get('title') or '').strip()}\n{text}"
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        out.append(row)
+    return out
+
+
 def retrieve_knowledge_context(
     conn: sqlite3.Connection, question: str, limit: int = 5,
     project_id: int | None = None, mode: str = "kb", egress: str = EGRESS_NONE,
@@ -1703,11 +1829,18 @@ def retrieve_knowledge_context(
                            "原文未外发）。")
     pool_warning = pool_search.warning_text(list(pool_result.get("warnings") or []))
     pool_warning = "；".join(part for part in (egress_note, pool_warning) if part)
+    # 相关性门槛：域外问题（量子纠缠、无意义串）不再拿无关条目凑满 5 条（BUG-02）。
+    # 正式库看向量分 + 词面覆盖，本地知识池没有向量分，按问题头部词判定。
+    question_terms = _query_terms(question)
+    formal_rows = [dict(row) for row in (result.get("list") or [])]
+    relevant_rows = [row for row in formal_rows if _is_relevant(question_terms, row)]
+    pool_rows = [row for row in pool_rows if _pool_relevant(question_terms, row)]
     rows = pool_search.fuse_with_formal(
-        [dict(row) for row in (result.get("list") or [])],
+        relevant_rows,
         pool_rows,
         max(1, int(limit)),
     )
+    rows = _dedupe_rows(rows)[:max(1, int(limit))]
     if not rows:
         return "", [], "", pool_warning
 
@@ -1716,7 +1849,9 @@ def retrieve_knowledge_context(
     for index, row in enumerate(rows, start=1):
         marker = f"K{index}"
         title = str(row.get("title") or "")
-        content = str(row.get("content") or "")
+        content = strip_conversation_wrapper(str(row.get("content") or ""))
+        if len(content) > KB_CONTEXT_BLOCK_CHARS:
+            content = content[:KB_CONTEXT_BLOCK_CHARS] + "…"
         source = str(row.get("source") or pool_search.SOURCE_KB)
         blocks.append(f"[{marker}] {title}\n{content}")
         ref: dict[str, Any] = {
@@ -1747,7 +1882,7 @@ def _search_kb_for_ask(
     """
     from ..common.knowledge_lexicon import expand_synonyms
     from ..db.fts import hybrid_search
-    from .knowledge_embedding_service import fuse_with_literal
+    from .knowledge_embedding_service import MIN_ASK_SIMILARITY_FLOOR, fuse_with_literal
 
     # 项目内问答只召回「本项目 + 全局」知识，避免把其他项目私有条目作为引用；
     # 没有项目上下文时只召回全局知识，绝不能退化成全库检索
@@ -1772,10 +1907,34 @@ def _search_kb_for_ask(
         synonyms=expand_synonyms(question),
     )
     rows = result.get("list") or []
+    if not rows:
+        # 短问句（「幂等是什么」）在 trigram 下切不出词：按关键词做一次 LIKE 兜底，
+        # 否则会因向量分低于门槛而整题零召回，属于把噪声过滤做成了召回缺失。
+        keyword = _clean_question(question)
+        if 2 <= len(keyword) <= 8:
+            like = f"%{keyword}%"
+            if project_id is None:
+                sql = (
+                    "SELECT * FROM biz_knowledge_article"
+                    " WHERE review_status = 'published' AND project_id IS NULL"
+                    " AND is_deleted = 0 AND (title LIKE ? OR content LIKE ?)"
+                    " ORDER BY updated_at DESC LIMIT ?"
+                )
+                params: list[Any] = [like, like, max(1, int(limit))]
+            else:
+                sql = (
+                    "SELECT * FROM biz_knowledge_article"
+                    " WHERE review_status = 'published'"
+                    " AND (project_id IS NULL OR project_id = ?)"
+                    " AND is_deleted = 0 AND (title LIKE ? OR content LIKE ?)"
+                    " ORDER BY updated_at DESC LIMIT ?"
+                )
+                params = [int(project_id), like, like, max(1, int(limit))]
+            rows = [dict(row) for row in conn.execute(sql, params).fetchall()]
     # 四期专项 B：有嵌入模型时把向量召回一起融进问答引用；无模型时保持原样。
     fused, used_vector = fuse_with_literal(
         conn, question, [dict(row) for row in rows], project_id=project_id,
-        limit=max(1, int(limit)),
+        limit=max(1, int(limit)), min_score=MIN_ASK_SIMILARITY_FLOOR,
     )
     if used_vector:
         result = {**result, "list": fused, "total": max(int(result.get("total") or 0),

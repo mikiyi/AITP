@@ -3,7 +3,7 @@
  *   B1 用例详情提供执行证据入口；
  *   B2 报告生成可选章节模板；
  *   B3 追溯页提供功能点覆盖页签；
- *   C1 数据库脚本非关系型页签如实标注「暂不支持」与只读检查点范围；
+ *   C1 数据库脚本页统一说明非关系库语法（MongoDB / Redis / ES / InfluxQL / CQL）；
  *   C2 执行环境 DB 类型标注检查点真实支持范围。
  * 全程隔离后端 + 临时库，不碰正式 8760。
  */
@@ -55,12 +55,16 @@ test('追溯页：功能点覆盖页签可打开', async ({ page }) => {
   assertHealthy(health)
 })
 
-test('数据库脚本：非关系型页签如实标注暂不支持', async ({ page }) => {
+test('数据库脚本：非关系库语法说明与统一脚本库', async ({ page }) => {
   const health = await open(page, '/sql-scripts')
-  await page.getByRole('tab', { name: /非关系型数据库/ }).click()
-  const placeholder = page.locator('.db-script-placeholder')
-  await expect(placeholder).toContainText('暂不支持')
-  await expect(placeholder).toContainText('只读检查点')
+  await expect(page.locator('.db-script-tip')).toContainText('MongoDB')
+  await expect(page.locator('.db-script-tip')).toContainText('InfluxQL')
+  await expect(page.getByRole('tab', { name: /非关系型数据库/ })).toHaveCount(0)
+  await page.getByRole('button', { name: '新建脚本' }).click()
+  const dialog = page.locator('.el-dialog').last()
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('MongoDB')
+  await expect(dialog).toContainText('Redis 命令')
   assertHealthy(health)
 })
 
@@ -71,6 +75,7 @@ test('执行环境：DB 类型标注检查点支持范围', async ({ page }) => 
   const dialog = page.locator('.el-drawer, .el-dialog').last()
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('检查点查询支持')
-  await expect(dialog).toContainText('Elasticsearch / Cassandra / InfluxDB')
+  await expect(dialog).toContainText('Elasticsearch、Cassandra、InfluxDB')
+  await expect(dialog).toContainText('MongoDB 与 Redis')
   assertHealthy(health)
 })

@@ -4,7 +4,7 @@ English | [简体中文](README.md)
 
 A personal AI testing workstation — **single-user, local-first, offline-capable** — a quality-control tool built around **prompt engineering and data masking for LLM calls**.
 
-Current version **v2.9.3**: the same value served by `aitp.__version__`, `db/migrator.py::APP_VERSION`,
+Current version **v2.9.4**: the same value served by `aitp.__version__`, `db/migrator.py::APP_VERSION`,
 the `appVersion` field of `GET /api/v1/health` and the `app_version` recorded by each migration.
 
 It folds the AI lab, test cases, defects, log analysis, SQL analysis, regression, reports, knowledge base, task list and workspace configuration into one closed loop of LLM-assisted testing:
@@ -59,6 +59,17 @@ python tools/eval_toolkit/build_config.py      # generate the Promptfoo config
 - **Numbers**: 98 migrations (up to 101), 588 `/api/v1` routes across 52 blueprints, 97 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 97 items)
 
 Design notes: [EVAL.md](EVAL.md).
+
+## v2.9.4 changes (acceptance fix round and retrieval wording)
+
+- **Local pool consistency**: changing a pool directory now resets the pool metadata first and deletes the old encrypted index afterwards (a failed delete only logs a warning), so "metadata says indexed, disk has nothing" can no longer happen; delete / clear / change-directory requests during an index build are rejected by a change placeholder so a running indexer cannot write stale results into the new config; page paths and comments now match the implementation
+- **Security hardening**: notification Webhook 3xx redirects are validated hop by hop and loopback / link-local / private / reserved targets are rejected, closing the redirect bypass; restoring model-profile prices to defaults is now one full UPDATE instead of a 500-row capped loop
+- **Masking dry run shows the result**: the dry run under AI settings → outbound masking accepts multi-line input and renders the text after the current rules are applied, with replaced placeholders highlighted and a one-click copy (unchanged when nothing matches), next to hit types and counts, so placeholders can be verified before saving; it is still computed locally and never stored or sent out
+- **Assistant archive**: multiple overflow archives in the same minute merge into one group, fixing the unique-key 500; new gate `check_assistant_archive` covers 50/51-turn boundaries, batch cap, same-minute merge, soft delete and archive-number format
+- **Chinese labels on AI pages**: requirement-pipeline sessions now show "需求流水线" in session records, execution-record lists and filters instead of `requirement_pipeline`; `check_pipeline_artifacts` gained 4 regression assertions
+- **Knowledge-base settings wording**: the page header now spells out both retrieval routes — the official knowledge base uses `RAG` (literal/synonym plus vector recall fused by RRF, keyword-only when no embedding model is configured), local pools use `SAG2` (encrypted on-device index, Chinese 2-gram keyword recall, then a second RRF fusion with official results, material stays local by default); the Chinese/English READMEs and the in-app help follow
+- **Quality engineering**: 99 migrations (up to 102), 603 endpoints across 53 blueprints, 107 deterministic gates, 43 E2E specs / 181 cases
+- **Version**: v2.9.4
 
 ## v2.9.3 changes (first batch of blocking fixes)
 

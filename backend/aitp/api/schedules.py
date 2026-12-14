@@ -24,9 +24,20 @@ SCHEDULE_MAX_INTERVAL = 1440
 
 
 def _interval_of(raw: Any) -> int:
-    """调度间隔：缺省 60 分钟，钳到 [1, SCHEDULE_MAX_INTERVAL]。"""
-    value = optional_int(raw, "intervalMinutes") or 60
-    return max(1, min(value, SCHEDULE_MAX_INTERVAL))
+    """调度间隔：缺省 60 分钟；必须是 [1, SCHEDULE_MAX_INTERVAL] 内的整数。
+
+    非法间隔直接报参数错误，不再静默钳到 1 分钟——否则用户以为设了 0（手动）
+    却得到每分钟跑一次的调度风暴。
+    """
+    value = optional_int(raw, "intervalMinutes")
+    if value is None:
+        return 60
+    if value < 1 or value > SCHEDULE_MAX_INTERVAL:
+        raise AppError(
+            ErrorCode.PARAM_ERROR,
+            f"调度间隔必须是 1~{SCHEDULE_MAX_INTERVAL} 分钟之间的整数",
+        )
+    return value
 
 
 def _public(r: dict[str, Any]) -> dict[str, Any]:

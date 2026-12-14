@@ -29,12 +29,12 @@ def optimize_prompt() -> Response:
 
 @bp.post("/mask/preview")
 def mask_preview() -> Response:
-    """外发前的站内检查：识别待发送文本里的敏感信息，只回类型与数量。"""
+    """外发前的站内检查：返回脱敏后文本、命中类型与数量（不回显命中的原文片段）。"""
     conn = db()
     data = body()
     text = require_str(data.get("text"), "text", 200000)
-    info = preview_mask(text, enabled=cloud_mask_enabled(conn))
-    return ok(info.as_dict())
+    masked, info = preview_mask(text, enabled=cloud_mask_enabled(conn))
+    return ok({**info.as_dict(), "maskedText": masked})
 
 
 @bp.get("/prompts")

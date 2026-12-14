@@ -182,7 +182,10 @@ def prepare_messages(
     return masked, info
 
 
-def preview_mask(text: str, *, enabled: bool = True) -> MaskInfo:
-    """预览会替换掉的敏感信息：只给类型与数量，不回显原文。"""
-    _, counts = scan_sensitive(text)
-    return info_from_counts(counts, enabled=enabled, applied=False)
+def preview_mask(text: str, *, enabled: bool = True) -> tuple[str, MaskInfo]:
+    """站内试跑：返回脱敏后文本与命中类型/数量，供设置页直观展示效果。
+
+    只在本进程内计算，不落库、不外发；命中的原文片段不会出现在返回值里。
+    """
+    masked, counts = scan_sensitive(text)
+    return masked, info_from_counts(counts, enabled=enabled, applied=False)

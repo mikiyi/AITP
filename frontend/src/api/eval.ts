@@ -451,7 +451,7 @@ export const evalApi = {
       `/evals/runs/${id}/human-scores`,
       { items, humanBy },
     ),
-  exportRun: (id: number, format: 'md' | 'xlsx'): Promise<BlobResult> =>
+  exportRun: (id: number, format: 'md' | 'xlsx' | 'json'): Promise<BlobResult> =>
     getBlob(`/evals/runs/${id}/export`, { format }),
 
   compare: (baselineRunId: number, currentRunId: number, alpha = 0.05) =>

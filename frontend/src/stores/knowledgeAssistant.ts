@@ -99,6 +99,12 @@ export const useKnowledgeAssistantStore = defineStore('knowledgeAssistant', () =
   const truncated = ref(false)
   /** 当前会话的归档批次数（超过 50 轮后自动归档产生）。 */
   const archiveCount = ref(0)
+  /** 是否还有更早的消息可翻页（默认只回放最近 10 轮）。 */
+  const hasMore = ref(false)
+  /** 下一页的起始游标：只取 id 小于它的消息。 */
+  const nextBeforeId = ref<number | null>(null)
+  /** 「加载更早」进行中，防止重复点击。 */
+  const historyLoadingMore = ref(false)
   const historyLoaded = ref(false)
   let historyLoading: Promise<void> | null = null
 
@@ -136,7 +142,7 @@ export const useKnowledgeAssistantStore = defineStore('knowledgeAssistant', () =
   }
 
   /** 回放历史：加载过一次就不再覆盖当前对话，除非显式 force。 */
-  async function loadHistory(force = false): Promise<void> {
+  async function loadHistory(force = false, projectId?: number | null): Promise<void> {
     if (historyLoaded.value && !force) {
       return
     }
@@ -144,11 +150,13 @@ export const useKnowledgeAssistantStore = defineStore('knowledgeAssistant', () =
       return historyLoading
     }
     historyLoading = knowledgeApi
-      .assistantHistory(sessionId.value)
+      .assistantHistory(sessionId.value, { projectId: projectId ?? undefined })
       .then((history) => {
         sessionId.value = history.sessionId ?? null
         messages.value = (history.messages ?? []).map(toChatItem)
         truncated.value = Boolean(history.truncated)
+        hasMore.value = Boolean(history.hasMore)
+        nextBeforeId.value = history.nextBeforeId ?? null
         archiveCount.value = Number(history.archiveCount ?? 0)
         historyLoaded.value = true
       })
@@ -160,6 +168,27 @@ export const useKnowledgeAssistantStore = defineStore('knowledgeAssistant', () =
         historyLoading = null
       })
     return historyLoading
+  }
+
+  /** 加载更早的消息：按游标往前翻一页，插到当前列表头部。 */
+  async function loadEarlier(): Promise<void> {
+    const before = nextBeforeId.value
+    if (!sessionId.value || !hasMore.value || !before || historyLoadingMore.value) {
+      return
+    }
+    historyLoadingMore.value = true
+    try {
+      const history = await knowledgeApi.assistantHistory(sessionId.value, { beforeId: before })
+      const older = (history.messages ?? []).map(toChatItem)
+      messages.value = [...older, ...messages.value]
+      truncated.value = Boolean(history.truncated)
+      hasMore.value = Boolean(history.hasMore)
+      nextBeforeId.value = history.nextBeforeId ?? null
+    } catch {
+      // 翻页失败保留当前内容，用户可再点一次
+    } finally {
+      historyLoadingMore.value = false
+    }
   }
 
   /** 加载当前会话的归档列表。 */
@@ -204,6 +233,8 @@ export const useKnowledgeAssistantStore = defineStore('knowledgeAssistant', () =
     messages.value = []
     sessionId.value = null
     truncated.value = false
+    hasMore.value = false
+    nextBeforeId.value = null
     archiveCount.value = 0
     archiveList.value = []
     archiveDetail.value = null
@@ -219,8 +250,12 @@ export const useKnowledgeAssistantStore = defineStore('knowledgeAssistant', () =
     sessionId,
     truncated,
     archiveCount,
+    hasMore,
+    nextBeforeId,
+    historyLoadingMore,
     historyLoaded,
     loadHistory,
+    loadEarlier,
     loadArchives,
     viewArchive,
     clearArchiveDetail,

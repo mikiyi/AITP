@@ -369,8 +369,9 @@ def section_frontend() -> None:
     check("停用场景按钮禁用并解释原因", ':disabled="row.status === \'disabled\'"' in scenario
           and "场景已停用，请先启用后再执行" in scenario)
     scripts = source("views/automation/DbScriptView.vue")
-    check("非关系库不展示可执行的假入口", 'value="nonrelational" disabled' in scripts
-          and "暂不支持" in scripts and "只读检查点" in scripts)
+    check("数据库脚本页说明非关系库语法而非假入口",
+          "MongoDB" in scripts and "InfluxQL" in scripts and "Redis 每行一条命令" in scripts
+          and 'value="nonrelational" disabled' not in scripts and "暂不支持脚本管理" not in scripts)
     check("只读 SQL 执行按钮如实标注", "只读" in scripts)
 
     # 第三批产品完整性：入口与口径必须与后端真实能力对应
@@ -392,8 +393,8 @@ def section_frontend() -> None:
           "功能点覆盖" in trace_view and "traceabilityApi.modules" in trace_view)
     env_view = source("views/settings/EnvironmentSettingsView.vue")
     check("环境 DB 类型标注检查点支持范围",
-          "检查点查询支持" in env_view and "Elasticsearch / Cassandra / InfluxDB" in env_view
-          and "暂不支持" in env_view)
+          "检查点查询支持" in env_view and "Elasticsearch、Cassandra、InfluxDB" in env_view
+          and "MongoDB 与 Redis" in env_view)
 
     # 第四批体验：防丢输入、失败态、截断提示、时间格式与分页
     for view in ("views/projects/ProjectListView.vue",

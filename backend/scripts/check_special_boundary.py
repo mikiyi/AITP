@@ -196,13 +196,22 @@ def case_numeric_bounds(api: Api) -> None:
     check("TC-BND-25 频率只接受 daily/weekly", bad_freq.get("code") == 100100,
           f"code={bad_freq.get('code')} msg={bad_freq.get('message')}")
 
-    for minutes, expect in ((0, 60), (-5, 1), (1441, 1440), (1440, 1440), (None, 60)):
-        payload: JsonDict = {"name": f"调度{minutes}", "targetType": "scenario",
+    # TC-BND-27：间隔越界（0 / 负数 / 超上限）直接报参数错误，不再静默钳值
+    for minutes in (0, -5, 1441):
+        bad_payload: JsonDict = {"name": f"调度{minutes}", "targetType": "scenario",
+                                 "targetId": 1, "enabled": False, "projectId": _PROJECT[0],
+                                 "intervalMinutes": minutes}
+        bad_sched = api.call("POST", f"{V1}/schedules", bad_payload)[1]
+        check(f"TC-BND-27 调度间隔 {minutes} 被拒", bad_sched.get("code") == 100100,
+              f"code={bad_sched.get('code')} msg={bad_sched.get('message')}")
+    valid_intervals: list[tuple[int | None, int]] = [(1440, 1440), (None, 60)]
+    for valid_minutes, expect in valid_intervals:
+        payload: JsonDict = {"name": f"调度{valid_minutes}", "targetType": "scenario",
                              "targetId": 1, "enabled": False, "projectId": _PROJECT[0]}
-        if minutes is not None:
-            payload["intervalMinutes"] = minutes
+        if valid_minutes is not None:
+            payload["intervalMinutes"] = valid_minutes
         made = api.data("POST", f"{V1}/schedules", payload)
-        check(f"TC-BND-27 调度间隔 {minutes} 落库为 {expect}",
+        check(f"TC-BND-27 调度间隔 {valid_minutes} 落库为 {expect}",
               int(made["intervalMinutes"]) == expect, f"got={made.get('intervalMinutes')}")
 
     for ratio in (0, 101):

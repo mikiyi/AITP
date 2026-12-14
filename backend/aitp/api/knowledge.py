@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 from typing import Any
 
 from flask import Blueprint, Response, request
@@ -61,6 +62,21 @@ DRAFT_FILTERS = {"projectId": "project_id", "reviewStatus": "review_status",
 #: 问答助手的三种回答方式
 ASSISTANT_MODES = ("kb", "llm", "hybrid")
 
+#: 按模式下发给模型的补充说明（BUG-11）：纯大模型不做检索，不该标「未引用知识库」
+MODE_PROMPT_NOTES = {
+    "llm": ("本次为「纯大模型」模式：没有做知识库检索，不要输出「未引用知识库」之类的前缀，"
+            "也不要用 [K1] 形式的引用标记。"),
+    "kb": "",
+    "hybrid": "",
+}
+
+
+def _sse(event: str, payload: dict[str, Any]) -> str:
+    """拼一条 SSE 事件（event + data）。"""
+    import json as _json
+
+    return f"event: {event}\ndata: {_json.dumps(payload, ensure_ascii=False)}\n\n"
+
 
 def _persist_qa(
     conn: Any,
@@ -77,6 +93,7 @@ def _persist_qa(
     egress: str = EGRESS_NONE,
     egress_warning: str = "",
     review_required: bool = False,
+    project_id: int | None = None,
 ) -> tuple[int | None, str]:
     """把一问一答落进会话，返回 (会话 id, 回答留档时间)。
 
@@ -84,7 +101,8 @@ def _persist_qa(
     落库后自动检查是否需要归档老对话（超过 ACTIVE_TURNS_LIMIT 轮的部分自动归档）。
     """
     try:
-        sid = knowledge_assistant_service.ensure_session(conn, session_id, question)
+        sid = knowledge_assistant_service.ensure_session(
+            conn, session_id, question, project_id=project_id)
         stamp = knowledge_assistant_service.record_qa(
             conn,
             session_id=sid,
@@ -123,6 +141,7 @@ def ask_assistant() -> Response:
     """
     conn = db()
     data = body()
+    t0 = time.monotonic()
     question = require_str(data.get("question"), "question", 2000)
     mode = check_choice(str(data.get("mode") or "hybrid"), ASSISTANT_MODES, "mode", "hybrid") or "hybrid"
     # 统一附件解析：文档文本并入提问，图片交给多模态消息
@@ -133,7 +152,8 @@ def ask_assistant() -> Response:
     project_id = optional_int(data.get("projectId"), "projectId")
     if session_id is not None:
         # 先校验会话再调模型：会话不存在就别白烧一次额度
-        knowledge_assistant_service.ensure_session(conn, session_id, question)
+        knowledge_assistant_service.ensure_session(
+            conn, session_id, question, project_id=project_id)
 
     from ..services import lab_service
     from ..prompts.registry import get_registry
@@ -162,15 +182,18 @@ def ask_assistant() -> Response:
                 "\n\n（纯知识库直答不解析图片；如需识别图片，请切换到"
                 "「知识库 + 大模型」或「纯大模型」模式。）"
             )
+        # 直答不调模型，但检索本身有真实耗时：回真实值而不是固定的 0（BUG-08）
+        latency = int((time.monotonic() - t0) * 1000)
         sid, stamp = _persist_qa(conn, session_id, question=question, mode=mode,
-                                 answer=answer, refs=refs)
+                                 answer=answer, refs=refs, latency_ms=latency,
+                                 project_id=project_id)
         return ok({
             "mode": mode,
             "answer": answer,
             "refs": refs,
             "poolWarning": pool_warning,
             "model": "",
-            "latencyMs": 0,
+            "latencyMs": latency,
             "usage": {},
             "egress": EGRESS_NONE,
             "egressWarning": "",
@@ -183,6 +206,7 @@ def ask_assistant() -> Response:
     prompt = get_registry().render("knowledge-assistant", {
         "question": question_for_model,
         "context": context or retrieval_error or "（未提供）",
+        "mode_note": MODE_PROMPT_NOTES.get(mode, ""),
     })
     # 多轮记忆：历史按原生角色数组插在检索提示词之前，模型按多轮对话语义理解
     history_messages = knowledge_assistant_service.recent_chat_history(conn, session_id)
@@ -220,6 +244,7 @@ def ask_assistant() -> Response:
         egress=outcome.config.egress,
         egress_warning=egress_warning,
         review_required=review_required,
+        project_id=project_id,
     )
     return ok({
         "mode": mode,
@@ -261,6 +286,7 @@ def ask_assistant_stream() -> Response:
 
     conn = db()
     data = body()
+    t0 = time.monotonic()
     question = require_str(data.get("question"), "question", 2000)
     mode = check_choice(str(data.get("mode") or "hybrid"), ASSISTANT_MODES, "mode", "hybrid") or "hybrid"
     attachments = ai_input_service.resolve(
@@ -269,7 +295,8 @@ def ask_assistant_stream() -> Response:
     session_id = optional_int(data.get("sessionId"), "sessionId")
     project_id = optional_int(data.get("projectId"), "projectId")
     if session_id is not None:
-        knowledge_assistant_service.ensure_session(conn, session_id, question)
+        knowledge_assistant_service.ensure_session(
+            conn, session_id, question, project_id=project_id)
 
     context = ""
     refs: list[dict[str, Any]] = []
@@ -282,9 +309,46 @@ def ask_assistant_stream() -> Response:
         context, refs, retrieval_error, pool_warning = lab_service.retrieve_knowledge_context(
             conn, question_for_model, project_id=project_id, mode=mode,
             egress=EGRESS_NONE if mode == "kb" else model_egress)
+
+    if mode == "kb":
+        # 纯知识库直答：不建提示词、不调模型，单个 delta + done 返回（BUG-01）。
+        # 之前这里没有分支，导致前端对「知识库直答」点重试会偷偷调用云端模型。
+        if context:
+            answer = "以下内容摘自知识库，未经模型加工：" + chr(10) + chr(10) + context
+        else:
+            answer = retrieval_error or "知识库中没有检索到与问题相关的内容。可以换个说法，或先到「知识库管理」补充条目。"
+        if attachments.images:
+            answer += (
+                "\n\n（纯知识库直答不解析图片；如需识别图片，请切换到"
+                "「知识库 + 大模型」或「纯大模型」模式。）"
+            )
+        latency = int((time.monotonic() - t0) * 1000)
+        sid, stamp = _persist_qa(
+            conn, session_id, question=question, mode=mode, answer=answer,
+            refs=refs, latency_ms=latency, project_id=project_id,
+        )
+
+        def kb_generate() -> Iterator[str]:
+            yield _sse("delta", {"content": answer})
+            yield _sse("done", {
+                "sessionId": sid, "answeredAt": stamp, "refs": refs, "model": "",
+                "poolWarning": pool_warning,
+                "latencyMs": latency, "usage": {}, "mask": {}, "degrade": {},
+                "egressWarning": "", "reviewRequired": False,
+                "reasoningChars": 0, "reasoningSeconds": 0, "thinkingSupported": False,
+                "attachments": attachments.summary(),
+            })
+
+        return Response(
+            stream_with_context(kb_generate()),
+            mimetype="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     prompt = get_registry().render("knowledge-assistant", {
         "question": question_for_model,
         "context": context or retrieval_error or "（未提供）",
+        "mode_note": MODE_PROMPT_NOTES.get(mode, ""),
     })
     history_messages = knowledge_assistant_service.recent_chat_history(conn, session_id)
     images = list(attachments.images)
@@ -360,6 +424,7 @@ def ask_assistant_stream() -> Response:
                 model=model, latency_ms=latency, usage=usage, mask=mask,
                 egress=actual_egress,
                 egress_warning=egress_warning, review_required=needs_human_review(answer),
+                project_id=project_id,
             )
             yield sse("done", {
                 "sessionId": sid, "answeredAt": stamp, "refs": refs, "model": model,
@@ -405,9 +470,20 @@ def save_assistant_thinking() -> Response:
 
 @bp.get("/assistant/history")
 def assistant_history() -> Response:
-    """问答助手的历史：默认回放最近一条问答会话，带 sessionId 就回放指定那条。"""
+    """问答助手的历史：默认回放最近一条问答会话，带 sessionId 就回放指定那条。
+
+    默认只回最近 10 轮（20 条），更早的用 beforeId 分页拉取（BUG-12）；
+    带 projectId 时跳过绑定到其他项目的会话，避免多项目串上下文。
+    """
     conn = db()
-    return ok(knowledge_assistant_service.history(conn, optional_int(request.args.get("sessionId"), "sessionId")))
+    return ok(knowledge_assistant_service.history(
+        conn,
+        optional_int(request.args.get("sessionId"), "sessionId"),
+        project_id=optional_int(request.args.get("projectId"), "projectId"),
+        limit=optional_int(request.args.get("limit"), "limit")
+        or knowledge_assistant_service.DEFAULT_HISTORY_LIMIT,
+        before_id=optional_int(request.args.get("beforeId"), "beforeId"),
+    ))
 
 
 @bp.get("/assistant/archives")

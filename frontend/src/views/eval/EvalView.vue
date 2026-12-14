@@ -306,6 +306,7 @@
                     <el-dropdown-menu>
                       <el-dropdown-item command="md">Markdown</el-dropdown-item>
                       <el-dropdown-item command="xlsx">Excel</el-dropdown-item>
+                      <el-dropdown-item command="json">JSON（完整证据包）</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
                 </el-dropdown>
@@ -900,6 +901,7 @@
                 <el-dropdown-menu>
                   <el-dropdown-item command="md">Markdown</el-dropdown-item>
                   <el-dropdown-item command="xlsx">Excel</el-dropdown-item>
+                  <el-dropdown-item command="json">JSON（完整证据包）</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
@@ -2148,7 +2150,7 @@ async function cancelRunRow(row: EvalRun): Promise<void> {
 }
 
 function onExportCommand(row: EvalRun, format: string): void {
-  if (format !== 'md' && format !== 'xlsx') return
+  if (format !== 'md' && format !== 'xlsx' && format !== 'json') return
   void exportRun(row, format)
 }
 
@@ -2156,7 +2158,7 @@ function exportDetailRun(format: string): void {
   if (runDetail.value) onExportCommand(runDetail.value.run, format)
 }
 
-async function exportRun(row: EvalRun, format: 'md' | 'xlsx'): Promise<void> {
+async function exportRun(row: EvalRun, format: 'md' | 'xlsx' | 'json'): Promise<void> {
   try {
     const result = await evalApi.exportRun(row.id, format)
     const url = URL.createObjectURL(result.blob)

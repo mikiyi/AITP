@@ -1728,6 +1728,12 @@ export interface MaskInfo {
   count: number
 }
 
+/** 站内试跑结果：比一次真实调用多一份脱敏后文本，便于直观核对效果。 */
+export interface MaskPreviewInfo extends MaskInfo {
+  /** 按当前规则替换后的文本；未命中时与输入一致。 */
+  maskedText: string
+}
+
 /** 一条外发脱敏规则：内置默认可改可停用，自定义字段可新增可删除。 */
 export interface MaskRuleItem {
   /** 类型码，写进 AI 记录与统计，小写字母开头。 */
@@ -2847,6 +2853,10 @@ export interface AssistantHistory {
   messages: AssistantHistoryMessage[]
   /** 消息超过回放上限时为真，更早的问答去「会话记录」看。 */
   truncated: boolean
+  /** 是否还有更早的消息可翻页（默认只回放最近 10 轮）。 */
+  hasMore?: boolean
+  /** 「加载更早」的游标：只取 id 小于它的消息。 */
+  nextBeforeId?: number | null
   /** 该会话已归档的批次数（超过 50 轮的自动归档）。 */
   archiveCount: number
 }

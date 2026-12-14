@@ -318,14 +318,26 @@ def copy_script(pk: str) -> Any:
     guard_project_scope(row, scope_arg(), "数据库脚本")
     src_no = str(row.get("script_no") or "")
     ai = src_no.startswith("AI_")
+    project_id = row.get("project_id")
+    alias = str(row.get("alias") or "").strip()
+    if alias:
+        # 别称在项目内唯一：复制件自动加「-副本」后缀，并避让已被占用的别称
+        base = alias[:80]
+        alias = f"{base}-副本"
+        index = 2
+        while repo.find_by_alias(
+            alias, project_id=int(project_id) if project_id else None
+        ) is not None:
+            alias = f"{base}-副本{index}"
+            index += 1
     payload: dict[str, Any] = {
         "script_no": repo.next_script_no(ai=ai),
         "name": (f"副本-{row.get('name') or ''}")[:200],
-        "alias": row.get("alias") or "",
+        "alias": alias,
         "content": row.get("content") or "",
         "variables": row.get("variables") or "",
         "env_id": row.get("env_id"),
-        "project_id": row.get("project_id"),
+        "project_id": project_id,
         "description": row.get("description") or "",
         "status": row.get("status") or "ready",
     }
