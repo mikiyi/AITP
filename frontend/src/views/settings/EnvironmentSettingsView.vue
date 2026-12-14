@@ -220,7 +220,7 @@
             <el-option v-for="t in dbTypes" :key="t" :label="dbTypeLabel(t)" :value="t" />
           </el-select>
           <div class="muted form-hint">
-            检查点查询支持：MySQL/PostgreSQL 协议族（含 OceanBase、TiDB、GBase、金仓、瀚高、OpenGauss、GaussDB、神通）、达梦、ClickHouse、Oracle、SQL Server、SQLite、MongoDB、Redis；Elasticsearch / Cassandra / InfluxDB 及其他类型暂不支持。
+            检查点查询支持：MySQL/PostgreSQL 协议族（含 OceanBase、TiDB、GBase、金仓、瀚高、OpenGauss、GaussDB、神通）、达梦、ClickHouse、Oracle、SQL Server、SQLite、MongoDB、Redis、Elasticsearch、Cassandra、InfluxDB；写路径（执行前后造数/清理）另支持 MongoDB 与 Redis，其余非关系库只读，其他类型暂不支持。
           </div>
         </el-form-item>
         <el-form-item label="主机">

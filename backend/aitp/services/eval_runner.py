@@ -16,6 +16,7 @@ from typing import Any
 
 from ..common.pii import mask_sensitive
 from ..common.time_utils import utcnow_iso
+from ..ai import cost as ai_cost
 from ..errors import AppError, ErrorCode
 from ..eval.cases import evaluate_assertions
 from ..eval.judges import parse_judge_verdict
@@ -33,6 +34,8 @@ from ..repositories.eval_suite_repo import EvalSuiteRepository
 HEARTBEAT_THROTTLE_SECONDS = 10.0
 #: 心跳超时（秒）：running 且超过该时长无心跳即判僵死
 STALE_TIMEOUT_SECONDS = 300.0
+#: 排队超时（秒）：queued 超过 30 分钟还没被 worker 领走，判失败并允许重跑（BUG-10）
+QUEUED_TIMEOUT_SECONDS = 1800.0
 #: 输出落库前的脱敏正则（密钥 / PII）
 _SENSITIVE_PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9\-_]{12,}"),
@@ -199,6 +202,76 @@ def _heartbeat(conn: sqlite3.Connection, run_id: int, token: str, now: str) -> N
     )
 
 
+#: 模型档案未配价时的估算兜底单价（微元 / 1000 token），口径见 ai.cost
+FALLBACK_PRICE_INPUT_MICROS = 2000
+FALLBACK_PRICE_OUTPUT_MICROS = 6000
+
+
+def _price_for_model(conn: sqlite3.Connection, model: str) -> ai_cost.TokenPrice:
+    """按模型名找档案单价；没配价或找不到档案时退回估算兜底单价（BUG-07）。"""
+    if model:
+        row = conn.execute(
+            "SELECT price_input_micros, price_output_micros, price_currency"
+            " FROM sys_ai_profile WHERE is_deleted = 0 AND model = ?"
+            " AND (price_input_micros > 0 OR price_output_micros > 0)"
+            " ORDER BY id LIMIT 1",
+            (model,),
+        ).fetchone()
+        if row is not None:
+            return ai_cost.price_of_profile(dict(row))
+    return ai_cost.TokenPrice(
+        input_micros=FALLBACK_PRICE_INPUT_MICROS,
+        output_micros=FALLBACK_PRICE_OUTPUT_MICROS,
+    )
+
+
+def _cost_of_entry(conn: sqlite3.Connection, entry: dict[str, Any]) -> tuple[int, str]:
+    """回放数据的成本：有真实金额用真实的，否则按 token 估算并标注 estimated。
+
+    回放数据里的 ``costMicros=0`` 多数是「档案没配价」而不是真免费，
+    因此只有金额 > 0 或显式标注 ``costSource=provider`` 才按真实值采信。
+    """
+    raw = entry.get("costMicros")
+    explicit = str(entry.get("costSource") or "")
+    if raw not in (None, ""):
+        amount = int(raw)
+        if amount > 0 or explicit == "provider":
+            return amount, explicit or "provider"
+    tokens_in = int(entry.get("tokensIn") or 0)
+    tokens_out = int(entry.get("tokensOut") or 0)
+    if tokens_in <= 0 and tokens_out <= 0:
+        # 没调模型（kb 直答）：成本为 0 是事实，不是估算
+        return 0, "none"
+    price = _price_for_model(conn, str(entry.get("model") or ""))
+    micros = ai_cost.cost_micros_of(
+        None, price, prompt_tokens=tokens_in, completion_tokens=tokens_out
+    )
+    return int(micros or 0), "estimated"
+
+
+def _latency_of_entry(entry: dict[str, Any]) -> int:
+    """回放时延：接口原始 latencyMs 为 0（如 kb 直答）时回退到实测墙钟（BUG-08）。"""
+    for key in ("latencyMs", "measuredLatencyMs", "elapsedMs", "durationMs"):
+        value = entry.get(key)
+        if value not in (None, ""):
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                continue
+            if number > 0:
+                return number
+    return 0
+
+
+def _timing_of_entry(
+    conn: sqlite3.Connection, entry: dict[str, Any] | None
+) -> tuple[int, int, str]:
+    """一条回放的（时延, 成本, 成本来源）：时延回退实测、成本缺失按 token 估算。"""
+    data = entry or {}
+    cost_micros, cost_source = _cost_of_entry(conn, data)
+    return _latency_of_entry(data), cost_micros, cost_source
+
+
 def _enrich_stored_row(row: dict[str, Any]) -> dict[str, Any]:
     """把落库结果行还原成 compute_metrics 需要的富字段形态。"""
 
@@ -335,6 +408,7 @@ def execute_run(
             "hallucinated": judged.get("hallucinated", False),
             "trace": judged.get("trace") or {},
         }
+        latency_ms, cost_micros, cost_source = _timing_of_entry(conn, entry)
         result_repo.insert(
             {
                 "run_id": run_id,
@@ -353,11 +427,11 @@ def execute_run(
                 "score": judged.get("score"),
                 "failure_reason": redact_sensitive(str(judged.get("failure_reason", ""))),
                 "judge_json": dumps(judge_json),
-                "latency_ms": int((entry or {}).get("latencyMs") or 0),
+                "latency_ms": latency_ms,
                 "tokens_in": int((entry or {}).get("tokensIn") or 0),
                 "tokens_out": int((entry or {}).get("tokensOut") or 0),
-                "cost_micros": int((entry or {}).get("costMicros") or 0),
-                "cost_source": str((entry or {}).get("costSource") or "estimated"),
+                "cost_micros": cost_micros,
+                "cost_source": cost_source,
             }
         )
         conn.commit()
@@ -404,15 +478,25 @@ def request_cancel(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
 
 
 def reap_stale_runs(
-    conn: sqlite3.Connection, timeout_seconds: float = STALE_TIMEOUT_SECONDS, now_iso: str | None = None
+    conn: sqlite3.Connection,
+    timeout_seconds: float = STALE_TIMEOUT_SECONDS,
+    now_iso: str | None = None,
+    queued_timeout_seconds: float = QUEUED_TIMEOUT_SECONDS,
 ) -> list[int]:
-    """reaper：running 且心跳超时的 run 置 failed（infra.stale_run），清空令牌做 fencing。"""
+    """回收僵死跑批：running 心跳超时 + queued 长期没人领。
 
-    cutoff = _shift_iso(now_iso or utcnow_iso(), -int(timeout_seconds))
+    两类都置 failed（infra.stale_run）并清空令牌做 fencing：
+    BUG-10 里 run#10 从 2026-11-28 起一直停在 queued，既不能续跑也没人收尾。
+    """
+    now = now_iso or utcnow_iso()
+    cutoff = _shift_iso(now, -int(timeout_seconds))
+    queued_cutoff = _shift_iso(now, -int(queued_timeout_seconds))
     rows = conn.execute(
         "SELECT id FROM biz_eval_run WHERE status = 'running' AND "
-        "(heartbeat_at IS NULL OR heartbeat_at < ?)",
-        (cutoff,),
+        "(heartbeat_at IS NULL OR heartbeat_at < ?)"
+        " UNION ALL "
+        "SELECT id FROM biz_eval_run WHERE status = 'queued' AND created_at < ?",
+        (cutoff, queued_cutoff),
     ).fetchall()
     reaped = [int(row["id"]) for row in rows]
     finished = utcnow_iso()
@@ -420,7 +504,7 @@ def reap_stale_runs(
         conn.execute(
             "UPDATE biz_eval_run SET status = 'failed', finished_at = ?, heartbeat_at = ?, "
             "worker_token = '', lease_expires_at = NULL, last_error = 'infra.stale_run' "
-            "WHERE id = ? AND status = 'running'",
+            "WHERE id = ? AND status IN ('running', 'queued')",
             (finished, finished, run_id),
         )
     if reaped:

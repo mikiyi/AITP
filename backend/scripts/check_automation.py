@@ -252,6 +252,15 @@ def check_from_output(api: Api) -> None:
     check("Web 产出入库默认 Selenium 框架", created.get("framework") == "selenium",
           str(created)[:200])
 
+    # 产出里没有代码块、正文也不像代码时拒绝入库，不能存空壳脚本
+    _, prose = api.call("POST", "/api/v1/automation/scripts/from-output", {
+        "projectId": api.scope_project_id,
+        "output": "只有说明没有代码，建议采用 Page Object 模式拆分。", "name": "空壳脚本",
+        "category": "web",
+    })
+    check("只有说明没有代码的产出被拒绝入库",
+          prose.get("code") == ErrorCode.PARAM_ERROR, str(prose)[:200])
+
     created = api.data("POST", "/api/v1/automation/scripts/from-output", {
         "projectId": api.scope_project_id,
         "output": py_output, "name": "一键入库鸿蒙", "category": "app",
@@ -345,11 +354,14 @@ def check_copy(api: Api) -> None:
           str(sql_copied.get("scriptNo")))
     check("数据库脚本复制名称带副本-前缀",
           str(sql_copied.get("name") or "").startswith("副本-"), str(sql_copied.get("name")))
-    check("数据库脚本复制其余字段一致（正文/别称/描述）",
+    check("数据库脚本复制其余字段一致（正文/描述）",
           sql_copied.get("content") == sql_src.get("content")
-          and sql_copied.get("alias") == sql_src.get("alias")
           and sql_copied.get("description") == sql_src.get("description"),
           str(sql_copied)[:200])
+    check("数据库脚本复制别称自动避让（不与源别称重复）",
+          sql_copied.get("alias") != sql_src.get("alias")
+          and str(sql_copied.get("alias") or "").startswith("copy-alias-副本"),
+          str(sql_copied.get("alias")))
 
     # 场景复制
     scene_src = api.data("POST", "/api/v1/api-scenarios", {

@@ -410,7 +410,7 @@ def check_switch(api: Api, conn: sqlite3.Connection) -> None:
         "items": [{"key": MASK_CONFIG_KEY, "value": "false", "valueType": "bool"}],
     })
     check("关闭后后端策略同步为关闭", cloud_mask_enabled(conn) is False)
-    disabled = preview_mask(f"手机 {PHONE}", enabled=cloud_mask_enabled(conn))
+    _, disabled = preview_mask(f"手机 {PHONE}", enabled=cloud_mask_enabled(conn))
     check("关闭后预览仍统计但标记未启用",
           disabled.count == 1 and disabled.enabled is False, str(disabled.as_dict()))
 
@@ -431,6 +431,18 @@ def check_preview_api(api: Api) -> None:
           {item.get("label") for item in data.get("types") or []} >= {"手机号", "邮箱"},
           str(data.get("types")))
     check("预览接口不回显原文", PHONE not in raw and EMAIL not in raw)
+    masked_text = str(data.get("maskedText") or "")
+    check("预览接口返回脱敏后文本",
+          "[手机号已脱敏]" in masked_text and "[邮箱已脱敏]" in masked_text, masked_text)
+    check("脱敏后文本不再含原始号码",
+          PHONE not in masked_text and PHONE2 not in masked_text and EMAIL not in masked_text,
+          masked_text)
+
+    multi_text = f"联系人 {PHONE}\n备用 {PHONE2}"
+    multi_body = api.client.post("/api/v1/ai/mask/preview", json={"text": multi_text}).get_json() or {}
+    multi_masked = str(cast(JsonDict, multi_body.get("data") or {}).get("maskedText") or "")
+    check("多行文本试跑保留换行",
+          "\n" in multi_masked and multi_masked.count("[手机号已脱敏]") == 2, multi_masked)
 
 
 def check_run_api(api: Api, db_path: pathlib.Path, spy: SpyAdapter) -> None:

@@ -22,8 +22,11 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import types
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
+from unittest import mock
 
 cast(Any, sys.stdout).reconfigure(encoding="utf-8", errors="replace")
 
@@ -176,8 +179,263 @@ def unit_checks() -> None:
             check(f"Mongo 非法语句拒绝：{bad[:30]}", True)
 
 
+# ---------------------------------------------------------------- 非关系库
+
+class _FakeResult:
+    """模拟 pymongo 的写结果（只暴露影响条数相关字段）。"""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.__dict__.update(kwargs)
+
+
+class _FakeMongoCollection:
+    def __init__(self, log: list[tuple[Any, ...]]) -> None:
+        self.log = log
+
+    def __getitem__(self, name: str) -> "_FakeMongoCollection":
+        return self
+
+    def insert_many(self, docs: list[dict[str, Any]]) -> _FakeResult:
+        self.log.append(("insert_many", docs))
+        return _FakeResult(inserted_ids=list(range(len(docs))))
+
+    def insert_one(self, doc: dict[str, Any]) -> _FakeResult:
+        self.log.append(("insert_one", doc))
+        return _FakeResult(inserted_id=1)
+
+    def update_many(self, flt: Any, upd: Any, upsert: bool = False) -> _FakeResult:
+        self.log.append(("update_many", flt, upd, upsert))
+        return _FakeResult(modified_count=3, upserted_id=None)
+
+    def update_one(self, flt: Any, upd: Any, upsert: bool = False) -> _FakeResult:
+        self.log.append(("update_one", flt, upd, upsert))
+        return _FakeResult(modified_count=1, upserted_id=None)
+
+    def delete_many(self, flt: Any) -> _FakeResult:
+        self.log.append(("delete_many", flt))
+        return _FakeResult(deleted_count=2)
+
+    def delete_one(self, flt: Any) -> _FakeResult:
+        self.log.append(("delete_one", flt))
+        return _FakeResult(deleted_count=1)
+
+
+class _FakeMongoClient:
+    def __init__(self, log: list[tuple[Any, ...]]) -> None:
+        self.log = log
+        self._coll = _FakeMongoCollection(log)
+
+    def __getitem__(self, name: str) -> _FakeMongoCollection:
+        return self._coll
+
+    def close(self) -> None:
+        pass
+
+
+class _FakeRedis:
+    def __init__(self, log: list[list[str]], *args: Any, **kwargs: Any) -> None:
+        self.log = log
+
+    def execute_command(self, *parts: str) -> Any:
+        self.log.append(list(parts))
+        cmd = str(parts[0]).upper()
+        if cmd == "HSET":
+            return 2
+        if cmd in ("SET", "DEL"):
+            return 1
+        return "OK"
+
+    def close(self) -> None:
+        pass
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: Any) -> None:
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> "_FakeHTTPResponse":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        return None
+
+
+class _FakeCassResult:
+    column_names = ["id", "name"]
+
+    def __iter__(self) -> Any:
+        return iter([(1, "a"), (2, "b")])
+
+
+class _FakeCassSession:
+    def __init__(self, log: list[tuple[str, Any]]) -> None:
+        self.log = log
+
+    def execute(self, cql: str, timeout: Any = None) -> _FakeCassResult:
+        self.log.append(("cql", cql))
+        return _FakeCassResult()
+
+
+class _FakeCassCluster:
+    log: list[tuple[str, Any]] = []
+
+    def __init__(self, hosts: list[str], **kwargs: Any) -> None:
+        self.hosts = hosts
+
+    def connect(self, keyspace: str | None) -> _FakeCassSession:
+        self.log.append(("connect", keyspace))
+        return _FakeCassSession(self.log)
+
+    def shutdown(self) -> None:
+        pass
+
+
+def nosql_checks() -> None:
+    """非关系库解析、只读接入与写路径（全部离线，驱动/HTTP 均为假实现）。"""
+    conn = sqlite3.connect(":memory:")
+    # ---- 解析器 ----
+    write_spec = dbs.parse_mongo_write(
+        '{"collection":"orders","op":"insert","documents":[{"id":1},{"id":2}]}')
+    check("Mongo 写-insert 解析", write_spec["op"] == "insert" and len(write_spec["documents"]) == 2,
+          str(write_spec))
+    check("Mongo 写-update 解析",
+          dbs.parse_mongo_write('{"collection":"o","op":"update","filter":{"id":1},'
+                                '"update":{"$set":{"status":"paid"}},"multi":true}')["multi"] is True)
+    for bad in ('{"collection":"o","op":"drop"}', '{"collection":"o","op":"insert","documents":[]}',
+                '{"collection":"o","op":"update","filter":{}}'):
+        try:
+            dbs.parse_mongo_write(bad)
+            check(f"Mongo 写非法语句拒绝：{bad[:36]}", False)
+        except AppError:
+            check(f"Mongo 写非法语句拒绝：{bad[:36]}", True)
+
+    commands = dbs.parse_redis_write_commands("HSET order:1 status paid\nEXPIRE order:1 60; GET order:1")
+    check("Redis 写-多行命令解析", len(commands) == 3 and commands[2][0].upper() == "GET",
+          str(commands))
+    for bad in ("FLUSHALL", "CONFIG SET maxmemory 1gb"):
+        try:
+            dbs.parse_redis_write_commands(bad)
+            check(f"Redis 写拒绝非白名单命令：{bad}", False)
+        except AppError:
+            check(f"Redis 写拒绝非白名单命令：{bad}", True)
+
+    check("ES 查询解析", dbs.parse_es_statement('{"index":"orders","query":{"match_all":{}}}')["index"]
+          == "orders")
+    try:
+        dbs.parse_es_statement('{"query":{}}')
+        check("ES 缺 index 拒绝", False)
+    except AppError:
+        check("ES 缺 index 拒绝", True)
+    check("InfluxQL 只读放行", dbs.parse_influx_statement("SELECT * FROM cpu") == "SELECT * FROM cpu")
+    for bad in ("INSERT cpu value=1", "DROP MEASUREMENT cpu", "SELECT 1; SELECT 2"):
+        try:
+            dbs.parse_influx_statement(bad)
+            check(f"InfluxQL 非法语句拒绝：{bad[:24]}", False)
+        except AppError:
+            check(f"InfluxQL 非法语句拒绝：{bad[:24]}", True)
+    check("CQL 只读放行", dbs.ensure_readonly_cql("SELECT * FROM orders") == "SELECT * FROM orders")
+    for bad in ("INSERT INTO orders (id) VALUES (1)", "DROP TABLE orders"):
+        try:
+            dbs.ensure_readonly_cql(bad)
+            check(f"CQL 非法语句拒绝：{bad[:24]}", False)
+        except AppError:
+            check(f"CQL 非法语句拒绝：{bad[:24]}", True)
+
+    # ---- 执行（假驱动 / 假 HTTP）----
+    mongo_log: list[tuple[Any, ...]] = []
+    redis_log: list[list[str]] = []
+    original_import = dbs._import_driver
+
+    def fake_import(module: str, pip_name: str) -> Any:
+        if module == "pymongo":
+            return types.SimpleNamespace(MongoClient=lambda **kwargs: _FakeMongoClient(mongo_log))
+        if module == "redis":
+            return types.SimpleNamespace(Redis=lambda *a, **kw: _FakeRedis(redis_log, *a, **kw))
+        if module == "cassandra":
+            return types.SimpleNamespace(
+                Cluster=lambda hosts, **kwargs: _FakeCassCluster(hosts, **kwargs),
+                PlainTextAuthProvider=lambda **kwargs: None,
+            )
+        return original_import(module, pip_name)
+
+    mongo_env: JsonDict = {"db_type": "mongodb", "db_host": "127.0.0.1", "db_port": 27017,
+                           "db_name": "shop", "db_username": ""}
+    redis_env: JsonDict = {"db_type": "redis", "db_host": "127.0.0.1", "db_port": 6379,
+                           "db_name": "0"}
+    cass_env: JsonDict = {"db_type": "cassandra", "db_host": "127.0.0.1", "db_port": 9042,
+                          "db_name": "shop"}
+    http_calls: list[tuple[str, Any]] = []
+
+    def fake_urlopen(request: Any, timeout: int = 0) -> _FakeHTTPResponse:
+        url = request.full_url if hasattr(request, "full_url") else str(request)
+        body = getattr(request, "data", None)
+        http_calls.append((url, json.loads(body.decode("utf-8")) if body else None))
+        if "_search" in url:
+            return _FakeHTTPResponse({"hits": {"total": {"value": 3}, "hits": [
+                {"_id": "a", "_source": {"id": 1, "status": "paid"}},
+                {"_id": "b", "_source": {"id": 2, "status": "paid"}},
+            ]}})
+        return _FakeHTTPResponse({"results": [{"series": [
+            {"columns": ["time", "value"], "values": [["t1", 1], ["t2", 2]]}]}]})
+
+    with mock.patch.object(dbs, "_import_driver", fake_import), \
+            mock.patch.object(urllib.request, "urlopen", fake_urlopen):
+        inserted = dbs.run_statement(
+            conn, mongo_env,
+            '{"collection":"orders","op":"insert","documents":[{"id":1},{"id":2}]}',
+            allow_write=True)
+        check("Mongo 写-insert 影响条数", inserted["affectedRows"] == 2, str(inserted))
+        updated = dbs.run_statement(
+            conn, mongo_env,
+            '{"collection":"orders","op":"update","filter":{"id":1},'
+            '"update":{"$set":{"status":"paid"}},"multi":true}', allow_write=True)
+        check("Mongo 写-update 影响条数", updated["affectedRows"] == 3, str(updated))
+        deleted = dbs.run_statement(
+            conn, mongo_env, '{"collection":"orders","op":"delete","filter":{"id":1},"multi":true}',
+            allow_write=True)
+        check("Mongo 写-delete 影响条数", deleted["affectedRows"] == 2, str(deleted))
+
+        redis_written = dbs.run_statement(
+            conn, redis_env, "HSET order:1 status paid\nSET order:1:flag 1", allow_write=True)
+        check("Redis 写-命令逐条执行并汇总", redis_written["affectedRows"] == 3, str(redis_written))
+
+        es_read = dbs.run_query(
+            conn, {"db_type": "elasticsearch", "db_host": "127.0.0.1", "db_port": 9200},
+            '{"index":"orders","query":{"term":{"status":"paid"}}}')
+        check("ES 只读查询返回行", es_read["rowCount"] == 2
+              and es_read["columns"][:2] == ["id", "status"], str(es_read)[:200])
+        check("ES 查询只打 _search 且带上 body",
+              any("_search" in url and body for url, body in http_calls), str(http_calls)[:200])
+
+        influx_read = dbs.run_query(
+            conn, {"db_type": "influxdb", "db_host": "127.0.0.1", "db_port": 8086,
+                   "db_name": "metrics"}, "SELECT * FROM cpu")
+        check("InfluxDB 只读查询返回行", influx_read["rowCount"] == 2
+              and influx_read["rows"][0]["value"] == 1, str(influx_read)[:200])
+
+        cass_read = dbs.run_query(conn, cass_env, "SELECT id, name FROM orders")
+        check("Cassandra 只读查询返回行", cass_read["rowCount"] == 2
+              and cass_read["columns"] == ["id", "name"], str(cass_read)[:200])
+
+        for label, env in (("ES", {"db_type": "elasticsearch", "db_host": "127.0.0.1",
+                                   "db_port": 9200}),
+                           ("InfluxDB", {"db_type": "influxdb", "db_host": "127.0.0.1",
+                                         "db_port": 8086, "db_name": "m"}),
+                           ("Cassandra", cass_env)):
+            try:
+                dbs.run_statement(conn, env, "任意内容", allow_write=True)
+                check(f"{label} 写路径明确拒绝", False)
+            except AppError as exc:
+                check(f"{label} 写路径明确拒绝", "只支持只读" in str(exc), str(exc))
+    conn.close()
+
+
 def main() -> int:
     unit_checks()
+    nosql_checks()
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="aitp_dbckpt_"))
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = server.server_address[1]
@@ -326,19 +584,20 @@ def main() -> int:
         })
         check("空查询语句保存被拒", body.get("code") == ErrorCode.PARAM_ERROR, str(body)[:200])
 
-        # 9. 不支持类型 / 缺驱动提示
+        # 9. 非关系库语句格式 / 缺驱动提示
         env_es = api.data("POST", "/api/v1/test-envs", {
             "projectId": pid, "name": "ES环境", "kind": "test",
             "app": {"baseUrl": base}, "db": {"type": "elasticsearch", "host": "127.0.0.1"},
         })
         es_case = api.data("POST", "/api/v1/test-cases", {
-            "projectId": pid, "title": "不支持类型", "caseType": "interface", "priority": "P1",
+            "projectId": pid, "title": "非关系库语句格式", "caseType": "interface", "priority": "P1",
             "extra": {"接口URL": "/ok", "请求方式": "GET", "断言规则": "db:SELECT 1 = 1"},
         })
         detail_es = api.data("POST", f"/api/v1/test-cases/{es_case['id']}/interface-run",
                              {"envId": int(env_es["id"])})
-        check("不支持类型明确提示", detail_es["result"] == "failed"
-              and any("暂不支持" in str(a.get("message")) for a in detail_es["assertions"]),
+        # ES 现在是 JSON 语法：SQL 形式的语句要给出「须为 JSON」的可诊断提示，而不是含糊的“不支持”
+        check("非关系库语句格式错误明确提示", detail_es["result"] == "failed"
+              and any("须为 JSON" in str(a.get("message")) for a in detail_es["assertions"]),
               str(detail_es["assertions"])[:300])
 
         env_dm = api.data("POST", "/api/v1/test-envs", {

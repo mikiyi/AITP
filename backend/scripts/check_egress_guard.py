@@ -19,6 +19,7 @@ from __future__ import annotations
 import pathlib
 import sys
 from typing import Any, cast
+from unittest import mock
 
 # TextIO 协议没有 reconfigure，只有具体 TextIOWrapper 才有
 cast(Any, sys.stdout).reconfigure(encoding="utf-8", errors="replace")
@@ -29,6 +30,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from aitp.ai.types import ResolvedAIConfig  # noqa: E402
 from aitp.common.constants import EGRESS_NONE, EGRESS_THIRD_PARTY  # noqa: E402
 from aitp.services import knowledge_assistant_service, lab_service  # noqa: E402
+from flask import Flask  # noqa: E402
 
 _passed = 0
 _failed = 0
@@ -112,6 +114,27 @@ def main() -> int:
               and all_local["egress"] == EGRESS_NONE, str(all_local))
     finally:
         lab_service.available_candidates = original
+
+    # ⑥ 显式指定档案：只走该档案，绝不把请求静默转到其他档案
+    pinned_cfg = ResolvedAIConfig(
+        provider="ollama", protocol="openai_compat",
+        base_url="http://127.0.0.1:11434/v1", model="local-pinned",
+        is_local=True, profile_id=7,
+    )
+    with mock.patch.object(lab_service, "resolve_candidates",
+                           side_effect=lambda **kwargs: [
+                               candidate(local=False, model="cloud-max"), pinned_cfg,
+                           ]):
+        with Flask(__name__).app_context():
+            pinned = lab_service.available_candidates(7)
+            missing = lab_service.available_candidates(99)
+            unpinned = lab_service.available_candidates(None)
+    check("显式指定档案时只返回该档案（禁止跨档案降级）",
+          len(pinned) == 1 and pinned[0].profile_id == 7,
+          str([c.profile_id for c in pinned]))
+    check("显式指定不存在的档案返回空，由上层报错而不是换档案",
+          missing == [], str([c.profile_id for c in missing]))
+    check("未指定档案时保留完整候选链", len(unpinned) == 2, str(len(unpinned)))
 
     print("-" * 40)
     print(f"PASS={_passed} FAIL={_failed}")

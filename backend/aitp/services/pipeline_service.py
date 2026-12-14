@@ -1288,7 +1288,8 @@ def adopt_run(
     if run is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "流水线运行不存在")
     if run["status"] == "adopted":
-        return run  # 幂等：已采纳直接回传既有结论，不重复建资产
+        # 终态不再幂等回 200：重复采纳会让调用方误以为又建了一批资产
+        raise AppError(ErrorCode.ILLEGAL_OPERATION, "该运行已采纳为正式资产，请勿重复采纳")
 
     if run["status"] not in (PIPELINE_APPROVED, PIPELINE_AWAITING_REVIEW):
         raise AppError(ErrorCode.ILLEGAL_OPERATION, "只有评审通过待采纳的运行才能采纳")
@@ -1326,6 +1327,17 @@ def adopt_run(
             raise AppError(ErrorCode.PARAM_ERROR, "至少勾选一条用例草稿再采纳")
         cases = [cases[index] for index in dict.fromkeys(normalized)]
 
+    # 只剩测试点、没有一条可落库的用例草稿时禁止采纳：否则会物化出一棵树却 0 条用例
+    adoptable = [
+        item for item in cases
+        if isinstance(item, dict) and str(item.get("title") or "").strip()
+    ]
+    if not adoptable:
+        raise AppError(
+            ErrorCode.ILLEGAL_OPERATION,
+            "本次运行没有可采纳的用例草稿，已阻止只物化测试点；请先生成或补充用例后再采纳",
+        )
+
     requirement = RequirementRepository(conn).get(requirement_id) if requirement_id else None
     base_parent_id = (
         ModuleRepository(conn).active_id(requirement.get("module_id"), project_id)
@@ -1343,9 +1355,7 @@ def adopt_run(
 
     case_repo = TestCaseRepository(conn)
     created_cases: list[dict[str, Any]] = []
-    for item in cases:
-        if not isinstance(item, dict):
-            continue
+    for item in adoptable:
         title = str(item.get("title") or "").strip()
         if not title:
             continue
@@ -1389,8 +1399,7 @@ def adopt_run(
             "total": len(all_leaf_paths),
             "adopted": len(pipeline_review.leaf_paths(tree)),
         },
-        "caseOrigins": pipeline_review.revision_summary(
-            [item for item in cases if isinstance(item, dict)]),
+        "caseOrigins": pipeline_review.revision_summary(adoptable),
         "adoptedAt": utcnow_iso(),
     }
     if run_repo.save_adopted_checked(run_id, adopted) == 0:
@@ -1550,7 +1559,11 @@ def cancel_run(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     if run is None:
         raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "流水线运行不存在")
     if run["status"] != PIPELINE_RUNNING:
-        return get_run_detail(conn, run_id)
+        # 终态（已采纳 / 已取消 / 已完成）不再回 200 空转，明确告诉调用方无法取消
+        raise AppError(
+            ErrorCode.ILLEGAL_OPERATION,
+            f"该运行已结束（{run['status']}），只有运行中的流水线才能取消",
+        )
     parent_task_id = run.get("parentTaskId")
     if parent_task_id:
         AITaskRepository(conn).finish(int(parent_task_id), "cancelled", None, None, "用户取消")

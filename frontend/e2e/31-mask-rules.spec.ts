@@ -58,12 +58,20 @@ test('外发脱敏规则：默认值、手工定制与一键恢复默认', async
   expect(emailRule.enabled, '停用的内置规则要保留但不再命中').toBe(false)
 
   // 4) 站内试跑：定制生效、停用项不再命中、自定义字段被识别
-  await rules.locator('.ai-mask-preview__input input').fill('手机 13800138000，邮箱 qa@example.com，工号 EMP-0001')
+  await rules.locator('.ai-mask-preview__input textarea').fill('手机 13800138000，邮箱 qa@example.com，工号 EMP-0001')
   await rules.getByRole('button', { name: '试跑脱敏' }).click()
   const tags = rules.locator('.ai-mask-preview__result .el-tag')
   await expect(tags.filter({ hasText: '工号' })).toHaveCount(1)
   await expect(tags.filter({ hasText: '手机号' })).toHaveCount(1)
   await expect(tags.filter({ hasText: '邮箱' })).toHaveCount(0)
+  // 试跑要直接展示脱敏后的文本：命中项被占位替换，停用项保持原样
+  const masked = rules.locator('.ai-mask-preview__masked')
+  await expect(masked).toContainText('[E2E手机]')
+  await expect(masked).toContainText('[工号已脱敏]')
+  await expect(masked).not.toContainText('13800138000')
+  await expect(masked).toContainText('qa@example.com')
+  // 命中占位要高亮，便于直观看出哪几段被替换
+  await expect(masked.locator('mark').first()).toBeVisible()
 
   // 5) 非法正则要报错且不覆盖已生效规则
   await row(afterCodes.indexOf('staff_no')).locator('td').nth(2).locator('input').fill('([')

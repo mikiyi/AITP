@@ -69,20 +69,12 @@ def _quote(text: str, limit: int = 2000) -> str:
 
 def build_content(*, question: str, answer: str, mode: str, model: str,
                   answered_at: str, refs: list[dict[str, Any]]) -> str:
-    refs_text = "、".join(
-        f"[{item.get('marker') or 'K'}] {item.get('title') or ''}".strip() for item in refs
-    ) or "无"
-    meta = " · ".join([
-        f"回答模式：{MODE_LABELS.get(mode, mode)}",
-        f"模型：{model or '未记录'}",
-        f"回答时间：{answered_at or '未记录'}",
-        f"参考条目：{refs_text}",
-    ])
-    return (
-        f"## 提问\n\n{question.strip()}\n\n"
-        f"## 回答\n\n{answer.strip()}\n\n"
-        f"> 来源：知识库问答助手 · {meta}"
-    )
+    """生成入池正文：只存回答本身，不再拼「## 提问 / ## 回答 / 来源」包装。
+
+    BUG-05：包装文本会被检索原样拼进直答与提示词，成为噪声；提问已经进标题，
+    模式/模型/回答时间/引用都有独立字段留档，正文只需要知识本身。
+    """
+    return (answer or "").strip()
 
 
 # ---------------- 入池 ----------------
@@ -228,13 +220,17 @@ def preview_files(conn: sqlite3.Connection) -> dict[str, Any]:
 #: 问答历史按会话落进 biz_ai_session / biz_ai_message：换菜单、关浏览器、重启服务之后
 #: 都能回到同一条对话线；这些会话同时出现在「会话记录」页，便于回看与追溯。
 SESSION_MODULE = "knowledge-assistant"
+#: 会话上的项目绑定标记：biz_type='project' / biz_id=projectId
+BIZ_TYPE_PROJECT = "project"
 SESSION_TITLE_CHARS = 60
 #: 会话保留轮数：页面最多展示这么多轮（每轮=一问一答=2条消息），超过的自动归档
 ACTIVE_TURNS_LIMIT = 50
 #: 归档批次：每归档这么多轮一组
 ARCHIVE_TURNS_PER_BUNDLE = 50
-#: 一次最多回放这么多条消息：等于 50 轮 × 2 条/轮
+#: 一次最多回放这么多条消息：等于 50 轮 × 2 条/轮（显式 limit 的上限）
 HISTORY_LIMIT = ACTIVE_TURNS_LIMIT * 2
+#: 默认只回放最近 10 轮（20 条）：首屏不再一次拉 100 条约 100KB（BUG-12）
+DEFAULT_HISTORY_LIMIT = 20
 
 
 def _session_title(question: str) -> str:
@@ -258,11 +254,14 @@ def _meta_of(raw: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def ensure_session(conn: sqlite3.Connection, session_id: int | None, question: str) -> int:
+def ensure_session(conn: sqlite3.Connection, session_id: int | None, question: str,
+                   project_id: int | None = None) -> int:
     """续用给定会话，没有就新开一条；只认问答助手自己的会话。
 
     「清空对话」在前端就是不再带 sessionId：下一条提问自然落到新会话，
     旧会话留在库里由「会话记录」页继续可查。
+    带 projectId 时把项目绑定到会话（biz_type/biz_id）：默认回放只回放
+    本项目或未绑定项目的会话，避免多项目场景串上下文（BUG-12）。
     """
     repo = AISessionRepository(conn)
     if session_id is not None:
@@ -270,7 +269,11 @@ def ensure_session(conn: sqlite3.Connection, session_id: int | None, question: s
         if not row or str(row.get("module") or "") != SESSION_MODULE:
             raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "问答会话不存在")
         return int(session_id)
-    return repo.insert({"title": _session_title(question), "module": SESSION_MODULE})
+    values: dict[str, Any] = {"title": _session_title(question), "module": SESSION_MODULE}
+    if project_id is not None:
+        values["biz_type"] = BIZ_TYPE_PROJECT
+        values["biz_id"] = int(project_id)
+    return repo.insert(values)
 
 
 def record_qa(
@@ -412,32 +415,62 @@ def recent_chat_history(conn: sqlite3.Connection, session_id: int | None) -> lis
     return history
 
 
-def history(conn: sqlite3.Connection, session_id: int | None = None) -> dict[str, Any]:
-    """回放一条问答会话：默认最近一次，前端挂载时调用。"""
+def history(
+    conn: sqlite3.Connection,
+    session_id: int | None = None,
+    *,
+    project_id: int | None = None,
+    limit: int = DEFAULT_HISTORY_LIMIT,
+    before_id: int | None = None,
+) -> dict[str, Any]:
+    """回放一条问答会话：默认最近一次，前端挂载时调用。
+
+    ``limit`` 控制本次回放的消息条数（默认最近 10 轮），``before_id`` 用于
+    「加载更早」：只取 id 小于它的消息。``project_id`` 只影响默认会话的选择：
+    带项目时跳过绑定到其他项目的会话，未绑定项目的历史会话仍然可见。
+    """
     repo = AISessionRepository(conn)
     if session_id is not None:
         session = repo.get(int(session_id))
         if not session or str(session.get("module") or "") != SESSION_MODULE:
             raise AppError(ErrorCode.RESOURCE_NOT_FOUND, "问答会话不存在")
     else:
-        row = conn.execute(
+        sql = (
             "SELECT * FROM biz_ai_session WHERE is_deleted = 0 AND module = ?"
-            " ORDER BY updated_at DESC, id DESC LIMIT 1",
-            (SESSION_MODULE,),
-        ).fetchone()
+            " ORDER BY updated_at DESC, id DESC LIMIT 1"
+        )
+        params: list[Any] = [SESSION_MODULE]
+        if project_id is not None:
+            # 带项目时跳过绑定到其他项目的会话；未绑定项目的历史会话仍然可见
+            sql = (
+                "SELECT * FROM biz_ai_session WHERE is_deleted = 0 AND module = ?"
+                " AND (biz_type IS NULL OR biz_type <> ? OR biz_id IS NULL OR biz_id = ?)"
+                " ORDER BY updated_at DESC, id DESC LIMIT 1"
+            )
+            params.extend([BIZ_TYPE_PROJECT, int(project_id)])
+        row = conn.execute(sql, params).fetchone()
         session = dict(row) if row else None
     if not session:
-        return {"sessionId": None, "title": "", "model": "", "messages": [], "truncated": False}
+        return {"sessionId": None, "title": "", "model": "", "messages": [],
+                "truncated": False, "hasMore": False, "nextBeforeId": None}
 
     sid = int(session["id"])
     total = int(conn.execute(
         "SELECT COUNT(*) FROM biz_ai_message WHERE session_id = ? AND is_deleted = 0", (sid,)
     ).fetchone()[0])
-    rows = conn.execute(
-        "SELECT * FROM biz_ai_message WHERE session_id = ? AND is_deleted = 0"
-        " ORDER BY id DESC LIMIT ?",
-        (sid, HISTORY_LIMIT),
-    ).fetchall()
+    window = max(2, min(int(limit or DEFAULT_HISTORY_LIMIT), HISTORY_LIMIT))
+    if before_id is not None:
+        rows = conn.execute(
+            "SELECT * FROM biz_ai_message WHERE session_id = ? AND is_deleted = 0"
+            " AND id < ? ORDER BY id DESC LIMIT ?",
+            (sid, int(before_id), window),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM biz_ai_message WHERE session_id = ? AND is_deleted = 0"
+            " ORDER BY id DESC LIMIT ?",
+            (sid, window),
+        ).fetchall()
 
     draft_hashes: list[str] = []
     items: list[dict[str, Any]] = []
@@ -458,6 +491,18 @@ def history(conn: sqlite3.Connection, session_id: int | None = None) -> dict[str
                             str(meta.get("answeredAt") or item.get("created_at") or ""))
             )
         items.append(item)
+    if items and items[0].get("role") == "assistant":
+        # 「加载更早」的分页窗口可能从回答开始：把它的提问从上一页补回来，
+        # 否则这条回答既丢了 question，也无法判断是否已提交待审
+        prev = conn.execute(
+            "SELECT content FROM biz_ai_message WHERE session_id = ? AND is_deleted = 0"
+            " AND role = 'user' AND id < ? ORDER BY id DESC LIMIT 1",
+            (sid, int(items[0]["id"])),
+        ).fetchone()
+        if prev is not None:
+            meta = _meta_of(items[0].get("message_meta"))
+            meta["question"] = str(prev["content"] or "")
+            items[0]["message_meta"] = meta
     submitted: set[str] = set()
     if draft_hashes:
         placeholders = ", ".join("?" for _ in draft_hashes)
@@ -471,12 +516,20 @@ def history(conn: sqlite3.Connection, session_id: int | None = None) -> dict[str
         "SELECT COUNT(*) FROM biz_assistant_archive WHERE session_id = ? AND is_deleted = 0",
         (sid,),
     ).fetchone()[0])
+    oldest_id = min((int(item["id"]) for item in items), default=None)
+    has_more = bool(items) and int(conn.execute(
+        "SELECT COUNT(*) FROM biz_ai_message WHERE session_id = ? AND is_deleted = 0"
+        " AND id < ?",
+        (sid, int(oldest_id or 0)),
+    ).fetchone()[0]) > 0
     return {
         "sessionId": sid,
         "title": str(session.get("title") or ""),
         "model": str(session.get("model") or ""),
         "messages": [_message_public(item, submitted) for item in items],
         "truncated": total > len(rows),
+        "hasMore": has_more,
+        "nextBeforeId": oldest_id if has_more else None,
         "archiveCount": archive_count,
     }
 

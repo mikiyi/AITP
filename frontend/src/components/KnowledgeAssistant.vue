@@ -65,7 +65,13 @@
         <el-button link size="small" @click="clearThinking">清理思考缓存</el-button>
       </div>
       <div v-if="archiveCount > 0" class="assistant__history-note" role="note">
-        当前显示最近 50 轮对话，已归档 {{ archiveCount }} 批历史对话，点击右上角「历史对话」查看。
+        默认显示最近 10 轮对话，已归档 {{ archiveCount }} 批历史对话，点击右上角「历史对话」查看。
+      </div>
+      <div v-if="hasMore" class="assistant__load-earlier">
+        <el-button link type="primary" size="small"
+                   :loading="historyLoadingMore" @click="loadEarlier">
+          加载更早的对话
+        </el-button>
       </div>
       <div
         ref="listEl"
@@ -407,9 +413,19 @@ let streamAbort: AbortController | null = null
 // 对话与会话 id 都在 store 上：换菜单把组件挤掉、或首页卡片与问答页并存，看到的都是同一条线
 const {
   messages, archiveCount, archiveList, archiveListLoading,
-  archiveDetail, archiveDetailLoading,
+  archiveDetail, archiveDetailLoading, hasMore, historyLoadingMore,
 } = storeToRefs(assistantStore)
 const listEl = ref<HTMLElement | null>(null)
+
+/** 分页回放更早的对话：结果插到当前列表头部，草稿提交状态等仍由后端判定。 */
+async function loadEarlier(): Promise<void> {
+  await assistantStore.loadEarlier()
+}
+
+/** 历史按当前项目收敛，避免多项目场景串上下文（BUG-12）。 */
+function currentHistoryProjectId(): number | undefined {
+  return appStore.currentProjectId ?? undefined
+}
 
 /** 历史对话抽屉可见性。 */
 const archiveDrawerVisible = ref(false)
@@ -422,7 +438,7 @@ watch(mode, () => {
 
 onMounted(async () => {
   const initialMode = mode.value
-  await Promise.all([assistantStore.load(), assistantStore.loadHistory()])
+  await Promise.all([assistantStore.load(), assistantStore.loadHistory(false, currentHistoryProjectId())])
   // 加载期间用户可能已经切过模式（v-model 同步更新 ref，watcher 却要等下一拍），
   // 只看 modeTouched 会漏掉这段竞态，把用户选的知识库直答覆盖回默认模式。
   if (!modeTouched && mode.value === initialMode) {
@@ -553,7 +569,12 @@ async function retryAnswer(item: ChatItem): Promise<void> {
   sending.value = true
   messages.value = messages.value.filter((row) => row !== item)
   try {
-    await sendStream(text, retryMode, [])
+    // 知识库直答不调模型：重试也必须走非流式直答，否则会偷偷触发一次云端调用（BUG-01）
+    if (retryMode === 'kb') {
+      await sendKb(text, [])
+    } else {
+      await sendStream(text, retryMode, [])
+    }
   } catch (err) {
     const last = messages.value[messages.value.length - 1]
     if (last && last.role === 'assistant' && last.question === text && !last.answeredAt) {
@@ -742,7 +763,26 @@ async function sendStream(text: string, m: Mode, attachmentIds: string[] = []): 
     }),
   })
   if (!resp.ok || !resp.body) {
-    throw new Error('问答流启动失败')
+    let message = '问答流启动失败'
+    // 参数错误等业务异常是 200 + JSON，不是 SSE：读出来把真实原因告诉用户（BUG-04）
+    try {
+      const payload = await resp.json()
+      message = String(payload?.message || payload?.data?.message || message)
+    } catch {
+      // 非 JSON 响应保持通用提示
+    }
+    throw new Error(message)
+  }
+  const contentType = resp.headers.get('Content-Type') || ''
+  if (!contentType.includes('text/event-stream')) {
+    let message = '问答流启动失败'
+    try {
+      const payload = await resp.json()
+      message = String(payload?.message || payload?.data?.message || message)
+    } catch {
+      // 忽略：保持通用提示
+    }
+    throw new Error(message)
   }
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()

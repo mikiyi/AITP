@@ -376,13 +376,44 @@ def main() -> int:
             conn.close()
         stuffed = history(client, sid)
         stuffed_messages = cast("list[dict[str, Any]]", stuffed.get("messages") or [])
-        check("消息超过上限时按最近 HISTORY_LIMIT 条回放",
-              len(stuffed_messages) == ka.HISTORY_LIMIT, str(len(stuffed_messages)))
+        check("默认只回放最近 10 轮（首屏不再一次拉 100 条）",
+              len(stuffed_messages) == ka.DEFAULT_HISTORY_LIMIT, str(len(stuffed_messages)))
         check("超上限时如实标出被截断", stuffed.get("truncated") is True, str(stuffed.get("truncated")))
         check("截断后留下的是最近的消息，最早的问答被挤出回放窗口",
               stuffed_messages[-1].get("content") == f"填充问题 {ka.HISTORY_LIMIT - 1}"
               and all(m.get("content") != "支付回调重复推送怎么排查？" for m in stuffed_messages),
               str(at(stuffed_messages, -1))[:150])
+        check("截断时给出「加载更早」游标",
+              stuffed.get("hasMore") is True and isinstance(stuffed.get("nextBeforeId"), int),
+              str({k: stuffed.get(k) for k in ("hasMore", "nextBeforeId")}))
+        earlier = data_of(
+            client, "GET",
+            f"{V1}/knowledge/assistant/history?sessionId={sid}&beforeId={stuffed.get('nextBeforeId')}",
+        )
+        earlier_messages = cast("list[dict[str, Any]]", earlier.get("messages") or [])
+        check("按 beforeId 能翻到更早一页",
+              len(earlier_messages) == ka.DEFAULT_HISTORY_LIMIT, str(len(earlier_messages)))
+        check("翻页游标继续前移",
+              int(earlier.get("nextBeforeId") or 0) < int(stuffed.get("nextBeforeId") or 0),
+              f"prev={stuffed.get('nextBeforeId')} next={earlier.get('nextBeforeId')}")
+
+        # ---------- ⑦b 项目维度：绑定到别的项目的会话不参与默认回放 ----------
+        scoped_ask = data_of(client, "POST", f"{V1}/knowledge/ask",
+                             {"question": "项目维度的提问", "mode": "kb", "projectId": 34567})
+        scoped_sid = int(scoped_ask.get("sessionId") or 0)
+        bound = at(query(db_path, "SELECT biz_type, biz_id FROM biz_ai_session WHERE id = ?",
+                         (scoped_sid,)), 0)
+        check("带 projectId 提问时会话绑定到项目",
+              bound.get("biz_type") == ka.BIZ_TYPE_PROJECT and int(bound.get("biz_id") or 0) == 34567,
+              str(bound))
+        check("不带项目时仍回放最近一条会话",
+              int(history(client).get("sessionId") or 0) == scoped_sid,
+              str(history(client))[:160])
+        other_project = data_of(
+            client, "GET", f"{V1}/knowledge/assistant/history?projectId=34568")
+        check("带其它项目回放时跳过绑定到别的项目的会话",
+              int(other_project.get("sessionId") or 0) != scoped_sid,
+              str(other_project)[:160])
 
         # ---------- ⑧ 会话记录页能看到，且不混进项目视图 ----------
         listed = data_of(client, "GET",

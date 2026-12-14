@@ -315,8 +315,11 @@ def check_assistant_evolution(api: Api, app: Flask, db_path: pathlib.Path,
     check("待审保留人工复核标记", draft.get("reviewRequired") is True, str(draft.get("reviewRequired")))
     check("待审保留引用条目", len(cast(list[Any], draft.get("refs") or [])) == 1,
           str(draft.get("refs")))
-    check("正文包含提问与回答",
-          "## 提问" in str(draft.get("content")) and "## 回答" in str(draft.get("content")))
+    check("正文只存回答本身（不再拼对话包装）",
+          str(draft.get("content")) == str(base["answer"])
+          and "## 提问" not in str(draft.get("content"))
+          and "来源：知识库问答助手" not in str(draft.get("content")),
+          str(draft.get("content"))[:160])
 
     again = cast(JsonDict, api.data("POST", "/api/v1/knowledge/assistant/add", base))
     check("重复提交命中幂等", again.get("duplicated") is True and int(again["id"]) == draft_id,
@@ -371,8 +374,10 @@ def check_assistant_evolution(api: Api, app: Flask, db_path: pathlib.Path,
     mine = [item for item in files if int(item.get("articleId") or 0) == keep_id]
     check("外发预检列出助手条目", int(preview.get("articleCount") or 0) >= 2,
           str(preview.get("articleCount")))
-    check("预检带回 .md 全文与路径",
-          bool(mine) and bool(mine[0].get("absolutePath")) and "## 提问" in str(mine[0].get("content")),
+    check("预检带回 .md 全文与路径（正文为纯回答，不含对话包装）",
+          bool(mine) and bool(mine[0].get("absolutePath"))
+          and "## 提问" not in str(mine[0].get("content"))
+          and str(base["answer"]) in str(mine[0].get("content")),
           str(mine[:1])[:160])
 
     egress = cast(JsonDict, api.data("GET", "/api/v1/knowledge/assistant/egress?mode=hybrid"))

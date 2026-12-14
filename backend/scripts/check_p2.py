@@ -108,18 +108,22 @@ def main() -> int:
             "targetId": scn["id"], "intervalMinutes": 1,
         })
         check("调度创建", sch["intervalMinutes"] == 1, str(sch))
-        # A3 边界：间隔钳到 [1, 1440]，enabled 严格布尔解析（字符串 "false" 不再误判为真）
-        clamped = api.data("POST", "/api/v1/schedules", {
+        # A3 边界：间隔必须落在 [1, 1440]，越界直接报参数错误，不再静默钳值
+        _, over = api.call("POST", "/api/v1/schedules", {
             "projectId": pid, "name": "超上限", "targetType": "scenario",
             "targetId": scn["id"], "intervalMinutes": 99999, "enabled": "false",
         })
-        check("间隔超上限钳到 1440 且 enabled 字符串 false 判为关",
-              clamped["intervalMinutes"] == 1440 and clamped["enabled"] is False, str(clamped)[:200])
-        neg = api.data("POST", "/api/v1/schedules", {
+        check("间隔超上限被拒", over.get("code") == ErrorCode.PARAM_ERROR, str(over)[:200])
+        _, neg = api.call("POST", "/api/v1/schedules", {
             "projectId": pid, "name": "负间隔", "targetType": "scenario",
             "targetId": scn["id"], "intervalMinutes": -5,
         })
-        check("间隔负数钳到 1", neg["intervalMinutes"] == 1, str(neg)[:200])
+        check("间隔负数被拒", neg.get("code") == ErrorCode.PARAM_ERROR, str(neg)[:200])
+        off = api.data("POST", "/api/v1/schedules", {
+            "projectId": pid, "name": "字符串关闭", "targetType": "scenario",
+            "targetId": scn["id"], "intervalMinutes": 30, "enabled": "false",
+        })
+        check("enabled 字符串 false 判为关", off["enabled"] is False, str(off)[:200])
         lst = api.data("GET", f"/api/v1/schedules?projectId={pid}")["list"]
         check("调度列表", len(lst) >= 1, str(len(lst)))
         check("调度带 SCH 编号",

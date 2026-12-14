@@ -9,20 +9,16 @@
       </div>
     </div>
 
-    <el-tabs v-model="activeTab" class="db-script-tabs">
-      <el-tab-pane label="关系型数据库" name="relational" />
-      <el-tab-pane label="非关系型数据库（暂不支持脚本管理）" name="nonrelational" />
-    </el-tabs>
+    <el-alert
+      class="db-script-tip"
+      type="info"
+      :closable="false"
+      show-icon
+      title="脚本语法随绑定环境的数据库类型切换：SQL 库用分号分隔的 SQL；MongoDB 用 JSON；Redis 每行一条命令；Elasticsearch 用 JSON；InfluxDB 用 InfluxQL；Cassandra 用 SELECT。"
+    />
 
-    <!-- 非关系型：暂不支持脚本资产，只读检查点已支持 Mongo/Redis -->
-    <div v-if="activeTab === 'nonrelational'" class="db-script-placeholder">
-      <el-empty
-        description="非关系型脚本资产管理暂不支持；只读检查点已支持 MongoDB / Redis，可在执行环境中配置后用于 DB 步骤只读校验。"
-      />
-    </div>
-
-    <!-- 关系型：SQL 脚本库 -->
-    <div v-else class="panel panel-pad">
+    <!-- SQL / 非关系库脚本共用一套资产库，执行语法由绑定环境决定 -->
+    <div class="panel panel-pad">
       <BaseProTable
         ref="tableRef"
         :columns="columns"
@@ -68,17 +64,6 @@
       top="5vh"
     >
       <el-form label-width="110px">
-        <el-form-item label="脚本类型">
-          <el-radio-group v-model="form.scriptType">
-            <el-radio value="relational">关系型数据库脚本</el-radio>
-            <el-radio value="nonrelational" disabled>非关系型数据库脚本（暂不支持）</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-empty
-          v-if="form.scriptType === 'nonrelational'"
-          description="非关系型脚本资产管理暂不支持；只读检查点支持 MongoDB / Redis。"
-        />
-        <template v-else>
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="脚本名称" required>
@@ -113,16 +98,16 @@
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="SQL 正文">
+        <el-form-item label="脚本正文">
           <el-input
             v-model="form.content"
             type="textarea"
             :rows="10"
             class="text-mono"
-            placeholder="多条语句用分号分隔；{{var}} 引用变量；写操作（INSERT/UPDATE/DELETE/DDL）在「执行前/后」场景放开"
+            placeholder="按绑定环境类型填写：SQL（分号分隔）/ MongoDB JSON / Redis 命令（每行一条）/ ES JSON / InfluxQL / CQL；{{var}} 引用变量"
           />
           <p class="muted" style="font-size: 12px; margin-top: 6px">
-            本页「只读校验」固定走只读路径，写操作（INSERT/UPDATE/DELETE/DDL）不会执行，也不会用于正式造数；需要造数时请使用支持写路径的执行前预处理 / 执行后处理场景（支持 MySQL/PostgreSQL 协议族、达梦、SQLite；非关系库写路径暂不支持，只读检查点支持 MongoDB/Redis）。
+            本页「只读校验」固定走只读路径，写操作不会执行；需要造数时请使用执行前预处理 / 执行后处理场景（支持 MySQL/PostgreSQL 协议族、达梦、SQLite，以及 MongoDB 的 insert/update/delete 与 Redis 命令白名单；Elasticsearch / InfluxDB / Cassandra 仅支持只读检查点）。
           </p>
           <p class="env-hint">
             变量用法：SQL 里用 <code class="text-mono" v-pre>{{变量名}}</code> 引用，例：
@@ -145,12 +130,10 @@
         <el-form-item label="说明">
           <el-input v-model="form.description" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
-        </template>
       </el-form>
       <template #footer>
         <el-button @click="editorVisible = false">取消</el-button>
         <el-button
-          v-if="form.scriptType === 'relational'"
           type="primary"
           :loading="saving"
           @click="save"
@@ -199,7 +182,6 @@ import { useAppStore } from '@/stores/app'
 import type { SqlScript, SqlScriptResult, TestEnv } from '@/api/types'
 
 const appStore = useAppStore()
-const activeTab = ref<'relational' | 'nonrelational'>('relational')
 const loading = ref(false)
 const tableRef = ref<TableExpose | null>(null)
 const envOptions = ref<TestEnv[]>([])
@@ -272,7 +254,6 @@ const editorVisible = ref(false)
 const editingId = ref<number | null>(null)
 const saving = ref(false)
 const form = reactive({
-  scriptType: 'relational' as 'relational' | 'nonrelational',
   name: '',
   alias: '',
   envId: null as number | null,
@@ -284,7 +265,6 @@ const form = reactive({
 
 function openCreate(): void {
   editingId.value = null
-  form.scriptType = 'relational'
   form.name = ''
   form.alias = ''
   form.envId = null
@@ -299,7 +279,6 @@ async function openEdit(row: SqlScript): Promise<void> {
   try {
     const detail = await sqlScriptApi.get(row.id)
     editingId.value = detail.id
-    form.scriptType = 'relational'
     form.name = detail.name
     form.alias = detail.alias
     form.envId = detail.envId ?? null
@@ -438,14 +417,8 @@ onMounted(reload)
 </script>
 
 <style scoped>
-.db-script-tabs {
-  margin-top: 12px;
-}
-.db-script-placeholder {
-  padding: 40px 0;
-}
-.db-script-placeholder p {
-  margin-top: 8px;
+.db-script-tip {
+  margin: 12px 0;
 }
 .sql-vars {
   display: flex;

@@ -44,7 +44,12 @@ SUITE_STATUSES = {"active", "archived"}
 CASE_STATUSES = {"active", "archived"}
 JUDGE_STRATEGIES = {"single", "double", "panel"}
 RUN_STATUSES = ("queued", "running", "finished", "failed", "cancelled")
-EXPORT_FORMATS = {"md": "text/markdown", "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+EXPORT_FORMATS = {
+    "md": "text/markdown",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    # json 包带逐条全量字段（回答正文/引用/判定细节），可直接作为归档证据（BUG-13）
+    "json": "application/json",
+}
 
 #: failure_reason 枚举（设计 §6.2 + §九.2 infra.stale_run + 实现补充分支）
 FAILURE_REASONS: tuple[str, ...] = (
@@ -1292,6 +1297,31 @@ def run_report(conn: sqlite3.Connection, run_id: int) -> str:
             f"| {item.get('case_no')} | {item.get('severity') or '-'} | {item.get('verdict')} | "
             f"{item.get('failure_reason') or '-'} | {item.get('latency_ms')} |"
         )
+    lines += [
+        "",
+        "## 逐条原始回答与引用",
+        "",
+        "> 人工审阅需要看到回答正文与命中引用，导出不再只有判定结论（BUG-13）。",
+        "",
+    ]
+    for item in results:
+        retrieved = item.get("retrieved") or []
+        titles = "、".join(
+            str(entry.get("title") or "") if isinstance(entry, dict) else str(entry)
+            for entry in retrieved
+        ) or "-"
+        lines += [
+            f"### {item.get('case_no')} · {item.get('verdict')}",
+            "",
+            f"- 级别：{item.get('severity') or '-'} ｜ 时延：{item.get('latency_ms')} ms ｜ "
+            f"成本(微元)：{item.get('cost_micros')}（{item.get('cost_source') or '-'}）",
+            f"- 引用：{titles}",
+            "",
+            "```text",
+            str(item.get("output_text") or "").strip() or "（无回答正文）",
+            "```",
+            "",
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -1409,7 +1439,11 @@ def metrics_trends(
 
 
 def export_run(conn: sqlite3.Connection, run_id: int, fmt: str = "md") -> dict[str, Any]:
-    """导出 md / xlsx；holdout 评测集一律拒绝（160107）。"""
+    """导出 md / xlsx / json；holdout 评测集一律拒绝（160107）。
+
+    json 是完整证据包：run + 指标 + 逐条结果（回答正文、引用、判定细节），
+    人工审阅不必再单独调 detail 接口（BUG-13）。
+    """
 
     detail = run_detail(conn, run_id)
     run = detail["run"]
@@ -1418,7 +1452,7 @@ def export_run(conn: sqlite3.Connection, run_id: int, fmt: str = "md") -> dict[s
         raise AppError(ErrorCode.EVAL_HOLDOUT_EXPORT_DENIED, "holdout 评测集禁止导出（防污染）")
     normalized_fmt = str(fmt or "md").strip().lower()
     if normalized_fmt not in EXPORT_FORMATS:
-        raise AppError(ErrorCode.PARAM_ERROR, "format 只能是 md / xlsx")
+        raise AppError(ErrorCode.PARAM_ERROR, "format 只能是 md / xlsx / json")
 
     project = conn.execute(
         "SELECT name FROM biz_project WHERE id = ?", (int(run["project_id"]),)
@@ -1426,6 +1460,8 @@ def export_run(conn: sqlite3.Connection, run_id: int, fmt: str = "md") -> dict[s
     project_name = str(project["name"]) if project else "AITP"
     if normalized_fmt == "md":
         content = run_report(conn, run_id).encode("utf-8")
+    elif normalized_fmt == "json":
+        content = _export_json(detail).encode("utf-8")
     else:
         content = _export_xlsx(detail)
     filename = _safe_filename(f"{project_name}-评测报告-run{run_id}.{normalized_fmt}")
@@ -1436,6 +1472,21 @@ def export_run(conn: sqlite3.Connection, run_id: int, fmt: str = "md") -> dict[s
         "format": normalized_fmt,
         "count": len(detail["results"]),
     }
+
+
+def _export_json(detail: dict[str, Any]) -> str:
+    """完整证据包：run + 指标 + 逐条结果全字段（含回答正文与引用）。"""
+    import json
+
+    payload = {
+        "exportedAt": utcnow_iso(),
+        "run": detail["run"],
+        "metrics": detail["metrics"],
+        "metricOrder": detail["metricOrder"],
+        "counts": detail["counts"],
+        "results": detail["results"],
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
 def _export_xlsx(detail: dict[str, Any]) -> bytes:

@@ -73,6 +73,14 @@ WRITE_FIELDS = {
 #: Markdown 代码块提取：```xml ... ``` 或 ```jmx ... ```
 _CODE_BLOCK_RE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)
 
+#: Python 脚本正文的「像代码」特征：导入 / 函数 / 类 / 装饰器
+_PY_CODE_RE = re.compile(
+    r"(?m)^[\t ]*(?:import\s+[\w.]|from\s+[\w.]+\s+import\s|def\s+\w+\s*\(|"
+    r"class\s+\w+\s*[\(:]|@\w[\w.]*|async\s+def\s+\w+)"
+)
+#: XML / JMX 脚本必须真的是标签结构，纯文字说明不算
+_XML_CODE_RE = re.compile(r"<\?xml[\s>]|<\w[\w.:-]*[^>]*>")
+
 #: 各类脚本优先匹配的代码块语言标签
 _CODE_LANGUAGES: dict[str, tuple[str, ...]] = {
     CATEGORY_PERFORMANCE: ("xml", "jmx", "jmx xml"),
@@ -86,16 +94,22 @@ def _db_path() -> Path:
     return Path(current_app.config["AITP_DB_PATH"])
 
 
-def _extract_code(text: str, languages: tuple[str, ...]) -> str:
+def _extract_code(text: str, languages: tuple[str, ...], category: str = "") -> str:
     """从 AI 产出里挑出代码块。
 
     先按语言标签匹配（xml / jmx / python），匹配不到就取最后一个代码块
     ——AI 生成脚本时通常把说明放前面、代码放最后。
+    完全没有代码块时只接受「正文本身就是代码」的产出；纯说明文字返回空串，
+    让调用方拒绝入库，避免存出一堆空壳脚本。
     """
     matches = _CODE_BLOCK_RE.findall(text or "")
     blocks = [(str(lang).lower(), str(code)) for lang, code in matches]
     if not blocks:
-        return (text or "").strip()
+        raw = (text or "").strip()
+        if not raw:
+            return ""
+        pattern = _XML_CODE_RE if category == CATEGORY_PERFORMANCE else _PY_CODE_RE
+        return raw if pattern.search(raw) else ""
     for wanted in languages:
         for lang, code in blocks:
             if lang == wanted:
@@ -924,7 +938,9 @@ def create_from_output() -> Response:
     output = require_str(data.get("output"), "output", 200000)
     category = _category_of(data, "web")
     name = optional_str(data.get("name"), "name", 200) or f"AI 脚本 {category}"
-    content = _extract_code(output, _CODE_LANGUAGES.get(category, ("python", "py")))
+    content = _extract_code(
+        output, _CODE_LANGUAGES.get(category, ("python", "py")), category
+    )
     if not content:
         raise AppError(ErrorCode.PARAM_ERROR, "产出里没有可入库的代码内容")
     record_id = _optional_int(data.get("recordId"))
