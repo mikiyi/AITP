@@ -5,10 +5,10 @@
  * - 导航结构：frontend/src/router/menu.ts（10 组 + 首页/帮助直达）
  * - 能力目录：backend/aitp/ai/capability_codes.py（23 项，23 项全部出卡片）
  * - 提示词：backend/prompts/*.md（27 份）
- * - 主题：frontend/src/stores/theme.ts（10 套）
+ * - 主题：frontend/src/stores/theme.ts（13 套）
  * - 问答模式：backend/aitp/api/knowledge.py 的 ASSISTANT_MODES = kb / llm / hybrid
  * - 后台任务种类：backend/aitp/services/job_queue.py 的 KIND_LABELS（12 类）
- * - 规模数字：66 路由 / 70 视图、53 蓝图 603 接口、99 个迁移、406 种测试文件格式、108 个门禁脚本（108 个 check 除 check_ai_live + 冒烟，一键跑 108 项）、34 条 E2E spec / 170 条用例
+ * - 规模数字：66 路由 / 71 视图、53 蓝图 605 接口、99 个迁移、406 种测试文件格式、108 个门禁脚本（108 个 check 除 check_ai_live + 冒烟，一键跑 108 项）、43 条 E2E spec / 181 条用例
  * 页面里的按钮名、弹窗名、列名一律按界面原文写，方便读者照着走通。
  */
 
@@ -138,16 +138,16 @@ export const RUNTIME_FACTS: string[] = [
 
 /** 产品规模：能在代码里数出来的数字，不写「业界领先」。 */
 export const PRODUCT_STATS = [
-  { label: '页面路由 / 组件', value: '66 / 70', note: '侧栏每个入口都对应独立页面' },
-  { label: '后端接口', value: '588 个 / 52 蓝图', note: '统一挂在 /api/v1 下' },
+  { label: '页面路由 / 组件', value: '66 / 71', note: '63 个直接挂路由，8 个为页内面板' },
+  { label: '后端接口', value: '605 个 / 53 蓝图', note: '统一挂在 /api/v1 下' },
   { label: 'AI 能力', value: '23 项（23 张卡片）', note: '新增「用例局部修订」，保留修复建议与需求批量拆分' },
   { label: '提示词模板', value: '27 份', note: '能力卡片与变量清单的来源，含修复建议、需求拆分与用例修订' },
   { label: '测试文件格式', value: '406 种', note: '本地构造，不调模型' },
   { label: '离线知识字典', value: '4 份', note: '对抗串 / 边界值 / SFDIPOT / 注入探测，零 token' },
   { label: '数据库迁移', value: '99 次', note: '启动时按序自动执行' },
-  { label: '内置主题', value: '10 套', note: '含黑 / 科技 / 工业 3 套深色' },
+  { label: '内置主题', value: '13 套', note: '含黑 / 科技 / 工业 / 赛博朋克 / 紫气东来 5 套深色' },
   { label: '门禁脚本', value: '108 个', note: 'check 脚本 108 个（check_ai_live 不进 runner，实跑 107 个 check + API 冒烟）；一键跑 108 项' },
-  { label: '端到端用例', value: '34 条 spec', note: '170 条用例，隔离端口 + 临时库 + 本地 mock 模型与 adb 桩' },
+  { label: '端到端用例', value: '43 条 spec', note: '181 条用例，隔离端口 + 临时库 + 本地 mock 模型与 adb 桩' },
 ]
 
 /** 版本更新记录：升级版本号时与 README 同步维护。 */
@@ -168,7 +168,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
       'AI 页面中文口径：需求流水线会话在会话记录、执行记录列表与筛选项统一显示「需求流水线」，不再露出 requirement_pipeline；check_pipeline_artifacts 增加 4 条断言防回退',
       '脱敏试跑直显效果：外发脱敏表下的「试跑脱敏」支持多行贴入，在命中类型与次数之外直接展示按当前规则替换后的文本，命中占位高亮并可一键复制（未命中保持原样），改占位文本或新增字段后可在同一处核对；仍只在本机计算，不落库、不发云端',
       '知识库设置说明：顶部标明两条检索链路——正式知识库走 RAG（字面/同义词 + 向量召回 RRF 融合，未配向量模型自动只走关键词），本地知识池走 SAG2（本机加密索引 + 中文 2-gram 关键词召回，再与正式库二次 RRF 融合，资料默认不出本机）；中英 README 与帮助页同步',
-      '质量工程：迁移 99 份（至 102）、接口 603 个 / 53 蓝图、确定性门禁 108 项、E2E 43 spec / 181 条；版本 v2.9.4',
+      '质量工程：迁移 99 份（至 102）、接口 605 个 / 53 蓝图、确定性门禁 108 项、E2E 43 spec / 181 条；版本 v2.9.4',
     ],
   },
   {

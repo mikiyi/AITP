@@ -56,7 +56,7 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 
 **数据边界**：引擎开源、评测集私有。仓库内只有公开规则构造的演示用例（T+1 交收、印花税、适当性等），不含任何真实业务样本与客户数据。
 
-- **口径核对**：迁移 99 份（至 102）、`/api/v1` 路由 603 条 / 53 个蓝图、确定性门禁 108 个脚本（`backend/scripts` 下 108 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 108 项）
+- **口径核对**：迁移 99 份（至 102）、`/api/v1` 路由 605 条 / 53 个蓝图、确定性门禁 108 个脚本（`backend/scripts` 下 108 个 `check_*.py` 中除不进 runner 的 `check_ai_live` 外全部，再加 `smoke_api.py`，runner 实际执行 108 项）
 
 设计说明见 [EVAL.md](EVAL.md)。
 
@@ -68,7 +68,7 @@ python tools/eval_toolkit/build_config.py      # 生成 Promptfoo 配置
 - **问答历史归档**：同一分钟内的多次溢出归档合并为一组，修复唯一键冲突导致的 500；新增门禁 `check_assistant_archive`（50/51 轮边界、单批上限、同分钟合并、软删与编号格式）
 - **AI 页面中文口径**：需求流水线会话在会话记录、执行记录列表与筛选项统一显示「需求流水线」，不再露出 `requirement_pipeline`；`check_pipeline_artifacts` 增加 4 条断言防回退
 - **知识库设置说明**：页面顶部标明两条检索链路——正式知识库走 `RAG`（字面/同义词 + 向量召回按 RRF 融合，未配向量模型时自动只走关键词），本地知识池走 `SAG2`（本机加密索引 + 中文 2-gram 关键词召回，再与正式库二次 RRF 融合，资料默认不出本机）；中英 README 与帮助页同步
-- **质量工程**：迁移 99 份（至 102）、接口 603 个 / 53 蓝图、确定性门禁 108 项、E2E 43 spec / 181 条
+- **质量工程**：迁移 99 份（至 102）、接口 605 个 / 53 蓝图、确定性门禁 108 项、E2E 43 spec / 181 条
 - **版本**：v2.9.4
 
 ## v2.9.3 更新（第一批阻塞问题修复）
@@ -303,7 +303,7 @@ python tools/package_offline.py --no-wheels  # 只验包结构（安装时需联
 
 ## 功能地图
 
-前端 66 条路由 / 70 个页面组件，后端 52 个蓝图 / 588 个接口统一挂在 `/api/v1` 下。
+前端 66 条路由 / 71 个视图组件（63 个直接挂路由，8 个页内面板），后端 53 个蓝图 / 605 个接口统一挂在 `/api/v1` 下。
 
 ### 首启引导与示例项目
 
@@ -671,7 +671,7 @@ cd frontend && npm run build                                              # 前�
 ## 端到端测试（E2E）
 
 基于 Playwright 的全流程端到端测试，位于 `frontend/e2e/`，配置 `frontend/playwright.config.ts`。
-当前 **33 个 spec / 111 条用例**，串行执行；用例代码与前端共用 strict 类型检查（`tsconfig.e2e.json`）。
+当前 **43 个 spec / 181 条用例**，串行执行；用例代码与前端共用 strict 类型检查（`tsconfig.e2e.json`）。
 工装自动拉起**隔离环境**（独立后端 8762 + 临时库、mock 模型 18790/18791、vite 5601），
 绝不触碰正式 8760 与 `data/aitp.db`；teardown 树杀进程并删临时目录。
 
@@ -710,7 +710,7 @@ examples/                        CI（GitHub Actions / GitLab CI）与 MCP 接�
 tools/                           离线安装包打包脚本
 backend/
   aitp/
-    api/          52 个蓝图 / 588 个接口
+    api/          53 个蓝图 / 605 个接口
     ai/           resolver、client、masking、adapters、cost、output_schema
     common/       常量、校验、分页、密钥库、安全工具
     db/           连接与迁移（98 份）
@@ -724,7 +724,7 @@ frontend/
   src/
     api/          统一请求层
     components/   通用组件
-    views/        70 个页面组件
+    views/        71 个页面组件
   e2e/            Playwright 端到端测试（隔离工装）
 data/             运行时数据（SQLite、日志、密钥、归档、缺陷截图 bug-screenshots/、探索性截图与日志切片、执行媒体 exec-media/、登录态档案 auth-sessions/）
 knowledge/        知识库 Markdown 落盘目录

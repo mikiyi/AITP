@@ -56,7 +56,7 @@ python tools/eval_toolkit/build_config.py      # generate the Promptfoo config
 
 **Data boundary**: the engine is open source, the evaluation corpus is not. Only public-rule demo cases ship in this repository — no real business samples or customer data.
 
-- **Numbers**: 98 migrations (up to 101), 588 `/api/v1` routes across 52 blueprints, 97 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 97 items)
+- **Numbers**: 99 migrations (up to 102), 605 `/api/v1` routes across 53 blueprints, 108 deterministic gate scripts (all `check_*.py` except `check_ai_live`, which stays out of the runner, plus `smoke_api.py`; the runner actually executes 108 items)
 
 Design notes: [EVAL.md](EVAL.md).
 
@@ -68,7 +68,7 @@ Design notes: [EVAL.md](EVAL.md).
 - **Assistant archive**: multiple overflow archives in the same minute merge into one group, fixing the unique-key 500; new gate `check_assistant_archive` covers 50/51-turn boundaries, batch cap, same-minute merge, soft delete and archive-number format
 - **Chinese labels on AI pages**: requirement-pipeline sessions now show "需求流水线" in session records, execution-record lists and filters instead of `requirement_pipeline`; `check_pipeline_artifacts` gained 4 regression assertions
 - **Knowledge-base settings wording**: the page header now spells out both retrieval routes — the official knowledge base uses `RAG` (literal/synonym plus vector recall fused by RRF, keyword-only when no embedding model is configured), local pools use `SAG2` (encrypted on-device index, Chinese 2-gram keyword recall, then a second RRF fusion with official results, material stays local by default); the Chinese/English READMEs and the in-app help follow
-- **Quality engineering**: 99 migrations (up to 102), 603 endpoints across 53 blueprints, 107 deterministic gates, 43 E2E specs / 181 cases
+- **Quality engineering**: 99 migrations (up to 102), 605 endpoints across 53 blueprints, 108 deterministic gates, 43 E2E specs / 181 cases
 - **Version**: v2.9.4
 
 ## v2.9.3 changes (first batch of blocking fixes)
@@ -299,7 +299,7 @@ On the isolated machine unzip it, run `install_offline.bat` (Windows) or `bash i
 
 ## Feature map
 
-Frontend: 66 routes / 70 page components. Backend: 52 blueprints / 588 endpoints, all under `/api/v1`.
+Frontend: 66 routes / 71 view components (63 mounted on routes, 8 in-page panels). Backend: 53 blueprints / 605 endpoints, all under `/api/v1`.
 
 ### First-launch tour and demo project
 
@@ -316,7 +316,7 @@ Frontend: 66 routes / 70 page components. Backend: 52 blueprints / 588 endpoints
 
 ### Appearance and navigation
 
-- **10 themes**: Light, Dark, Blue, Red, Pink, Orange, Tech, Ocean, Botanical, Industrial. One click on the palette in the top-right applies the theme site-wide.
+- **13 themes**: Light, Dark, Blue, Red, Pink, Orange, Tech, Ocean, Botanical, Industrial, Cyberpunk, Hatsune Miku and Purple. One click on the palette in the top-right applies the theme site-wide.
 - **Navigation groups**: the sidebar groups by purpose into 10 groups — AI Lab / Task Center / Test Plans / Test Assets / Quality Conclusions / Automation / Execution & Exploration / Knowledge Base / Data Governance / Settings, plus Home and Help as direct entries; entering a page auto-expands its group, and both manually opened/closed groups and the collapsed state are remembered locally.
 - **Filters are queries**: changing a filter runs the query immediately — no "Search" button. Filters and pagination are kept in the URL, so links are shareable.
 
@@ -703,7 +703,7 @@ examples/                        CI (GitHub Actions / GitLab CI) and MCP samples
 tools/                           offline-package builder
 backend/
   aitp/
-    api/          52 blueprints / 588 endpoints
+    api/          53 blueprints / 605 endpoints
     ai/           resolver, client, masking, adapters, cost, output_schema
     common/       constants, validation, pagination, keystore, security utilities
     db/           connections and migrations (98 files)
@@ -717,7 +717,7 @@ frontend/
   src/
     api/          unified request layer
     components/   shared components
-    views/        70 page components
+    views/        71 page components
   e2e/            Playwright end-to-end tests (isolated harness)
 data/             runtime data (SQLite, logs, keystore, archives, defect screenshots in bug-screenshots/, exploratory screenshots and log slices, execution media in exec-media/, auth sessions in auth-sessions/)
 knowledge/        Markdown knowledge base storage
